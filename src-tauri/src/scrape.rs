@@ -409,7 +409,7 @@ pub async fn cover_index(c: &reqwest::Client, cache: &Path, remote: &str) -> Res
         primary
     };
     if names.is_empty() {
-        return Err(format!("libretro did not return the cover list for '{remote}'"));
+        return Err(format!("libretro returned no cover list for \"{remote}\""));
     }
     write_cache(&cp, &names);
     Ok(names)

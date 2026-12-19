@@ -19,8 +19,8 @@
     </select>
     <div class="spacer"></div>
     <button id="btn-settings" title="Game folders and consoles">⚙ Setup</button>
-    <button id="btn-scan" title="Rescan the folder">⟳ Scan</button>
-    <button id="btn-scrape" title="Download covers and info for games not scraped yet (libretro)">🔎 Scrape</button>
+    <button id="btn-scan" title="Rescan game folders">⟳ Scan</button>
+    <button id="btn-scrape" title="Fetch covers and info for games not scraped yet (libretro)">🔎 Scrape</button>
     <button id="btn-console" class="console-pill off" title="TortOS console">● Console</button>
   </header>
 
@@ -44,16 +44,21 @@
         <span id="sel-info"></span>
         <button id="btn-send-selected" class="primary" hidden>⇪ Send selected to console</button>
       </div>
-      <div id="grid" class="grid"></div>
-      <div id="empty" class="empty" hidden>
-        <p class="big">The library is empty</p>
-        <p>Add the folders with your ROMs (there can be several). It works best when games are sorted into system folders (<code>SNES</code>, <code>Genesis</code>, <code>psx</code>, <code>gba</code>…), but the system can also be detected from the extension.</p>
-        <button id="btn-folder-empty" class="primary">📁 Add folder</button>
+      <div class="screen">
+        <div id="grid" class="grid"></div>
+        <div id="empty" class="empty" hidden>
+          <p class="big">Library is empty</p>
+          <p>Add the folders that hold your ROMs (you can add several). It works best when games sit in per-system folders (<code>SNES</code>, <code>Genesis</code>, <code>psx</code>, <code>gba</code>…), but the system can also be guessed from the file extension.</p>
+          <button id="btn-folder-empty" class="primary">📁 Add folder</button>
+        </div>
+        <div class="doors" id="doors" aria-hidden="true"><div class="door l"><div class="plate">RETRO</div></div><div class="door r"><div class="plate">LIBRARY</div></div></div>
       </div>
     </main>
 
     <aside id="details" class="details" hidden></aside>
   </div>
+
+  <div class="boot doors open-start" id="boot" aria-hidden="true"><div class="door l"><div class="plate">RETRO</div></div><div class="door r"><div class="plate">LIBRARY</div></div></div>
 
   <div id="progress" class="progress" hidden>
     <div class="progress-text"></div>
@@ -81,7 +86,7 @@
         <p>Connected: <b id="c-devname"></b> (<span id="c-base"></span>)</p>
         <p class="hint" id="c-folders"></p>
         <div class="col">
-          <button id="c-refresh" type="button">🔍 Refresh the list of games on this console</button>
+          <button id="c-refresh" type="button">🔍 Refresh games installed on this console</button>
           <button id="c-stats" type="button">📊 Import play stats</button>
         </div>
         <div class="row">

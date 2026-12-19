@@ -125,13 +125,34 @@ function visibleGames() {
 }
 
 // ---------- render ----------
+// Blast doors close over the game bay, the content swaps, and they slide open again.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const calmMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let doorSeq = 0;
+async function doorsSwap(fn) {
+  if (calmMotion.matches) { fn(); return; }
+  const seq = ++doorSeq;
+  const doors = $("#doors");
+  doors.classList.add("closed");
+  await sleep(230);
+  if (seq !== doorSeq) return; // a newer navigation took over; it will finish the job
+  fn();
+  await sleep(90);
+  if (seq === doorSeq) doors.classList.remove("closed");
+}
+
 function render() { renderSidebar(); renderGrid(); renderDetails(); }
 
 function navItem(label, n, kind, value, dotColor) {
   const active = state.filter.kind === kind && state.filter.value === value;
   return el("a", {
     class: active ? "active" : "",
-    onclick: () => { state.filter = { kind, value }; render(); },
+    onclick: () => {
+      if (active) return;
+      state.filter = { kind, value };
+      renderSidebar();
+      doorsSwap(() => { renderGrid(); renderDetails(); $("#grid").scrollTop = 0; });
+    },
   }, dotColor ? el("span", { class: "dot", style: `background:${dotColor}` }) : null,
      el("span", { text: label }), el("span", { class: "n", text: String(n) }));
 }
@@ -147,7 +168,7 @@ function renderSidebar() {
   const devs = state.devices.map((d) =>
     navItem(d.name + (state.console?.device.id === d.id ? " · online" : ""), count((g) => g.devices.includes(d.id)), "device", d.id, devColor(d)));
   if (state.devices.length) devs.push(navItem("Not installed anywhere", count((g) => !g.devices.length), "nowhere", null));
-  else devs.push(el("a", { class: "hint", onclick: openSettings, text: "＋ Add console" }));
+  else devs.push(el("a", { class: "hint", onclick: openSettings, text: "＋ Add a console" }));
   $("#nav-devices").replaceChildren(...devs);
 
   $("#nav-status").replaceChildren(...state.info.statuses.map((s) =>
@@ -170,7 +191,7 @@ function renderGrid() {
   $("#grid").hidden = state.games.length === 0;
   $("#count").textContent = state.games.length ? `${games.length} games` : "";
   const nsel = state.selected.size;
-  $("#sel-info").textContent = nsel > 1 ? `Selected: ${nsel}` : "";
+  $("#sel-info").textContent = nsel > 1 ? `${nsel} selected` : "";
   $("#btn-send-selected").hidden = nsel < 2;
   $("#grid").replaceChildren(...games.map((g) => {
     const sys = sysByFolder(g.system);
@@ -264,7 +285,7 @@ function renderDetails() {
     const on = g.devices.includes(d.id);
     return el("button", {
       class: on ? "on" : "", style: on ? `background:${devColor(d)};border-color:${devColor(d)}` : "",
-      title: on ? "Remove the mark" : "Mark the game as being on this console",
+      title: on ? "Unmark" : "Mark the game as installed on this console",
       text: (on ? "✓ " : "") + d.name,
       onclick: async () => {
         await call("set_on_device", { ids: multi ? [...state.selected] : [g.id], device: d.id, on: !on });
@@ -280,14 +301,14 @@ function renderDetails() {
   notes.rows = 3;
 
   box.replaceChildren(...[
-    multi ? el("div", { class: "multi-note", text: `Games selected: ${state.selected.size}. Consoles and buttons below apply to all of them.` }) : null,
+    multi ? el("div", { class: "multi-note", text: `${state.selected.size} games selected. Consoles and buttons below apply to all of them.` }) : null,
     el("div", { class: "dhead" },
       coverNode(g, "dcover"),
       el("div", { class: "dinfo" },
         title,
         el("div", { class: "file", title: g.path, text: `${g.file_name} · ${fmtSize(g.size)}${g.missing ? " · file not found" : ""}` }),
         metaRows.length ? el("div", { class: "meta-grid" }, metaRows.flatMap(([k, v]) => [el("span", { text: k }), el("span", { text: v })]))
-                        : el("div", { class: "hint", text: "No data. Press 🔎 to search." }),
+                        : el("div", { class: "hint", text: "No data. Press 🔎 to look it up." }),
         rating)),
     el("div", { class: "toolbar-row" },
       el("button", { class: "primary grow", disabled: state.sending || g.missing,
@@ -298,7 +319,7 @@ function renderDetails() {
         onclick: () => scrapeGames(ids, true) }),
       el("button", { text: "📚", title: "Pick a cover from the libretro catalog…", disabled: !g.system,
         onclick: () => openCatalog(g, ids) }),
-      el("button", { text: "🖼", title: "Use your own cover from disk…", onclick: () => pickCover(g) }),
+      el("button", { text: "🖼", title: "Use a cover image from disk…", onclick: () => pickCover(g) }),
       g.cover ? el("button", { text: "✕🖼", title: "Remove cover", onclick: () => setCover(g, "") }) : null,
       el("button", { text: "📂", title: "Show file in folder",
         onclick: () => T.opener.revealItemInDir(g.path).catch((e) => toast(String(e), true)) })),
@@ -339,11 +360,11 @@ async function scan() {
   btn.disabled = true; btn.textContent = "⟳ Scanning…";
   try {
     const r = await call("scan_library");
-    let msg = `Games found: ${r.found}. New: ${r.added}. Covers: ${r.covers}.`;
+    let msg = `Found ${r.found} games, ${r.added} new, ${r.covers} covers.`;
     if (r.missing) msg += `\nMissing from disk: ${r.missing}.`;
-    if (r.removed) msg += `\nDuplicates and extra files removed: ${r.removed}.`;
+    if (r.removed) msg += `\nRemoved duplicates and extra files: ${r.removed}.`;
     if (r.offline.length) msg += `\nUnavailable (drive disconnected?): ${r.offline.join(", ")}.`;
-    if (r.skipped_unknown) msg += `\nFiles outside TortOS system folders skipped: ${r.skipped_unknown}.`;
+    if (r.skipped_unknown) msg += `\nSkipped files outside TortOS system folders: ${r.skipped_unknown}.`;
     toast(msg);
     await reload();
   } finally {
@@ -372,7 +393,7 @@ async function sendGames(ids) {
   try {
     const res = await call("send_to_console", { ids });
     const ok = res.filter((r) => r.ok), bad = res.filter((r) => !r.ok);
-    if (ok.length) toast(ok.length === 1 ? `"${ok[0].title}" is on the console` : `Games sent: ${ok.length}`);
+    if (ok.length) toast(ok.length === 1 ? `"${ok[0].title}" is on the console` : `Sent ${ok.length} games`);
     for (const b of bad) toast(`«${b.title}»: ${b.error}`, true);
     await reload();
   } finally {
@@ -392,9 +413,9 @@ async function scrapeGames(ids, force) {
   $("#progress .fill").style.width = "0";
   try {
     const r = await call("scrape_games", { ids, force });
-    if (!r.total) toast("All games are already scraped. A single game has a button in its panel.");
+    if (!r.total) toast("All games are already scraped. Use the button in the game panel to redo one.");
     else {
-      let msg = `Games processed: ${r.total}. Covers: ${r.covers}. With info: ${r.meta}.`;
+      let msg = `Processed ${r.total} games: ${r.covers} covers, ${r.meta} with info.`;
       if (r.not_found.length) msg += `\nNothing found: ${r.not_found.length}` +
         (r.not_found.length <= 5 ? ` (${r.not_found.join(", ")})` : "");
       toast(msg);
@@ -496,7 +517,7 @@ async function runCatalogSearch() {
   try { hits = await invoke("catalog_search", { system: catCtx.g.system, query: q }); }
   catch (e) { box.replaceChildren(el("div", { class: "hint", text: String(e) })); return; }
   if (q !== $("#cat-q").value.trim()) return; // a newer search is on its way
-  if (!hits.length) { box.replaceChildren(el("div", { class: "hint", text: "Nothing found. Try one word of the title." })); return; }
+  if (!hits.length) { box.replaceChildren(el("div", { class: "hint", text: "Nothing found. Try a single word from the title." })); return; }
   box.replaceChildren(...hits.map((h) => {
     const img = el("img", { src: h.url, loading: "lazy", alt: "" });
     img.addEventListener("error", () => { if (img.src !== h.mirror_url) img.src = h.mirror_url; }, { once: false });
@@ -523,7 +544,7 @@ $("#cat-q").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.prev
 function renderSettings() {
   $("#roots").replaceChildren(...(state.roots.length ? state.roots.map((p) =>
     el("div", { class: "item" }, el("span", { class: "path", text: p }),
-      el("button", { class: "x", type: "button", title: "Remove the folder from the library", text: "✕",
+      el("button", { class: "x", type: "button", title: "Remove folder from the library", text: "✕",
         onclick: async () => { state.roots = await call("remove_root", { path: p }); renderSettings(); state.rootsChanged = true; } })))
     : [el("div", { class: "empty-row", text: "No folders yet" })]));
 
@@ -541,7 +562,7 @@ function renderSettings() {
     const n = state.games.filter((g) => g.devices.includes(d.id)).length;
     return el("div", { class: "item" },
       el("span", { class: "dot", style: `background:${devColor(d)}` }), name, kind, host,
-      el("button", { class: "x", type: "button", title: `Delete the console (${n} games lose their marks)`, text: "✕",
+      el("button", { class: "x", type: "button", title: `Delete console (marks on ${n} games will be lost)`, text: "✕",
         onclick: async () => {
           await call("delete_device", { id: d.id });
           if (state.console?.device.id === d.id) setConsole(null);
@@ -577,12 +598,12 @@ $("#c-pin").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.prev
 $("#c-disconnect").addEventListener("click", async () => { await call("console_disconnect"); setConsole(null); });
 $("#c-refresh").addEventListener("click", (e) => withButton(e.target, "Checking…", async () => {
   const n = await call("console_refresh");
-  toast(`Library games found on "${state.console.device.name}": ${n}`);
+  toast(`Found ${n} library games on "${state.console.device.name}"`);
   await reload();
 }));
 $("#c-stats").addEventListener("click", (e) => withButton(e.target, "Downloading library.db…", async () => {
   const r = await call("import_stats");
-  let msg = `Sessions: ${r.sessions}, matched to the library: ${r.matched}.`;
+  let msg = `${r.sessions} sessions, ${r.matched} matched to the library.`;
   if (r.unmatched_roms.length) msg += `\nNot in the library: ${r.unmatched_roms.slice(0, 5).join(", ")}${r.unmatched_roms.length > 5 ? "…" : ""}`;
   toast(msg);
   await reload();
@@ -599,7 +620,7 @@ $("#search").addEventListener("input", (e) => { state.search = e.target.value; r
 $("#sort").addEventListener("change", (e) => {
   state.sort = e.target.value;
   call("set_setting", { key: "sort", value: state.sort });
-  renderGrid();
+  doorsSwap(() => { renderGrid(); $("#grid").scrollTop = 0; });
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && document.activeElement === document.body) { state.selected.clear(); state.focus = null; render(); }
@@ -610,5 +631,14 @@ document.addEventListener("keydown", (e) => {
   state.info = await call("app_info");
   state.settings = await call("get_settings");
   if (state.settings.sort) { state.sort = state.settings.sort; $("#sort").value = state.sort; }
-  await reload();
+  try { await reload(); }
+  finally {
+    const boot = $("#boot");
+    if (calmMotion.matches) boot.remove();
+    else {
+      await document.fonts.ready;
+      boot.classList.add("open");
+      setTimeout(() => boot.remove(), 1000);
+    }
+  }
 })();

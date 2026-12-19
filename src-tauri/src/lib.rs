@@ -504,7 +504,7 @@ async fn catalog_search(state: State<'_, AppState>, system: String, query: Strin
     let mut hits = Vec::new();
     let remotes = scrape::catalogs(&system);
     if remotes.is_empty() {
-        return Err(format!("No libretro catalog for system '{system}'"));
+        return Err(format!("No libretro catalog for system \"{system}\""));
     }
     for remote in remotes {
         let names = scrape::cover_index(&client, &cache, remote).await?;

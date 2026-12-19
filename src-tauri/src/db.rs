@@ -162,7 +162,7 @@ pub fn get_device(conn: &Connection, id: i64) -> rusqlite::Result<Device> {
 pub fn save_device(conn: &Connection, d: &Device) -> Result<i64, String> {
     let name = d.name.trim();
     if name.is_empty() {
-        return Err("The console needs a name".into());
+        return Err("A console needs a name".into());
     }
     let kind = if d.kind == "tortos" { "tortos" } else { "other" };
     if d.id == 0 {

@@ -106,7 +106,7 @@ impl Session {
             .await
             .map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
-            return Err(status_err(&format!("List {path}"), resp.status()));
+            return Err(status_err(&format!("Listing {path}"), resp.status()));
         }
         let l: Listing = resp.json().await.map_err(|e| e.to_string())?;
         Ok(l.entries)
