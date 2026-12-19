@@ -367,25 +367,70 @@ pub async fn meta_index(c: &reqwest::Client, cache: &Path, remote: &str) -> Hash
 
 pub async fn download_cover(c: &reqwest::Client, remote: &str, name: &str) -> Result<Vec<u8>, String> {
     let file = format!("{}.png", enc_segment(&thumb_file_name(name)));
-    let urls = [
-        format!("{THUMBS}/{}/Named_Boxarts/{file}", enc_segment(remote)),
-        format!("{MIRROR_RAW}/{}/master/Named_Boxarts/{file}", remote.replace(' ', "_")),
+    let bases = [
+        format!("{THUMBS}/{}/", enc_segment(remote)),
+        format!("{MIRROR_RAW}/{}/master/", remote.replace(' ', "_")),
     ];
     let mut last = String::new();
-    for u in &urls {
-        match c.get(u).send().await {
-            Ok(r) if r.status().is_success() => {
-                let b = r.bytes().await.map_err(|e| e.to_string())?;
-                if b.starts_with(b"\x89PNG") {
-                    return Ok(b.to_vec());
+    for base in &bases {
+        let mut url = format!("{base}Named_Boxarts/{file}");
+        // libretro-thumbnails keeps duplicate covers as git symlinks; the GitHub raw
+        // host answers those with the link's target ("Deep Fear (USA)(Unl).png")
+        // instead of the picture, so follow it.
+        for _hop in 0..3 {
+            match c.get(&url).send().await {
+                Ok(r) if r.status().is_success() => {
+                    let b = r.bytes().await.map_err(|e| e.to_string())?;
+                    if b.starts_with(b"\x89PNG") {
+                        return Ok(b.to_vec());
+                    }
+                    match symlink_target(&b) {
+                        Some(t) => {
+                            url = format!("{base}{}", enc_path(&resolve("Named_Boxarts", &t)));
+                            continue;
+                        }
+                        None => last = format!("{url}: not a PNG"),
+                    }
                 }
-                last = format!("{u}: not a PNG");
+                Ok(r) => last = format!("{url}: {}", r.status()),
+                Err(e) => last = e.to_string(),
             }
-            Ok(r) => last = format!("{u}: {}", r.status()),
-            Err(e) => last = e.to_string(),
+            break;
         }
     }
     Err(last)
+}
+
+/// A git symlink's content: a short relative path to another .png.
+fn symlink_target(body: &[u8]) -> Option<String> {
+    if body.len() > 512 {
+        return None;
+    }
+    let t = std::str::from_utf8(body).ok()?.trim();
+    if t.ends_with(".png") && !t.contains('\n') && !t.starts_with('/') && !t.contains("://") {
+        Some(t.trim_start_matches("./").to_string())
+    } else {
+        None
+    }
+}
+
+/// `target` relative to folder `dir`, with "." and ".." folded away.
+fn resolve(dir: &str, target: &str) -> String {
+    let mut parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    for seg in target.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
+fn enc_path(p: &str) -> String {
+    p.split('/').map(enc_segment).collect::<Vec<_>>().join("/")
 }
 
 #[cfg(test)]
@@ -422,6 +467,12 @@ mod tests {
         let json = r#"{"sha":"x","tree":[{"path":"A (USA).png","type":"blob"},{"path":"readme.md"}],"truncated":false}"#;
         assert_eq!(parse_tree(json), vec!["A (USA)"]);
         assert_eq!(thumb_file_name("Command & Conquer: Red Alert?"), "Command _ Conquer_ Red Alert_");
+        assert_eq!(symlink_target(b"Deep Fear (USA)(Unl).png").as_deref(), Some("Deep Fear (USA)(Unl).png"));
+        assert_eq!(symlink_target(b"../Named_Boxarts/X.png").as_deref(), Some("../Named_Boxarts/X.png"));
+        assert!(symlink_target(b"404: Not Found").is_none());
+        assert_eq!(resolve("Named_Boxarts", "../Named_Snaps/A B.png"), "Named_Snaps/A B.png");
+        assert_eq!(resolve("Named_Boxarts", "A.png"), "Named_Boxarts/A.png");
+        assert_eq!(enc_path("Named_Boxarts/A B.png"), "Named%5FBoxarts/A%20B%2Epng");
     }
 
     #[test]
@@ -467,6 +518,9 @@ game (
         let c = client();
         let png = download_cover(&c, "Sega - Saturn", "Daytona USA (USA)").await.unwrap();
         assert!(png.len() > 1000);
+        // A git symlink on the mirror.
+        let png = download_cover(&c, "Sega - Saturn", "Deep Fear (USA) (Disc 1)").await.unwrap();
+        assert!(png.len() > 100_000);
         let dir = std::env::temp_dir().join("rl-scrape-cache");
         std::fs::create_dir_all(&dir).unwrap();
         let m = meta_index(&c, &dir, "Nintendo - Super Nintendo Entertainment System").await;
