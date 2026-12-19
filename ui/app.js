@@ -13,6 +13,7 @@ const state = {
   info: null, settings: {}, games: [], tags: [],
   filter: { kind: "all", value: null }, search: "", sort: "title",
   selected: new Set(), focus: null, lastClicked: null,
+  roots: [], devices: [],
   console: null, sending: false, scraping: false,
 };
 
@@ -41,6 +42,9 @@ async function call(cmd, args) {
   catch (e) { toast(String(e), true); throw e; }
 }
 const sysByFolder = (f) => state.info.systems.find((s) => s.folder === f);
+const DEV_COLORS = ["#4fd18b", "#ffcb47", "#5ab0ff", "#ff8fb1", "#c39bff", "#7fe0d8", "#ffa26b"];
+const devColor = (d) => DEV_COLORS[(state.devices.findIndex((x) => x.id === d.id) + DEV_COLORS.length) % DEV_COLORS.length];
+const devById = (id) => state.devices.find((d) => d.id === id);
 const stars = (n) => "★".repeat(n) + "☆".repeat(5 - n);
 function fmtDuration(sec) {
   if (!sec) return "—";
@@ -76,7 +80,8 @@ function coverNode(g, cls) {
 
 // ---------- data ----------
 async function reload() {
-  [state.games, state.tags] = await Promise.all([call("list_games"), call("list_tags")]);
+  [state.games, state.tags, state.devices, state.roots] =
+    await Promise.all([call("list_games"), call("list_tags"), call("list_devices"), call("list_roots")]);
   const ids = new Set(state.games.map((g) => g.id));
   for (const id of [...state.selected]) if (!ids.has(id)) state.selected.delete(id);
   if (state.focus && !ids.has(state.focus)) state.focus = null;
@@ -90,7 +95,8 @@ function replaceGame(g) {
 function matchesFilter(g) {
   const f = state.filter;
   switch (f.kind) {
-    case "console": if (!g.on_console) return false; break;
+    case "device": if (!g.devices.includes(f.value)) return false; break;
+    case "nowhere": if (g.devices.length) return false; break;
     case "missing": if (!g.missing) return false; break;
     case "status": if (g.status !== f.value) return false; break;
     case "system": if ((g.system || "") !== f.value) return false; break;
@@ -131,10 +137,15 @@ function renderSidebar() {
   const present = state.games.filter((g) => !g.missing);
   const count = (fn) => present.filter(fn).length;
   const main = [navItem("All games", present.length, "all", null)];
-  if (state.games.some((g) => g.on_console)) main.push(navItem("On the console", count((g) => g.on_console), "console", null));
   const missing = state.games.filter((g) => g.missing).length;
   if (missing) main.push(navItem("Missing from disk", missing, "missing", null));
   $("#nav-main").replaceChildren(...main);
+
+  const devs = state.devices.map((d) =>
+    navItem(d.name + (state.console?.device.id === d.id ? " · online" : ""), count((g) => g.devices.includes(d.id)), "device", d.id, devColor(d)));
+  if (state.devices.length) devs.push(navItem("Not installed anywhere", count((g) => !g.devices.length), "nowhere", null));
+  else devs.push(el("a", { class: "hint", onclick: openSettings, text: "＋ Add console" }));
+  $("#nav-devices").replaceChildren(...devs);
 
   $("#nav-status").replaceChildren(...state.info.statuses.map((s) =>
     navItem(`${STATUS_ICONS[s]}  ${STATUS_LABELS[s]}`, count((g) => g.status === s), "status", s)));
@@ -167,7 +178,8 @@ function renderGrid() {
     },
       coverNode(g, "cover"),
       g.status !== "not_played" ? el("div", { class: "badge", text: `${STATUS_ICONS[g.status]} ${STATUS_LABELS[g.status]}` }) : null,
-      g.on_console ? el("div", { class: "oncon", title: "On the console", text: "TortOS" }) : null,
+      g.devices.length ? el("div", { class: "devs" }, g.devices.map(devById).filter(Boolean).map((d) =>
+        el("span", { style: `background:${devColor(d)}`, title: "Installed on " + d.name, text: d.name }))) : null,
       el("div", { class: "meta" },
         el("div", { class: "t", text: g.title }),
         el("div", { class: "s" },
@@ -252,6 +264,19 @@ function renderDetails() {
     metaBlock(g),
     el("label", { text: "System" }), system,
     el("label", { text: "Status" }), status,
+    state.devices.length ? el("label", { text: multi ? `Installed on (for ${state.selected.size} games)` : "Installed on" }) : null,
+    state.devices.length ? el("div", { class: "dev-toggles" }, state.devices.map((d) => {
+      const on = g.devices.includes(d.id);
+      return el("button", {
+        class: on ? "on" : "", style: on ? `background:${devColor(d)};border-color:${devColor(d)}` : "",
+        title: on ? "Remove the mark" : "Mark the game as being on this console",
+        text: (on ? "✓ " : "") + d.name,
+        onclick: async () => {
+          await call("set_on_device", { ids: multi ? [...state.selected] : [g.id], device: d.id, on: !on });
+          await reload();
+        },
+      });
+    })) : null,
     el("label", { text: "Rating" }), rating,
     el("label", { text: "Tags (Enter to add)" }), chips,
     el("label", { text: "Notes" }), notes,
@@ -262,7 +287,8 @@ function renderDetails() {
     el("div", { class: "stat" }, el("span", { text: "Sent to console" }), el("b", { text: fmtDate(g.last_sent_at) })),
     el("div", { class: "actions" },
       el("button", { class: "primary", disabled: state.sending || g.missing,
-        text: multi ? `⇪ Send selected (${state.selected.size})` : "⇪ Send to console",
+        text: (multi ? `⇪ Send selected (${state.selected.size})` : "⇪ Send to console") +
+          (state.console ? ` «${state.console.device.name}»` : ""),
         onclick: () => sendGames(multi ? [...state.selected] : [g.id]) }),
       el("button", { text: "🔎 Find cover and info", disabled: state.scraping,
         onclick: () => scrapeGames(multi ? [...state.selected] : [g.id], true) }),
@@ -283,13 +309,14 @@ function metaBlock(g) {
 }
 
 // ---------- actions ----------
-async function pickFolder() {
-  const dir = await T.dialog.open({ directory: true, title: "Games folder", defaultPath: state.settings.rom_root });
-  if (!dir) return;
-  await call("set_setting", { key: "rom_root", value: dir });
-  state.settings.rom_root = dir;
-  await scan();
+async function addRoot() {
+  const dir = await T.dialog.open({ directory: true, title: "Games folder" });
+  if (!dir) return false;
+  state.roots = await call("add_root", { path: dir });
+  renderSettings();
+  return true;
 }
+async function addRootAndScan() { if (await addRoot()) await scan(); }
 
 async function scan() {
   const btn = $("#btn-scan");
@@ -299,6 +326,7 @@ async function scan() {
     let msg = `Games found: ${r.found}. New: ${r.added}. Covers: ${r.covers}.`;
     if (r.missing) msg += `\nMissing from disk: ${r.missing}.`;
     if (r.removed) msg += `\nDuplicates and extra files removed: ${r.removed}.`;
+    if (r.offline.length) msg += `\nUnavailable (drive disconnected?): ${r.offline.join(", ")}.`;
     if (r.skipped_unknown) msg += `\nFiles outside TortOS system folders skipped: ${r.skipped_unknown}.`;
     toast(msg);
     await reload();
@@ -382,18 +410,31 @@ function setConsole(info) {
   state.console = info;
   const pill = $("#btn-console");
   pill.className = "console-pill " + (info ? "on" : "off");
-  pill.textContent = info ? "● Console connected" : "● Console";
+  pill.textContent = info ? `● ${info.device.name}` : "● Console";
   $("#console-off").hidden = !!info;
   $("#console-on").hidden = !info;
   if (info) {
+    $("#c-devname").textContent = info.device.name;
     $("#c-base").textContent = info.base;
     $("#c-folders").textContent = info.rom_folders.length
       ? "ROM folders on the console: " + info.rom_folders.join(", ") : "";
   }
-  renderDetails();
+  render();
+}
+function fillConsoleForm() {
+  const id = Number($("#c-device").value);
+  const d = devById(id);
+  $("#c-name-wrap").hidden = id !== 0;
+  $("#c-host").value = d ? d.host : "";
 }
 function openConsole() {
-  $("#c-host").value = state.settings.console_host || "";
+  const tortos = state.devices.filter((d) => d.kind === "tortos");
+  const sel = $("#c-device");
+  sel.replaceChildren(...tortos.map((d) => el("option", { value: d.id, text: d.name })),
+    el("option", { value: 0, text: "＋ New TortOS console…" }));
+  const last = Number(state.settings.last_device || 0);
+  sel.value = String(tortos.some((d) => d.id === last) ? last : (tortos[0]?.id ?? 0));
+  fillConsoleForm();
   $("#c-pin").value = "";
   $("#c-msg").textContent = "";
   $("#console-dlg").showModal();
@@ -405,14 +446,65 @@ async function connectConsole() {
   const btn = $("#c-connect");
   btn.disabled = true; btn.textContent = "Connecting…";
   try {
-    const info = await call("console_connect", { host, pin });
-    state.settings.console_host = host;
+    const info = await call("console_connect", {
+      deviceId: Number($("#c-device").value), name: $("#c-name").value.trim(), host, pin });
+    state.settings.last_device = String(info.device.id);
+    call("set_setting", { key: "last_device", value: String(info.device.id) });
+    state.devices = await call("list_devices");
     setConsole(info);
-    toast("Console connected");
+    toast(`Connected: ${info.device.name}`);
   } finally {
     btn.disabled = false; btn.textContent = "Connect";
   }
 }
+
+// ---------- settings dialog ----------
+function renderSettings() {
+  $("#roots").replaceChildren(...(state.roots.length ? state.roots.map((p) =>
+    el("div", { class: "item" }, el("span", { class: "path", text: p }),
+      el("button", { class: "x", type: "button", title: "Remove the folder from the library", text: "✕",
+        onclick: async () => { state.roots = await call("remove_root", { path: p }); renderSettings(); state.rootsChanged = true; } })))
+    : [el("div", { class: "empty-row", text: "No folders yet" })]));
+
+  $("#devices").replaceChildren(...(state.devices.length ? state.devices.map((d) => {
+    const name = el("input", { value: d.name, title: "Name" });
+    const kind = el("select", {}, el("option", { value: "other", text: "Other", selected: d.kind !== "tortos" }),
+      el("option", { value: "tortos", text: "TortOS", selected: d.kind === "tortos" }));
+    const host = el("input", { value: d.host, placeholder: "address", title: "Over The Hare address", style: "max-width:130px" });
+    host.hidden = d.kind !== "tortos";
+    const save = async () => {
+      await call("save_device", { device: { id: d.id, name: name.value, kind: kind.value, host: host.value } });
+      await reload(); renderSettings();
+    };
+    for (const x of [name, kind, host]) x.addEventListener("change", save);
+    const n = state.games.filter((g) => g.devices.includes(d.id)).length;
+    return el("div", { class: "item" },
+      el("span", { class: "dot", style: `background:${devColor(d)}` }), name, kind, host,
+      el("button", { class: "x", type: "button", title: `Delete the console (${n} games lose their marks)`, text: "✕",
+        onclick: async () => {
+          await call("delete_device", { id: d.id });
+          if (state.console?.device.id === d.id) setConsole(null);
+          await reload(); renderSettings();
+        } }));
+  }) : [el("div", { class: "empty-row", text: "No consoles yet" })]));
+}
+function openSettings() {
+  state.rootsChanged = false;
+  renderSettings();
+  $("#settings-dlg").showModal();
+}
+$("#s-add-root").addEventListener("click", async () => { if (await addRoot()) state.rootsChanged = true; });
+$("#d-add").addEventListener("click", async () => {
+  const name = $("#d-name").value.trim();
+  if (!name) { $("#d-name").focus(); return; }
+  await call("save_device", { device: { id: 0, name, kind: $("#d-kind").value, host: "" } });
+  $("#d-name").value = "";
+  await reload(); renderSettings();
+});
+$("#d-name").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#d-add").click(); } });
+$("#settings-dlg").addEventListener("close", () => { if (state.rootsChanged) scan(); });
+$("#c-device").addEventListener("change", fillConsoleForm);
+
 async function withButton(btn, busyText, fn) {
   const old = btn.textContent;
   btn.disabled = true; btn.textContent = busyText;
@@ -424,7 +516,7 @@ $("#c-pin").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.prev
 $("#c-disconnect").addEventListener("click", async () => { await call("console_disconnect"); setConsole(null); });
 $("#c-refresh").addEventListener("click", (e) => withButton(e.target, "Checking…", async () => {
   const n = await call("console_refresh");
-  toast(`Library games found on the console: ${n}`);
+  toast(`Library games found on "${state.console.device.name}": ${n}`);
   await reload();
 }));
 $("#c-stats").addEventListener("click", (e) => withButton(e.target, "Downloading library.db…", async () => {
@@ -436,9 +528,9 @@ $("#c-stats").addEventListener("click", (e) => withButton(e.target, "Downloading
 }));
 
 // ---------- wiring ----------
-$("#btn-folder").addEventListener("click", pickFolder);
-$("#btn-folder-empty").addEventListener("click", pickFolder);
-$("#btn-scan").addEventListener("click", () => (state.settings.rom_root ? scan() : pickFolder()));
+$("#btn-settings").addEventListener("click", openSettings);
+$("#btn-folder-empty").addEventListener("click", addRootAndScan);
+$("#btn-scan").addEventListener("click", () => (state.roots.length ? scan() : addRootAndScan()));
 $("#btn-console").addEventListener("click", openConsole);
 $("#btn-scrape").addEventListener("click", () => scrapeGames([], false));
 $("#btn-send-selected").addEventListener("click", () => sendGames([...state.selected]));

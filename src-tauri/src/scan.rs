@@ -15,6 +15,8 @@ pub struct ScanResult {
     pub covers: usize,
     pub skipped_unknown: usize,
     pub removed: usize,
+    /// Library folders that aren't reachable right now.
+    pub offline: Vec<String>,
 }
 
 /// Folders that hold artwork / metadata rather than games.
@@ -193,7 +195,7 @@ fn dedupe_discs(mut cands: Vec<Cand>) -> Vec<Cand> {
     out
 }
 
-pub fn scan(conn: &mut Connection, root: &Path) -> rusqlite::Result<ScanResult> {
+pub fn scan(conn: &mut Connection, roots: &[PathBuf]) -> rusqlite::Result<ScanResult> {
     let mut res = ScanResult::default();
     let mut seen: HashSet<String> = HashSet::new();
     let now = crate::db::now();
@@ -211,6 +213,11 @@ pub fn scan(conn: &mut Connection, root: &Path) -> rusqlite::Result<ScanResult> 
              ON CONFLICT(path) DO UPDATE SET size=excluded.size, missing=0,
                cover=COALESCE(games.cover, excluded.cover)",
         )?;
+        // A root that isn't there (unplugged drive) is skipped, and its games are left alone.
+        let online: Vec<&PathBuf> = roots.iter().filter(|r| r.is_dir()).collect();
+        res.offline = roots.iter().filter(|r| !r.is_dir()).map(|r| r.to_string_lossy().to_string()).collect();
+        for root in &online {
+        let root: &Path = root.as_path();
         let walker = WalkDir::new(root).max_depth(8).into_iter().filter_entry(|e| {
             if e.depth() == 0 || !e.file_type().is_dir() {
                 return true;
@@ -269,29 +276,27 @@ pub fn scan(conn: &mut Connection, root: &Path) -> rusqlite::Result<ScanResult> 
                 res.found += 1;
             }
         }
+        }
     }
-    // Mark games under this root that are gone.
-    let root_s = root.to_string_lossy().to_string();
+    // Games that weren't found this time.
+    let offline: Vec<&Path> = roots.iter().filter(|r| !r.is_dir()).map(|r| r.as_path()).collect();
     for (id, path) in &existing {
-        if seen.contains(path) {
+        if seen.contains(path) || offline.iter().any(|r| Path::new(path).starts_with(r)) {
             continue;
         }
-        let on_disk = Path::new(path).exists();
-        if on_disk && path.starts_with(&root_s) {
-            // Still there but no longer counted as a game (duplicate image, unknown
-            // system). Forget it unless the user already rated/tagged/played it.
-            let removed = tx.execute(
-                "DELETE FROM games WHERE id=?1 AND rating=0 AND status='not_played' AND notes=''
-                   AND id NOT IN (SELECT game_id FROM game_tags)
-                   AND id NOT IN (SELECT game_id FROM play_sessions WHERE game_id IS NOT NULL)",
-                [id],
-            )?;
-            if removed > 0 {
-                res.removed += 1;
-                continue;
-            }
-        }
-        if path.starts_with(&root_s) || !on_disk {
+        // Deleted, moved, its folder dropped from the library, or no longer counted
+        // as a game (duplicate image, unknown system). Forget it unless the user
+        // already put something into it; then keep it, marked missing.
+        let removed = tx.execute(
+            "DELETE FROM games WHERE id=?1 AND rating=0 AND status='not_played' AND notes=''
+               AND id NOT IN (SELECT game_id FROM game_tags)
+               AND id NOT IN (SELECT game_id FROM game_devices)
+               AND id NOT IN (SELECT game_id FROM play_sessions WHERE game_id IS NOT NULL)",
+            [id],
+        )?;
+        if removed > 0 {
+            res.removed += 1;
+        } else {
             tx.execute("UPDATE games SET missing=1 WHERE id=?1", [id])?;
             res.missing += 1;
         }
@@ -350,7 +355,7 @@ mod tests {
         fs::create_dir_all(tmp.join("NDS")).unwrap();
         fs::write(tmp.join("NDS/Moon.zip"), b"x").unwrap();
         let mut c = crate::db::open(Path::new(":memory:")).unwrap();
-        let r = scan(&mut c, &tmp).unwrap();
+        let r = scan(&mut c, &[tmp.clone()]).unwrap();
         assert_eq!(r.found, 6, "{r:?}");
         assert_eq!(r.added, 6);
         assert_eq!(r.skipped_unknown, 3);
@@ -366,15 +371,36 @@ mod tests {
         assert!(names.contains(&"Cyberia.cue"), "{names:?}");
         assert!(names.contains(&"FF8.m3u"), "{names:?}");
         assert_eq!(games.iter().find(|g| g.file_name == "Cyberia.cue").unwrap().system.as_deref(), Some("Saturn"));
-        // Rescan after deletion marks missing, keeps user data.
+        // A deleted game the user rated stays, marked missing.
+        let mf = games.iter().find(|g| g.title == "Metroid Fusion").unwrap().id;
+        c.execute("UPDATE games SET rating=4 WHERE id=?1", [mf]).unwrap();
         fs::remove_file(tmp.join("misc/Metroid Fusion.gba")).unwrap();
-        let r = scan(&mut c, &tmp).unwrap();
+        let r = scan(&mut c, &[tmp.clone()]).unwrap();
         assert_eq!((r.found, r.added, r.missing), (5, 0, 1));
         // An entry that is no longer a game but still on disk is forgotten, not "missing".
         c.execute("INSERT INTO games(path,file_name,title,system,added_at) VALUES(?1,'x','x','Saturn',0)",
             [tmp.join("SegaSaturn/TruRip/Cyberia/Media (CD-ROM)/Cyberia.ccd").to_string_lossy()]).unwrap();
-        let r = scan(&mut c, &tmp).unwrap();
+        let r = scan(&mut c, &[tmp.clone()]).unwrap();
         assert_eq!((r.removed, r.missing), (1, 1));
+        // Two roots: games from both.
+        let other = std::env::temp_dir().join(format!("rl-scan2-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&other);
+        fs::create_dir_all(other.join("gb")).unwrap();
+        fs::write(other.join("gb/Tetris (World).gb"), b"x").unwrap();
+        let both = [tmp.clone(), other.clone()];
+        let r = scan(&mut c, &both).unwrap();
+        assert_eq!((r.found, r.added), (6, 1));
+        // An unplugged drive leaves its games alone.
+        let away = other.with_extension("away");
+        fs::rename(&other, &away).unwrap();
+        let r = scan(&mut c, &both).unwrap();
+        assert_eq!((r.found, r.removed, r.offline.len()), (5, 0, 1));
+        assert!(crate::db::list_games(&c).unwrap().iter().any(|g| g.title == "Tetris"));
+        fs::rename(&away, &other).unwrap();
+        // Dropping a root forgets its untouched games.
+        let r = scan(&mut c, &[tmp.clone()]).unwrap();
+        assert_eq!(r.removed, 1);
+        fs::remove_dir_all(&other).unwrap();
         fs::remove_dir_all(&tmp).unwrap();
     }
 }

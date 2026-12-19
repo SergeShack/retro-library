@@ -7,7 +7,9 @@ into a single portable `.exe`.
 
 ## Features (prototype)
 
-- **ROM folder scanning.** The system is detected from the folder name
+- **Several ROM folders** (⚙ Setup). All are scanned together; if a drive
+  is disconnected, its games stay in the library untouched.
+- **Scanning.** The system is detected from the folder name
   (`snes`, `Mega Drive`, `psx`, `gba`, `Game Boy Advance`…) or from a unique
   extension. `.bin` files behind a `.cue`/`.gdi` are hidden, only the `.cue` stays in the library.
   Games that disappear from the disk are marked, not deleted (ratings and tags are kept).
@@ -15,12 +17,16 @@ into a single portable `.exe`.
 - **Rating** of 1–5 stars, **tags**, notes, manual title and system edits.
 - **Covers:** picked up automatically from `.media/`, `Imgs/`, `images/`,
   `boxart/`, `covers/` next to the ROM (by file name), or chosen by hand.
+- **Consoles.** A list of your consoles (⚙ Setup): with TortOS or any other.
+  Each game is marked with the consoles it is installed on; the sidebar filters
+  by "what can I play where" and "not installed anywhere". Marks can be set
+  for several selected games at once.
 - **TortOS console:**
   - connect with the address and PIN from the Over The Hare screen;
   - send one or several games (Ctrl/Shift+click) to `Roms/<system>/`
-    with progress; for `.cue`/`.gdi`/`.m3u` all tracks/discs are sent too;
+    with progress, and the game is marked as installed on that console right away; for `.cue`/`.gdi`/`.m3u` all tracks/discs are sent too;
   - the cover goes to `Roms/<system>/.media/<name>.png` (jpg/webp are converted to png);
-  - "Mark games already on the console";
+  - "Refresh the list of games on this console" (checks the marks against what is really on the card);
   - stats import: downloads `library.db` from the console and extracts sessions
     (play time, number of launches, last launch).
 

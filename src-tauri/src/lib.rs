@@ -14,7 +14,8 @@ use tauri::{AppHandle, Emitter, Manager, State};
 pub struct AppState {
     db: Mutex<rusqlite::Connection>,
     data_dir: PathBuf,
-    console: tokio::sync::Mutex<Option<hare::Session>>,
+    /// Connected TortOS console: (device id, session).
+    console: tokio::sync::Mutex<Option<(i64, hare::Session)>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -72,21 +73,64 @@ fn set_setting(state: State<AppState>, key: String, value: String) -> Res<()> {
 
 #[tauri::command]
 async fn scan_library(state: State<'_, AppState>) -> Res<scan::ScanResult> {
-    let root = db::get_setting(&state.db.lock().unwrap(), "rom_root")
-        .map_err(err)?
-        .ok_or("Choose a games folder first")?;
-    let root = PathBuf::from(root);
-    if !root.is_dir() {
-        return Err(format!("Folder not found: {}", root.display()));
+    let roots: Vec<PathBuf> =
+        db::list_roots(&state.db.lock().unwrap()).map_err(err)?.into_iter().map(PathBuf::from).collect();
+    if roots.is_empty() {
+        return Err("Add a games folder first".into());
     }
     // Scanning touches the disk a lot; keep it off the UI thread.
     let path = state.data_dir.join("library.db");
     tauri::async_runtime::spawn_blocking(move || {
         let mut conn = db::open(&path).map_err(err)?;
-        scan::scan(&mut conn, &root).map_err(err)
+        scan::scan(&mut conn, &roots).map_err(err)
     })
     .await
     .map_err(err)?
+}
+
+#[tauri::command]
+fn list_roots(state: State<AppState>) -> Res<Vec<String>> {
+    db::list_roots(&state.db.lock().unwrap()).map_err(err)
+}
+
+#[tauri::command]
+fn add_root(state: State<AppState>, path: String) -> Res<Vec<String>> {
+    let conn = state.db.lock().unwrap();
+    db::add_root(&conn, &path).map_err(err)?;
+    db::list_roots(&conn).map_err(err)
+}
+
+#[tauri::command]
+fn remove_root(state: State<AppState>, path: String) -> Res<Vec<String>> {
+    let conn = state.db.lock().unwrap();
+    db::remove_root(&conn, &path).map_err(err)?;
+    db::list_roots(&conn).map_err(err)
+}
+
+#[tauri::command]
+fn list_devices(state: State<AppState>) -> Res<Vec<db::Device>> {
+    db::list_devices(&state.db.lock().unwrap()).map_err(err)
+}
+
+#[tauri::command]
+fn save_device(state: State<AppState>, device: db::Device) -> Res<db::Device> {
+    let conn = state.db.lock().unwrap();
+    let id = db::save_device(&conn, &device)?;
+    db::get_device(&conn, id).map_err(err)
+}
+
+#[tauri::command]
+async fn delete_device(state: State<'_, AppState>, id: i64) -> Res<()> {
+    let mut c = state.console.lock().await;
+    if c.as_ref().map(|(d, _)| *d == id).unwrap_or(false) {
+        *c = None;
+    }
+    db::delete_device(&state.db.lock().unwrap(), id).map_err(err)
+}
+
+#[tauri::command]
+fn set_on_device(state: State<AppState>, ids: Vec<i64>, device: i64, on: bool) -> Res<()> {
+    db::set_on_device(&mut state.db.lock().unwrap(), &ids, device, on).map_err(err)
 }
 
 #[tauri::command]
@@ -137,18 +181,37 @@ fn set_cover(state: State<AppState>, id: i64, src: String) -> Res<db::Game> {
 
 #[derive(Serialize)]
 struct ConsoleInfo {
+    device: db::Device,
     base: String,
     rom_folders: Vec<String>,
 }
 
+/// Connects to a TortOS console. `device_id` 0 creates a new console entry named `name`.
 #[tauri::command]
-async fn console_connect(state: State<'_, AppState>, host: String, pin: String) -> Res<ConsoleInfo> {
+async fn console_connect(
+    state: State<'_, AppState>,
+    device_id: i64,
+    name: String,
+    host: String,
+    pin: String,
+) -> Res<ConsoleInfo> {
     let s = hare::Session::connect(&host, &pin).await?;
     let rom_folders = s.list("roms").await?.into_iter().filter(|e| e.dir).map(|e| e.name).collect();
-    db::set_setting(&state.db.lock().unwrap(), "console_host", host.trim()).map_err(err)?;
+    let device = {
+        let conn = state.db.lock().unwrap();
+        let mut d = if device_id == 0 {
+            db::Device { id: 0, name: if name.trim().is_empty() { "TortOS".into() } else { name }, kind: "tortos".into(), host: String::new() }
+        } else {
+            db::get_device(&conn, device_id).map_err(err)?
+        };
+        d.host = host.trim().to_string();
+        d.kind = "tortos".into();
+        let id = db::save_device(&conn, &d)?;
+        db::get_device(&conn, id).map_err(err)?
+    };
     let base = s.base.clone();
-    *state.console.lock().await = Some(s);
-    Ok(ConsoleInfo { base, rom_folders })
+    *state.console.lock().await = Some((device.id, s));
+    Ok(ConsoleInfo { device, base, rom_folders })
 }
 
 #[tauri::command]
@@ -157,14 +220,14 @@ async fn console_disconnect(state: State<'_, AppState>) -> Res<()> {
     Ok(())
 }
 
-async fn session(state: &State<'_, AppState>) -> Res<hare::Session> {
+async fn session(state: &State<'_, AppState>) -> Res<(i64, hare::Session)> {
     state.console.lock().await.clone().ok_or_else(|| "Console is not connected".to_string())
 }
 
-/// Marks which library games are already on the console's card.
+/// Syncs which library games are on the connected console's card.
 #[tauri::command]
 async fn console_refresh(state: State<'_, AppState>) -> Res<usize> {
-    let s = session(&state).await?;
+    let (device, s) = session(&state).await?;
     let folders: Vec<String> = {
         let conn = state.db.lock().unwrap();
         let mut st = conn.prepare("SELECT DISTINCT system FROM games WHERE system IS NOT NULL").map_err(err)?;
@@ -181,11 +244,15 @@ async fn console_refresh(state: State<'_, AppState>) -> Res<usize> {
     }
     let mut conn = state.db.lock().unwrap();
     let tx = conn.transaction().map_err(err)?;
-    tx.execute("UPDATE games SET on_console=0", []).map_err(err)?;
+    tx.execute("DELETE FROM game_devices WHERE device_id=?1", [device]).map_err(err)?;
     let mut n = 0;
     for (f, name) in &present {
         n += tx
-            .execute("UPDATE games SET on_console=1 WHERE system=?1 AND file_name=?2", rusqlite::params![f, name])
+            .execute(
+                "INSERT OR IGNORE INTO game_devices(game_id, device_id)
+                 SELECT id, ?3 FROM games WHERE system=?1 AND file_name=?2",
+                rusqlite::params![f, name, device],
+            )
             .map_err(err)?;
     }
     tx.commit().map_err(err)?;
@@ -268,18 +335,16 @@ struct SendResult {
 
 #[tauri::command]
 async fn send_to_console(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>) -> Res<Vec<SendResult>> {
-    let s = session(&state).await?;
+    let (device, s) = session(&state).await?;
     let mut results = Vec::new();
     let count = ids.len();
     for (index, id) in ids.into_iter().enumerate() {
         let game = db::get_game(&state.db.lock().unwrap(), id).map_err(err)?;
         let r = send_one(&app, &s, &game, index, count).await;
         if r.is_ok() {
-            state
-                .db
-                .lock()
-                .unwrap()
-                .execute("UPDATE games SET on_console=1, last_sent_at=?1 WHERE id=?2", rusqlite::params![db::now(), id])
+            let conn = state.db.lock().unwrap();
+            conn.execute("UPDATE games SET last_sent_at=?1 WHERE id=?2", rusqlite::params![db::now(), id]).map_err(err)?;
+            conn.execute("INSERT OR IGNORE INTO game_devices(game_id, device_id) VALUES(?1,?2)", [id, device])
                 .map_err(err)?;
         }
         results.push(SendResult { id, title: game.title.clone(), ok: r.is_ok(), error: r.err() });
@@ -431,7 +496,7 @@ async fn scrape_games(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>,
 
 #[tauri::command]
 async fn import_stats(state: State<'_, AppState>) -> Res<stats::StatsResult> {
-    let s = session(&state).await?;
+    let (_, s) = session(&state).await?;
     let db_bytes = s.download("states/library.db").await?.ok_or("No library.db on the console")?;
     let wal = s.download("states/library.db-wal").await?;
     let dir = state.data_dir.join("console-db");
@@ -497,6 +562,13 @@ pub fn run() {
             get_settings,
             set_setting,
             scan_library,
+            list_roots,
+            add_root,
+            remove_root,
+            list_devices,
+            save_device,
+            delete_device,
+            set_on_device,
             list_games,
             update_game,
             set_game_tags,

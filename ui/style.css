@@ -50,7 +50,7 @@ code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
 .card .t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .card .s { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; }
 .card .badge { position: absolute; top: 6px; left: 6px; font-size: 11px; padding: 2px 7px; border-radius: 10px; background: #000a; }
-.card .oncon { position: absolute; top: 6px; right: 6px; font-size: 11px; padding: 2px 6px; border-radius: 10px; background: var(--ok); color: #062; font-weight: 700; }
+.card .oncon-unused { position: absolute; top: 6px; right: 6px; font-size: 11px; padding: 2px 6px; border-radius: 10px; background: var(--ok); color: #062; font-weight: 700; }
 .stars { color: var(--accent2); letter-spacing: 1px; }
 
 .empty { margin: auto; max-width: 460px; text-align: center; color: var(--muted); padding: 40px; }
@@ -98,3 +98,21 @@ dialog::backdrop { background: #0009; }
 .meta-grid span:nth-child(odd) { color: var(--muted); }
 .desc { font-size: 13px; color: var(--muted); margin-top: 8px; max-height: 160px; overflow-y: auto; white-space: pre-line; }
 .card .s .g { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#settings-dlg { width: 560px; }
+.dlg h3.sec { margin-top: 22px; }
+.list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 10px; }
+.list .item { display: flex; align-items: center; gap: 8px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.list .item .path { flex: 1; word-break: break-all; font-size: 13px; }
+.list .item input { flex: 1; min-width: 0; padding: 4px 8px; }
+.list .item select { padding: 4px 6px; }
+.list .item .x { background: transparent; border: none; color: var(--muted); padding: 2px 6px; }
+.list .item .x:hover { color: var(--accent); }
+.list .empty-row { color: var(--muted); font-size: 13px; }
+.add-dev { display: flex; gap: 8px; }
+.add-dev input { flex: 1; }
+.dlg label select { display: block; width: 100%; margin-top: 4px; }
+.devs { position: absolute; top: 6px; right: 6px; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+.devs span { font-size: 10px; padding: 1px 6px; border-radius: 9px; color: #111; font-weight: 700; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dev-toggles { display: flex; flex-wrap: wrap; gap: 6px; }
+.dev-toggles button { border-radius: 14px; padding: 3px 10px; font-size: 13px; }
+.dev-toggles button.on { color: #111; font-weight: 600; }

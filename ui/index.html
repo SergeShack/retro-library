@@ -18,7 +18,7 @@
       <option value="added">Recently added</option>
     </select>
     <div class="spacer"></div>
-    <button id="btn-folder" title="Games folder on disk">📁 Folder</button>
+    <button id="btn-settings" title="Game folders and consoles">⚙ Setup</button>
     <button id="btn-scan" title="Rescan the folder">⟳ Scan</button>
     <button id="btn-scrape" title="Download covers and info for games not scraped yet (libretro)">🔎 Scrape</button>
     <button id="btn-console" class="console-pill off" title="TortOS console">● Console</button>
@@ -29,6 +29,8 @@
       <nav id="nav-main"></nav>
       <h4>Status</h4>
       <nav id="nav-status"></nav>
+      <h4>Consoles</h4>
+      <nav id="nav-devices"></nav>
       <h4>Systems</h4>
       <nav id="nav-systems"></nav>
       <h4>Tags</h4>
@@ -45,8 +47,8 @@
       <div id="grid" class="grid"></div>
       <div id="empty" class="empty" hidden>
         <p class="big">The library is empty</p>
-        <p>Choose the folder with your ROMs. It works best when games are sorted into system folders (<code>SNES</code>, <code>Genesis</code>, <code>psx</code>, <code>gba</code>…), but the system can also be detected from the extension.</p>
-        <button id="btn-folder-empty" class="primary">📁 Choose folder</button>
+        <p>Add the folders with your ROMs (there can be several). It works best when games are sorted into system folders (<code>SNES</code>, <code>Genesis</code>, <code>psx</code>, <code>gba</code>…), but the system can also be detected from the extension.</p>
+        <button id="btn-folder-empty" class="primary">📁 Add folder</button>
       </div>
     </main>
 
@@ -65,6 +67,8 @@
       <h3>TortOS console</h3>
       <p class="hint">On the console open <b>MENU → Network Services → Over The Hare</b>. The screen shows the address and PIN. The server runs while that screen is open.</p>
       <div id="console-off">
+        <label>Console<select id="c-device"></select></label>
+        <label id="c-name-wrap">Name<input id="c-name" placeholder="TortOS" autocomplete="off" /></label>
         <label>Console address<input id="c-host" placeholder="192.168.1.42" autocomplete="off" /></label>
         <label>PIN<input id="c-pin" placeholder="1234" maxlength="8" inputmode="numeric" autocomplete="off" /></label>
         <p class="msg" id="c-msg"></p>
@@ -74,16 +78,38 @@
         </div>
       </div>
       <div id="console-on" hidden>
-        <p>Connected: <b id="c-base"></b></p>
+        <p>Connected: <b id="c-devname"></b> (<span id="c-base"></span>)</p>
         <p class="hint" id="c-folders"></p>
         <div class="col">
-          <button id="c-refresh" type="button">🔍 Mark games already on the console</button>
+          <button id="c-refresh" type="button">🔍 Refresh the list of games on this console</button>
           <button id="c-stats" type="button">📊 Import play stats</button>
         </div>
         <div class="row">
           <button id="c-disconnect" type="button">Disconnect</button>
           <button value="cancel" class="primary">Done</button>
         </div>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="settings-dlg">
+    <form method="dialog" class="dlg wide">
+      <h3>Game folders</h3>
+      <p class="hint">All folders are scanned together. If a drive is disconnected, its games stay in the library as they are.</p>
+      <div id="roots" class="list"></div>
+      <button id="s-add-root" type="button">📁 Add folder…</button>
+
+      <h3 class="sec">Consoles</h3>
+      <p class="hint">Mark which consoles each game is installed on and filter by "what can I play where". TortOS consoles can also receive games over the network.</p>
+      <div id="devices" class="list"></div>
+      <div class="add-dev">
+        <input id="d-name" placeholder="Name, e.g. Miyoo Mini" autocomplete="off" />
+        <select id="d-kind"><option value="other">Other</option><option value="tortos">TortOS</option></select>
+        <button id="d-add" type="button">＋ Add</button>
+      </div>
+      <p class="msg"></p>
+      <div class="row">
+        <button value="cancel" class="primary" autofocus>Done</button>
       </div>
     </form>
   </dialog>

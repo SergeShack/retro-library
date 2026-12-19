@@ -71,7 +71,118 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              PRAGMA user_version = 1;",
         )?;
     }
+    if v < 2 {
+        // v2: several library folders; consoles and which games sit on which.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS roots(
+                 id   INTEGER PRIMARY KEY,
+                 path TEXT NOT NULL UNIQUE
+             );
+             CREATE TABLE IF NOT EXISTS devices(
+                 id   INTEGER PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 kind TEXT NOT NULL DEFAULT 'other',
+                 host TEXT NOT NULL DEFAULT ''
+             );
+             CREATE TABLE IF NOT EXISTS game_devices(
+                 game_id   INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+                 device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+                 PRIMARY KEY(game_id, device_id)
+             );
+             INSERT OR IGNORE INTO roots(path) SELECT value FROM settings WHERE key='rom_root' AND value<>'';
+             DELETE FROM settings WHERE key='rom_root';",
+        )?;
+        let had_console: i64 = conn.query_row("SELECT COUNT(*) FROM games WHERE on_console=1", [], |r| r.get(0))?;
+        let host = get_setting(conn, "console_host")?;
+        if had_console > 0 || host.is_some() {
+            conn.execute(
+                "INSERT INTO devices(name, kind, host) VALUES('TortOS', 'tortos', ?1)",
+                [host.unwrap_or_default()],
+            )?;
+            let id = conn.last_insert_rowid();
+            conn.execute("INSERT INTO game_devices SELECT id, ?1 FROM games WHERE on_console=1", [id])?;
+        }
+        conn.execute_batch("UPDATE games SET on_console=0; PRAGMA user_version = 2;")?;
+    }
     Ok(())
+}
+
+// ---------- library folders ----------
+
+pub fn list_roots(conn: &Connection) -> rusqlite::Result<Vec<String>> {
+    let mut st = conn.prepare("SELECT path FROM roots ORDER BY path COLLATE NOCASE")?;
+    let rows = st.query_map([], |r| r.get(0))?;
+    rows.collect()
+}
+
+pub fn add_root(conn: &Connection, path: &str) -> rusqlite::Result<()> {
+    conn.execute("INSERT OR IGNORE INTO roots(path) VALUES(?1)", [path])?;
+    Ok(())
+}
+
+pub fn remove_root(conn: &Connection, path: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM roots WHERE path=?1", [path])?;
+    Ok(())
+}
+
+// ---------- consoles ----------
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct Device {
+    #[serde(default)]
+    pub id: i64,
+    pub name: String,
+    /// "tortos" (has Over The Hare) or "other".
+    pub kind: String,
+    #[serde(default)]
+    pub host: String,
+}
+
+pub fn list_devices(conn: &Connection) -> rusqlite::Result<Vec<Device>> {
+    let mut st = conn.prepare("SELECT id, name, kind, host FROM devices ORDER BY id")?;
+    let rows = st.query_map([], |r| Ok(Device { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, host: r.get(3)? }))?;
+    rows.collect()
+}
+
+pub fn get_device(conn: &Connection, id: i64) -> rusqlite::Result<Device> {
+    conn.query_row("SELECT id, name, kind, host FROM devices WHERE id=?1", [id], |r| {
+        Ok(Device { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, host: r.get(3)? })
+    })
+}
+
+/// Insert (id 0) or update. Returns the id.
+pub fn save_device(conn: &Connection, d: &Device) -> Result<i64, String> {
+    let name = d.name.trim();
+    if name.is_empty() {
+        return Err("The console needs a name".into());
+    }
+    let kind = if d.kind == "tortos" { "tortos" } else { "other" };
+    if d.id == 0 {
+        conn.execute("INSERT INTO devices(name, kind, host) VALUES(?1,?2,?3)", params![name, kind, d.host.trim()])
+            .map_err(|e| e.to_string())?;
+        Ok(conn.last_insert_rowid())
+    } else {
+        conn.execute("UPDATE devices SET name=?1, kind=?2, host=?3 WHERE id=?4", params![name, kind, d.host.trim(), d.id])
+            .map_err(|e| e.to_string())?;
+        Ok(d.id)
+    }
+}
+
+pub fn delete_device(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM devices WHERE id=?1", [id])?;
+    Ok(())
+}
+
+pub fn set_on_device(conn: &mut Connection, ids: &[i64], device: i64, on: bool) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    for id in ids {
+        if on {
+            tx.execute("INSERT OR IGNORE INTO game_devices(game_id, device_id) VALUES(?1,?2)", params![id, device])?;
+        } else {
+            tx.execute("DELETE FROM game_devices WHERE game_id=?1 AND device_id=?2", params![id, device])?;
+        }
+    }
+    tx.commit()
 }
 
 pub fn now() -> i64 {
@@ -112,7 +223,7 @@ pub struct Game {
     pub notes: String,
     pub cover: Option<String>,
     pub missing: bool,
-    pub on_console: bool,
+    pub devices: Vec<i64>,
     pub last_sent_at: Option<i64>,
     pub added_at: i64,
     pub tags: Vec<String>,
@@ -149,7 +260,7 @@ fn row_to_game(r: &rusqlite::Row) -> rusqlite::Result<Game> {
         notes: r.get(8)?,
         cover: r.get(9)?,
         missing: r.get::<_, i64>(10)? != 0,
-        on_console: r.get::<_, i64>(11)? != 0,
+        devices: Vec::new(),
         last_sent_at: r.get(12)?,
         added_at: r.get(13)?,
         tags: Vec::new(),
@@ -179,14 +290,26 @@ fn tags_by_game(conn: &Connection) -> rusqlite::Result<HashMap<i64, Vec<String>>
     Ok(map)
 }
 
+fn devices_by_game(conn: &Connection) -> rusqlite::Result<HashMap<i64, Vec<i64>>> {
+    let mut st = conn.prepare("SELECT game_id, device_id FROM game_devices ORDER BY device_id")?;
+    let mut map: HashMap<i64, Vec<i64>> = HashMap::new();
+    for row in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+        let (g, d) = row?;
+        map.entry(g).or_default().push(d);
+    }
+    Ok(map)
+}
+
 pub fn list_games(conn: &Connection) -> rusqlite::Result<Vec<Game>> {
     let mut tags = tags_by_game(conn)?;
+    let mut devs = devices_by_game(conn)?;
     let mut st = conn.prepare(&format!("{GAME_SELECT} ORDER BY g.title COLLATE NOCASE, g.file_name"))?;
     let rows = st.query_map([], row_to_game)?;
     let mut out = Vec::new();
     for g in rows {
         let mut g = g?;
         g.tags = tags.remove(&g.id).unwrap_or_default();
+        g.devices = devs.remove(&g.id).unwrap_or_default();
         out.push(g);
     }
     Ok(out)
@@ -198,6 +321,8 @@ pub fn get_game(conn: &Connection, id: i64) -> rusqlite::Result<Game> {
         "SELECT t.name FROM game_tags gt JOIN tags t ON t.id = gt.tag_id WHERE gt.game_id=?1 ORDER BY t.name COLLATE NOCASE",
     )?;
     g.tags = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let mut st = conn.prepare("SELECT device_id FROM game_devices WHERE game_id=?1 ORDER BY device_id")?;
+    g.devices = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
     Ok(g)
 }
 
@@ -289,5 +414,39 @@ mod tests {
         set_game_tags(&mut c, 1, &["RPG".into()]).unwrap();
         assert_eq!(list_tags(&c).unwrap().len(), 1);
         assert!(update_game(&c, 1, &GamePatch { status: Some("x".into()), ..Default::default() }).is_err());
+
+        let d = save_device(&c, &Device { id: 0, name: "Miyoo".into(), kind: "other".into(), host: String::new() }).unwrap();
+        set_on_device(&mut c, &[1], d, true).unwrap();
+        set_on_device(&mut c, &[1], d, true).unwrap();
+        assert_eq!(get_game(&c, 1).unwrap().devices, vec![d]);
+        delete_device(&c, d).unwrap();
+        assert!(list_games(&c).unwrap()[0].devices.is_empty());
+    }
+
+    #[test]
+    fn migrates_v1() {
+        let dir = std::env::temp_dir().join(format!("rl-mig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("old.db");
+        let _ = std::fs::remove_file(&p);
+        {
+            let c = Connection::open(&p).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            c.execute_batch(
+                "INSERT INTO settings VALUES('rom_root','E:\\games'),('console_host','192.168.1.9');
+                 INSERT INTO games(path,file_name,title,system,on_console,added_at) VALUES('a','a.sfc','A','SNES',1,0),('b','b.sfc','B','SNES',0,0);",
+            )
+            .unwrap();
+        }
+        let c = open(&p).unwrap();
+        assert_eq!(list_roots(&c).unwrap(), vec!["E:\\games"]);
+        let devs = list_devices(&c).unwrap();
+        assert_eq!((devs.len(), devs[0].kind.as_str(), devs[0].host.as_str()), (1, "tortos", "192.168.1.9"));
+        let games = list_games(&c).unwrap();
+        assert_eq!(games[0].devices, vec![devs[0].id]);
+        assert!(games[1].devices.is_empty());
+        drop(c);
+        open(&p).unwrap(); // idempotent
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
