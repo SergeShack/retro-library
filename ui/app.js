@@ -45,6 +45,8 @@ const ICONS = {
   scan: '<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>',
   chart: '<path d="M4 20V10M10 20V4M16 20v-7M2 20h20"/>',
   disk: '<path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v5h8V3M7 21v-7h10v7"/>',
+  star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
   console: '<rect x="2" y="6" width="20" height="12" rx="3"/><path d="M6 12h4M8 10v4"/><circle cx="16" cy="11" r="1"/><circle cx="18" cy="13" r="1"/>',
 };
 function ic(name) {
@@ -232,6 +234,7 @@ function renderGrid() {
     return el("div", {
       class: "card" + (state.selected.has(g.id) ? " sel" : "") + (g.missing ? " missing" : ""),
       onclick: (e) => onCardClick(e, g, games),
+      oncontextmenu: (e) => onCardMenu(e, g),
       title: g.file_name,
     },
       coverNode(g, "cover"),
@@ -508,6 +511,85 @@ async function removeFromConsole(ids) {
   if (r.removed) toast(r.removed === 1 ? `"${on[0].title}" deleted from "${dev.name}".` : `Deleted ${r.removed} games from "${dev.name}".`);
   if (r.errors.length) toast(r.errors.slice(0, 3).join("\n"), true);
   await reload();
+}
+
+// ---------- right-click menu ----------
+const ctx = el("div", { id: "ctx", class: "ctx", hidden: true });
+document.body.append(ctx);
+function closeMenu() { ctx.hidden = true; ctx.replaceChildren(); }
+document.addEventListener("mousedown", (e) => { if (!ctx.hidden && !ctx.contains(e.target)) closeMenu(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !ctx.hidden) { e.stopPropagation(); closeMenu(); } }, true);
+window.addEventListener("blur", closeMenu);
+window.addEventListener("resize", closeMenu);
+document.addEventListener("scroll", closeMenu, true);
+// No browser menu anywhere except in text fields.
+document.addEventListener("contextmenu", (e) => { if (!e.target.closest("input, textarea")) e.preventDefault(); });
+
+function mi(label, { icon, onclick, disabled, checked, hint, danger, sub } = {}) {
+  const row = el("div", { class: "mi" + (disabled ? " off" : "") + (danger ? " danger" : "") + (sub ? " has-sub" : "") },
+    el("span", { class: "mi-ic" }, checked ? el("span", { class: "check", text: "✓" }) : icon ? ic(icon) : null),
+    el("span", { class: "mi-l", text: label }),
+    hint ? el("span", { class: "mi-h", text: hint }) : null,
+    sub ? el("span", { class: "mi-arrow", text: "›" }) : null,
+    sub ? el("div", { class: "ctx sub" }, sub) : null);
+  if (onclick && !disabled) row.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    closeMenu();
+    try { await onclick(); } catch (_) { /* call() already showed the error */ }
+  });
+  return row;
+}
+const sep = () => el("div", { class: "msep" });
+
+async function patchGames(ids, patch) {
+  for (const id of ids) replaceGame(await call("update_game", { id, patch }));
+  render();
+}
+
+function onCardMenu(e, g) {
+  e.preventDefault();
+  if (!state.selected.has(g.id)) { state.selected = new Set([g.id]); state.focus = g.id; render(); }
+  const ids = [...state.selected];
+  const games = ids.map((id) => state.games.find((x) => x.id === id)).filter(Boolean);
+  const many = games.length > 1;
+  const n = many ? ` (${games.length})` : "";
+  const con = state.console;
+  const onCon = con && games.some((x) => x.devices.includes(con.device.id));
+  const same = (f) => games.every((x) => f(x) === f(games[0])) ? f(games[0]) : undefined;
+  const status = same((x) => x.status), rating = same((x) => x.rating);
+
+  const items = [
+    el("div", { class: "mhead", text: many ? `${games.length} games` : g.title }),
+    mi(con ? `Send to ${con.device.name}${n}` : "Send to console", { icon: "upload", disabled: !con || state.sending, onclick: () => sendGames(ids),
+      hint: con ? "" : "not connected" }),
+    onCon ? mi(`Delete from ${con.device.name}${n}`, { icon: "trash", danger: true, onclick: () => removeFromConsole(ids) }) : null,
+    mi(`Back up saves${n}`, { icon: "download", disabled: !con, onclick: () => backupSaves(ids) }),
+    sep(),
+    mi("Status", { icon: "chart", sub: state.info.statuses.map((s) =>
+      mi(`${STATUS_ICONS[s]}  ${STATUS_LABELS[s]}`, { checked: status === s, onclick: () => patchGames(ids, { status: s }) })) }),
+    mi("Rating", { icon: "star", sub: [
+      ...[5, 4, 3, 2, 1].map((r) => mi("★".repeat(r) + "☆".repeat(5 - r), { checked: rating === r, onclick: () => patchGames(ids, { rating: r }) })),
+      mi("No rating", { checked: rating === 0, onclick: () => patchGames(ids, { rating: 0 }) })] }),
+    state.devices.length ? mi("Installed on", { icon: "console", sub: state.devices.map((d) => {
+      const all = games.every((x) => x.devices.includes(d.id));
+      return mi(d.name, { checked: all, onclick: async () => { await call("set_on_device", { ids, device: d.id, on: !all }); await reload(); } });
+    }) }) : null,
+    sep(),
+    mi(`Find cover and info${n}`, { icon: "search", disabled: state.scraping, onclick: () => scrapeGames(ids, true) }),
+    mi("Pick cover from catalog…", { icon: "catalog", disabled: !g.system, onclick: () => openCatalog(g, ids) }),
+    many ? null : mi("Use cover from disk…", { icon: "image", onclick: () => pickCover(g) }),
+    sep(),
+    many ? null : mi("Show in folder", { icon: "folder", onclick: () => T.opener.revealItemInDir(g.path) }),
+    mi(many ? "Copy titles" : "Copy title", { icon: "copy", onclick: async () => { await navigator.clipboard.writeText(games.map((x) => x.title).join("\n")); toast("Copied"); } }),
+    mi(many ? "Copy file paths" : "Copy file path", { icon: "copy", onclick: async () => { await navigator.clipboard.writeText(games.map((x) => x.path).join("\n")); toast("Copied"); } }),
+  ].filter(Boolean);
+  ctx.replaceChildren(...items);
+  ctx.hidden = false;
+  // Keep the menu on screen; open submenus to the left near the right edge.
+  const w = ctx.offsetWidth, h = ctx.offsetHeight;
+  const x = Math.min(e.clientX, innerWidth - w - 6), y = Math.min(e.clientY, innerHeight - h - 6);
+  ctx.style.left = x + "px"; ctx.style.top = Math.max(6, y) + "px";
+  ctx.classList.toggle("flip", x + w + 200 > innerWidth);
 }
 
 // ---------- progress panel ----------
