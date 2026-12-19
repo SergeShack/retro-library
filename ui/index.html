@@ -18,9 +18,9 @@
       <option value="added">Recently added</option>
     </select>
     <div class="spacer"></div>
-    <button id="btn-settings" title="Game folders and consoles">⚙ Setup</button>
-    <button id="btn-scan" title="Rescan game folders">⟳ Scan</button>
-    <button id="btn-scrape" title="Fetch covers and info for games not scraped yet (libretro)">🔎 Scrape</button>
+    <button id="btn-settings" data-icon="gear" title="Game folders and consoles"><span class="lbl">Setup</span></button>
+    <button id="btn-scan" data-icon="scan" title="Rescan game folders"><span class="lbl">Scan</span></button>
+    <button id="btn-scrape" data-icon="search" title="Fetch covers and info for games not scraped yet (libretro)"><span class="lbl">Scrape</span></button>
     <button id="btn-console" class="console-pill off" title="TortOS console">● Console</button>
   </header>
 
@@ -42,14 +42,14 @@
         <span id="count"></span>
         <div class="spacer"></div>
         <span id="sel-info"></span>
-        <button id="btn-send-selected" class="primary" hidden>⇪ Send selected to console</button>
+        <button id="btn-send-selected" class="primary" data-icon="upload" hidden><span class="lbl">Send selected to console</span></button>
       </div>
       <div class="screen">
         <div id="grid" class="grid"></div>
         <div id="empty" class="empty" hidden>
           <p class="big">Library is empty</p>
           <p>Add the folders that hold your ROMs (you can add several). It works best when games sit in per-system folders (<code>SNES</code>, <code>Genesis</code>, <code>psx</code>, <code>gba</code>…), but the system can also be guessed from the file extension.</p>
-          <button id="btn-folder-empty" class="primary">📁 Add folder</button>
+          <button id="btn-folder-empty" class="primary" data-icon="folderplus"><span class="lbl">Add folder</span></button>
         </div>
         <div class="doors" id="doors" aria-hidden="true"><div class="door l"><div class="plate">RETRO</div></div><div class="door r"><div class="plate">LIBRARY</div></div></div>
       </div>
@@ -86,9 +86,9 @@
         <p>Connected: <b id="c-devname"></b> (<span id="c-base"></span>)</p>
         <p class="hint" id="c-folders"></p>
         <div class="col">
-          <button id="c-refresh" type="button">🔍 Refresh games installed on this console</button>
-          <button id="c-stats" type="button">📊 Import play stats</button>
-          <button id="c-saves" type="button">💾 Back up all saves to this PC</button>
+          <button id="c-refresh" type="button" data-icon="scan"><span class="lbl">Refresh games installed on this console</span></button>
+          <button id="c-stats" type="button" data-icon="chart"><span class="lbl">Import play stats</span></button>
+          <button id="c-saves" type="button" data-icon="disk"><span class="lbl">Back up all saves to this PC</span></button>
         </div>
         <div class="row">
           <button id="c-disconnect" type="button">Disconnect</button>
@@ -103,7 +103,7 @@
       <h3>Game folders</h3>
       <p class="hint">All folders are scanned together. If a drive is disconnected, its games stay in the library as they are.</p>
       <div id="roots" class="list"></div>
-      <button id="s-add-root" type="button">📁 Add folder…</button>
+      <button id="s-add-root" type="button" data-icon="folderplus"><span class="lbl">Add folder…</span></button>
 
       <h3 class="sec">Consoles</h3>
       <p class="hint">Mark which consoles each game is installed on and filter by "what can I play where". TortOS consoles can also receive games over the network.</p>

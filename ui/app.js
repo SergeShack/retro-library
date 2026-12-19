@@ -29,6 +29,40 @@ function el(tag, props = {}, ...children) {
   for (const c of children.flat()) if (c != null) e.append(c);
   return e;
 }
+// ---------- icons (inline SVG, drawn with the text colour) ----------
+const ICONS = {
+  upload: '<path d="M12 15V3M7 8l5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
+  download: '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
+  trash: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
+  catalog: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/><path d="M9 7h7M9 11h5"/>',
+  image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5L5 21"/>',
+  imageoff: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M21 15l-5-5-4 4M3 3l18 18"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  folderplus: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6M9 14h6"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/>',
+  scan: '<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>',
+  chart: '<path d="M4 20V10M10 20V4M16 20v-7M2 20h20"/>',
+  disk: '<path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v5h8V3M7 21v-7h10v7"/>',
+  console: '<rect x="2" y="6" width="20" height="12" rx="3"/><path d="M6 12h4M8 10v4"/><circle cx="16" cy="11" r="1"/><circle cx="18" cy="13" r="1"/>',
+};
+function ic(name) {
+  const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  s.setAttribute("viewBox", "0 0 24 24");
+  s.setAttribute("class", "ic");
+  s.setAttribute("aria-hidden", "true");
+  s.innerHTML = ICONS[name] || "";
+  return s;
+}
+// Static buttons: <button data-icon="x"><span class="lbl">Text</span></button>
+document.querySelectorAll("[data-icon]").forEach((b) => b.prepend(ic(b.dataset.icon)));
+const setLabel = (btn, text) => { const l = btn.querySelector(".lbl"); if (l) l.textContent = text; else btn.textContent = text; };
+// Icon button helper: ibtn("search", { title, onclick }, "optional label")
+function ibtn(name, attrs, label) {
+  return el("button", { type: "button", ...attrs, class: ((attrs && attrs.class) || "") + (label ? "" : " icon-only") }, ic(name), label ? el("span", { class: "lbl", text: label }) : null);
+}
+
 function toast(msg, isErr = false) {
   // Toasts sit under a modal dialog, so mirror errors into the open dialog.
   const dlg = document.querySelector("dialog[open]");
@@ -308,23 +342,22 @@ function renderDetails() {
         title,
         el("div", { class: "file", title: g.path, text: `${g.file_name} · ${fmtSize(g.size)}${g.missing ? " · file not found" : ""}` }),
         metaRows.length ? el("div", { class: "meta-grid" }, metaRows.flatMap(([k, v]) => [el("span", { text: k }), el("span", { text: v })]))
-                        : el("div", { class: "hint", text: g.scraped_at ? "No game info in the libretro database for this system." : "No info yet. Press 🔎 to look it up." }),
+                        : el("div", { class: "hint", text: g.scraped_at ? "No game info in the libretro database for this system." : "No info yet. Press the search button to look it up." }),
         rating)),
     el("div", { class: "toolbar-row" },
-      el("button", { class: "primary grow", disabled: state.sending || g.missing,
+      ibtn("upload", { class: "primary grow", disabled: state.sending || g.missing,
         title: state.console ? `Send to "${state.console.device.name}"` : "Connect a TortOS console first",
-        text: multi ? `⇪ To console (${state.selected.size})` : "⇪ To console",
-        onclick: () => sendGames(ids) }),
+        onclick: () => sendGames(ids) }, multi ? `To console (${state.selected.size})` : "To console"),
       state.console && ids.some((id) => state.games.find((x) => x.id === id)?.devices.includes(state.console.device.id))
-        ? el("button", { text: "⌫", title: `Delete from "${state.console.device.name}" (saves stay)`, onclick: () => removeFromConsole(ids) })
+        ? ibtn("trash", { class: "danger", title: `Delete from "${state.console.device.name}" (saves stay)`, onclick: () => removeFromConsole(ids) })
         : null,
-      el("button", { text: "🔎", title: "Find cover and info (libretro)", disabled: state.scraping,
+      ibtn("search", { title: "Find cover and info (libretro)", disabled: state.scraping,
         onclick: () => scrapeGames(ids, true) }),
-      el("button", { text: "📚", title: "Pick a cover from the libretro catalog…", disabled: !g.system,
+      ibtn("catalog", { title: "Pick a cover from the libretro catalog…", disabled: !g.system,
         onclick: () => openCatalog(g, ids) }),
-      el("button", { text: "🖼", title: "Use a cover image from disk…", onclick: () => pickCover(g) }),
-      g.cover ? el("button", { text: "✕🖼", title: "Remove cover", onclick: () => setCover(g, "") }) : null,
-      el("button", { text: "📂", title: "Show file in folder",
+      ibtn("image", { title: "Use a cover image from disk…", onclick: () => pickCover(g) }),
+      g.cover ? ibtn("imageoff", { title: "Remove cover", onclick: () => setCover(g, "") }) : null,
+      ibtn("folder", { title: "Show file in folder",
         onclick: () => T.opener.revealItemInDir(g.path).catch((e) => toast(String(e), true)) })),
     el("div", { class: "two" }, field("Status", status), field("System", system)),
     devToggles ? field("Installed on", devToggles) : null,
@@ -361,7 +394,7 @@ async function addRootAndScan() { if (await addRoot()) await scan(); }
 
 async function scan() {
   const btn = $("#btn-scan");
-  btn.disabled = true; btn.textContent = "⟳ Scanning…";
+  btn.disabled = true; setLabel(btn, "Scanning…");
   try {
     const r = await call("scan_library");
     let msg = `Found ${r.found} games, ${r.added} new, ${r.covers} covers.`;
@@ -372,7 +405,7 @@ async function scan() {
     toast(msg);
     await reload();
   } finally {
-    btn.disabled = false; btn.textContent = "⟳ Scan";
+    btn.disabled = false; setLabel(btn, "Scan");
   }
 }
 
@@ -435,7 +468,7 @@ async function scrapeGames(ids, force) {
 }
 
 T.event.listen("scrape-progress", ({ payload: p }) => {
-  $("#progress .progress-text").textContent = `🔎 [${p.done + 1}/${p.total}] ${p.title}`;
+  $("#progress .progress-text").textContent = `Scraping [${p.done + 1}/${p.total}] ${p.title}`;
   $("#progress .fill").style.width = Math.round((p.done / Math.max(1, p.total)) * 100) + "%";
 });
 
@@ -465,12 +498,11 @@ async function removeFromConsole(ids) {
 // ---------- saves ----------
 function savesBlock(g, ids) {
   const list = el("div", { class: "save-list" }, el("div", { class: "hint", text: "…" }));
-  const backup = el("button", {
-    type: "button", text: ids.length > 1 ? `⤓ Back up saves (${ids.length})` : "⤓ Back up from console",
+  const backup = ibtn("download", {
     disabled: !state.console,
     title: state.console ? `Copy saves and save states from "${state.console.device.name}" to this PC` : "Connect a TortOS console first",
     onclick: () => backupSaves(ids),
-  });
+  }, ids.length > 1 ? `Back up saves (${ids.length})` : "Back up from console");
   const box = el("div", { class: "saves" }, el("div", { class: "save-tools" }, backup), list);
   loadBackups(g, list);
   return el("div", { class: "field" }, el("label", { text: "Saves" }), box);
@@ -492,11 +524,11 @@ async function loadBackups(g, list) {
       el("div", { class: "when" },
         el("b", { text: fmtDate(b.created_at) }),
         el("span", { text: [b.device, what, fmtSize(b.bytes), b.note].filter(Boolean).join(" · "), title: b.files.join("\n") })),
-      el("button", { type: "button", text: "⤒", title: state.console ? `Restore to "${state.console.device.name}"` : "Connect a TortOS console first",
+      ibtn("upload", { title: state.console ? `Restore to "${state.console.device.name}"` : "Connect a TortOS console first",
         disabled: !state.console, onclick: () => restoreSaves(g, b) }),
-      el("button", { type: "button", text: "📂", title: "Show backup folder",
+      ibtn("folder", { title: "Show backup folder",
         onclick: async () => T.opener.revealItemInDir(await call("save_backup_dir", { backupId: b.id })).catch((e) => toast(String(e), true)) }),
-      el("button", { type: "button", class: "x", text: "✕", title: "Delete this backup",
+      ibtn("x", { class: "x", title: "Delete this backup",
         onclick: async () => {
           if (!(await T.dialog.ask(`Delete the backup from ${fmtDate(b.created_at)}?`, { title: "Delete backup", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel" }))) return;
           await call("delete_save_backup", { backupId: b.id });
@@ -542,7 +574,7 @@ async function restoreSaves(g, b) {
 }
 
 T.event.listen("save-progress", ({ payload: p }) => {
-  $("#progress .progress-text").textContent = `💾 [${p.done + 1}/${p.total}] ${p.title}`;
+  $("#progress .progress-text").textContent = `Saves [${p.done + 1}/${p.total}] ${p.title}`;
   $("#progress .fill").style.width = Math.round((p.done / Math.max(1, p.total)) * 100) + "%";
 });
 
@@ -692,21 +724,22 @@ $("#settings-dlg").addEventListener("close", () => { if (state.rootsChanged) sca
 $("#c-device").addEventListener("change", fillConsoleForm);
 
 async function withButton(btn, busyText, fn) {
-  const old = btn.textContent;
-  btn.disabled = true; btn.textContent = busyText;
-  try { await fn(); } finally { btn.disabled = false; btn.textContent = old; }
+  const lbl = btn.querySelector(".lbl") || btn;
+  const old = lbl.textContent;
+  btn.disabled = true; lbl.textContent = busyText;
+  try { await fn(); } finally { btn.disabled = false; lbl.textContent = old; }
 }
 
 $("#c-connect").addEventListener("click", connectConsole);
 $("#c-pin").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); connectConsole(); } });
 $("#c-disconnect").addEventListener("click", async () => { await call("console_disconnect"); setConsole(null); });
-$("#c-refresh").addEventListener("click", (e) => withButton(e.target, "Checking…", async () => {
+$("#c-refresh").addEventListener("click", (e) => withButton(e.currentTarget, "Checking…", async () => {
   const n = await call("console_refresh");
   toast(`Found ${n} library games on "${state.console.device.name}"`);
   await reload();
 }));
 $("#c-saves").addEventListener("click", () => { $("#console-dlg").close(); backupSaves([]); });
-$("#c-stats").addEventListener("click", (e) => withButton(e.target, "Downloading library.db…", async () => {
+$("#c-stats").addEventListener("click", (e) => withButton(e.currentTarget, "Downloading library.db…", async () => {
   const r = await call("import_stats");
   let msg = `${r.sessions} sessions, ${r.matched} matched to the library.`;
   if (r.unmatched_roms.length) msg += `\nNot in the library: ${r.unmatched_roms.slice(0, 5).join(", ")}${r.unmatched_roms.length > 5 ? "…" : ""}`;

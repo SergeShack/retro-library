@@ -265,3 +265,13 @@ dialog::backdrop { background: repeating-linear-gradient(0deg, #0000 0 2px, #000
 .save-row button { padding: 3px 8px; font-size: 13px; }
 .save-row .x { background: transparent; border: none; box-shadow: none; color: #8f97a1; }
 .save-row .x:hover { color: var(--err); }
+
+/* icons */
+.ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+  filter: drop-shadow(0 1px 0 #000a); }
+button:has(.ic) { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+button.icon-only { padding: 6px 9px; }
+button.primary .ic { filter: drop-shadow(0 1px 0 #ffe9a888); }
+button.danger:hover:not(:disabled) { color: #ffb4a3; }
+.save-row button.icon-only { padding: 4px 7px; }
+.save-row .ic { width: 14px; height: 14px; }
