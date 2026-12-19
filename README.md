@@ -24,7 +24,13 @@ into a single portable `.exe`.
   - stats import: downloads `library.db` from the console and extracts sessions
     (play time, number of launches, last launch).
 
-Scraping metadata from the internet is not done yet.
+- **Scraping** (the "🔎 Scrape" button or "Find cover and info" in the game panel):
+  covers from [libretro-thumbnails](https://github.com/libretro-thumbnails) with the same
+  matching rules as TortOS (system catalog, exact name, then
+  normalized title with the region considered); genre, year, developer, publisher
+  and number of players from [libretro-database](https://github.com/libretro/libretro-database)
+  `metadat/`. PlayStation also has descriptions. No keys or accounts needed.
+  Catalogs are cached for a week in `RetroLibraryData/scrape-cache`.
 
 ## Where the data lives
 
@@ -58,4 +64,5 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/db.rs` — SQLite: games, tags, settings, sessions
 - `src-tauri/src/hare.rs` — Over The Hare client (`/api/auth`, `list`, `file`, `mkdir`)
 - `src-tauri/src/stats.rs` — reads sessions from the TortOS `library.db`
+- `src-tauri/src/scrape.rs` — libretro scraping (a port of the TortOS `artscrape.c` rules)
 - `ui/` — interface (plain HTML/CSS/JS, no bundler)

@@ -52,7 +52,26 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
     conn.execute_batch(SCHEMA)?;
+    migrate(&conn)?;
     Ok(conn)
+}
+
+fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if v < 1 {
+        // v1: scraped metadata.
+        conn.execute_batch(
+            "ALTER TABLE games ADD COLUMN genre TEXT;
+             ALTER TABLE games ADD COLUMN developer TEXT;
+             ALTER TABLE games ADD COLUMN publisher TEXT;
+             ALTER TABLE games ADD COLUMN year TEXT;
+             ALTER TABLE games ADD COLUMN players TEXT;
+             ALTER TABLE games ADD COLUMN description TEXT;
+             ALTER TABLE games ADD COLUMN scraped_at INTEGER;
+             PRAGMA user_version = 1;",
+        )?;
+    }
+    Ok(())
 }
 
 pub fn now() -> i64 {
@@ -100,11 +119,19 @@ pub struct Game {
     pub play_seconds: i64,
     pub play_sessions: i64,
     pub last_played: Option<i64>,
+    pub genre: Option<String>,
+    pub developer: Option<String>,
+    pub publisher: Option<String>,
+    pub year: Option<String>,
+    pub players: Option<String>,
+    pub description: Option<String>,
+    pub scraped_at: Option<i64>,
 }
 
 const GAME_SELECT: &str = "SELECT g.id, g.path, g.file_name, g.title, g.system, g.size, g.rating, g.status, g.notes,
     g.cover, g.missing, g.on_console, g.last_sent_at, g.added_at,
-    COALESCE(s.secs, 0), COALESCE(s.cnt, 0), s.last
+    COALESCE(s.secs, 0), COALESCE(s.cnt, 0), s.last,
+    g.genre, g.developer, g.publisher, g.year, g.players, g.description, g.scraped_at
   FROM games g
   LEFT JOIN (SELECT game_id, SUM(seconds) AS secs, COUNT(*) AS cnt, MAX(started_at) AS last
              FROM play_sessions WHERE game_id IS NOT NULL GROUP BY game_id) s ON s.game_id = g.id";
@@ -129,6 +156,13 @@ fn row_to_game(r: &rusqlite::Row) -> rusqlite::Result<Game> {
         play_seconds: r.get(14)?,
         play_sessions: r.get(15)?,
         last_played: r.get(16)?,
+        genre: r.get(17)?,
+        developer: r.get(18)?,
+        publisher: r.get(19)?,
+        year: r.get(20)?,
+        players: r.get(21)?,
+        description: r.get(22)?,
+        scraped_at: r.get(23)?,
     })
 }
 

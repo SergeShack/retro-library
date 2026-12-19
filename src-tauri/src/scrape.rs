@@ -1,0 +1,480 @@
+//! Box art and metadata from libretro, no account or API key needed.
+//!
+//! Covers: libretro-thumbnails (Named_Boxarts), the same source and matching
+//! rules TortOS's own artscrape.c uses: fetch the catalog index once per system,
+//! match exact name first, then normalized title, ranking by region tags.
+//! Metadata: libretro-database `metadat/` DAT files (genre, developer,
+//! publisher, year, players; PlayStation also has descriptions).
+
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const THUMBS: &str = "https://thumbnails.libretro.com";
+const MIRROR_RAW: &str = "https://raw.githubusercontent.com/libretro-thumbnails";
+const MIRROR_API: &str = "https://api.github.com/repos/libretro-thumbnails";
+const METADAT: &str = "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat";
+const CACHE_TTL_SECS: u64 = 7 * 24 * 3600;
+
+/// TortOS shelf folder -> libretro catalogs, in the order to try (from artscrape.c).
+pub fn catalogs(folder: &str) -> &'static [&'static str] {
+    match folder {
+        "Arcade" => &["FBNeo - Arcade Games"],
+        "Neo Geo" => &["SNK - Neo Geo", "FBNeo - Arcade Games"],
+        "NES" => &["Nintendo - Nintendo Entertainment System", "Nintendo - Family Computer Disk System"],
+        "SNES" => &["Nintendo - Super Nintendo Entertainment System"],
+        "PlayStation" => &["Sony - PlayStation"],
+        "Nintendo 64" => &["Nintendo - Nintendo 64"],
+        "Game Boy" => &["Nintendo - Game Boy"],
+        "Game Boy Color" => &["Nintendo - Game Boy Color"],
+        "Game Boy Advance" => &["Nintendo - Game Boy Advance"],
+        "Genesis" => &["Sega - Mega Drive - Genesis", "Sega - Mega-CD - Sega CD", "Sega - 32X"],
+        "Sega CD" => &["Sega - Mega-CD - Sega CD"],
+        "32X" => &["Sega - 32X"],
+        "Saturn" => &["Sega - Saturn"],
+        "Dreamcast" => &["Sega - Dreamcast"],
+        "Master System" => &["Sega - Master System - Mark III"],
+        "Game Gear" => &["Sega - Game Gear"],
+        "TurboGrafx-16" => &["NEC - PC Engine - TurboGrafx 16", "NEC - PC Engine CD - TurboGrafx-CD"],
+        "Neo Geo Pocket" => &["SNK - Neo Geo Pocket"],
+        "Neo Geo Pocket Color" => &["SNK - Neo Geo Pocket Color"],
+        _ => &[],
+    }
+}
+
+// ---------- matching (a port of TortOS art_norm / art_tag_score) ----------
+
+/// Title with every "(...)" tag removed (first closer wins, like the original),
+/// lowercased, alphanumerics separated by single spaces.
+pub fn norm(s: &str) -> String {
+    let mut out = String::new();
+    let mut sp = true;
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        if c == '(' {
+            if let Some(i) = rest.find(')') {
+                rest = &rest[i + 1..];
+                if !sp {
+                    out.push(' ');
+                    sp = true;
+                }
+                continue;
+            }
+        }
+        rest = &rest[c.len_utf8()..];
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            sp = false;
+        } else if !sp {
+            out.push(' ');
+            sp = true;
+        }
+    }
+    out.trim_end().to_string()
+}
+
+fn name_tags(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = s;
+    while let Some(a) = rest.find('(') {
+        let after = &rest[a + 1..];
+        let Some(b) = after.find(')') else { break };
+        for part in after[..b].split(',') {
+            let t: String = part
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { ' ' })
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if t.is_empty() {
+                continue;
+            }
+            out.push(
+                match t.as_str() {
+                    "us" => "usa",
+                    "eu" => "europe",
+                    "jp" => "japan",
+                    "world" => "usa",
+                    x => x,
+                }
+                .to_string(),
+            );
+        }
+        rest = &after[b + 1..];
+    }
+    out
+}
+
+const TAG_BAD: &[&str] = &["beta", "proto", "prototype", "sample", "demo", "alpha", "hack", "unl"];
+
+/// Region dominates: shared tag +3, stray -1, bad-dump stray another -2, missing -2.
+pub fn tag_score(want: &str, cand: &str) -> i32 {
+    let w = name_tags(want);
+    let c = name_tags(cand);
+    let mut score = 0;
+    for t in &c {
+        if w.contains(t) {
+            score += 3;
+        } else {
+            score -= 1;
+            if TAG_BAD.contains(&t.as_str()) {
+                score -= 2;
+            }
+        }
+    }
+    for t in &w {
+        if !c.contains(t) {
+            score -= 2;
+        }
+    }
+    score
+}
+
+/// Exact name wins; otherwise the best-scoring candidate whose normalized title matches.
+pub fn best_match<'a, I: IntoIterator<Item = &'a String>>(base: &str, names: I) -> Option<&'a String> {
+    let nb = norm(base);
+    let mut best: Option<(&String, i32)> = None;
+    for cand in names {
+        if cand == base {
+            return Some(cand);
+        }
+        if !nb.is_empty() && norm(cand) == nb {
+            let sc = tag_score(base, cand);
+            if best.map(|(_, b)| sc > b).unwrap_or(true) {
+                best = Some((cand, sc));
+            }
+        }
+    }
+    best.map(|(c, _)| c)
+}
+
+/// libretro files covers under the game name with these characters replaced.
+pub fn thumb_file_name(name: &str) -> String {
+    name.chars().map(|c| if "&*/:`<>?\\|\"".contains(c) { '_' } else { c }).collect()
+}
+
+// ---------- parsing ----------
+
+fn pct_decode(s: &str) -> String {
+    percent_encoding::percent_decode_str(s).decode_utf8_lossy().replace("&amp;", "&")
+}
+
+fn enc_segment(s: &str) -> String {
+    percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
+}
+
+/// Cover names (without .png) from thumbnails.libretro.com's directory listing.
+pub fn parse_listing(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(i) = rest.find("href=\"") {
+        rest = &rest[i + 6..];
+        let Some(q) = rest.find('"') else { break };
+        let href = &rest[..q];
+        if let Some(stem) = href.strip_suffix(".png") {
+            let name = pct_decode(stem.rsplit('/').next().unwrap_or(stem));
+            out.push(name);
+        }
+        rest = &rest[q..];
+    }
+    out
+}
+
+/// Cover names from GitHub's tree JSON for the mirror repo.
+pub fn parse_tree(json: &str) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Tree {
+        tree: Vec<Item>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Item {
+        path: String,
+    }
+    serde_json::from_str::<Tree>(json)
+        .map(|t| t.tree.into_iter().filter_map(|i| i.path.strip_suffix(".png").map(str::to_string)).collect())
+        .unwrap_or_default()
+}
+
+#[derive(Debug, Default, Clone, Serialize, serde::Deserialize, PartialEq)]
+pub struct Meta {
+    pub genre: Option<String>,
+    pub developer: Option<String>,
+    pub publisher: Option<String>,
+    pub year: Option<String>,
+    pub players: Option<String>,
+    pub description: Option<String>,
+}
+
+impl Meta {
+    fn set(&mut self, key: &str, val: String) {
+        let v = Some(val);
+        match key {
+            "genre" => self.genre = v,
+            "developer" => self.developer = v,
+            "publisher" => self.publisher = v,
+            "releaseyear" => self.year = v,
+            "users" | "maxusers" => self.players = v,
+            "description" => self.description = v,
+            _ => {}
+        }
+    }
+    fn merge(&mut self, o: &Meta) {
+        macro_rules! m { ($($f:ident),*) => { $( if self.$f.is_none() { self.$f = o.$f.clone(); } )* } }
+        m!(genre, developer, publisher, year, players, description);
+    }
+    pub fn is_empty(&self) -> bool {
+        *self == Meta::default()
+    }
+}
+
+/// clrmamepro DAT: `game ( name "..." | comment "..." ; key "value" ... )`.
+pub fn parse_dat(text: &str, into: &mut HashMap<String, Meta>) {
+    let mut name: Option<String> = None;
+    let mut meta = Meta::default();
+    let mut depth = 0i32;
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with("game (") || l == "game (" {
+            depth = 1;
+            name = None;
+            meta = Meta::default();
+            continue;
+        }
+        if depth == 0 {
+            continue;
+        }
+        if l == ")" {
+            depth -= 1;
+            if depth == 0 {
+                if let Some(n) = name.take() {
+                    into.entry(n).or_default().merge(&meta);
+                }
+            }
+            continue;
+        }
+        if depth > 1 {
+            continue;
+        }
+        if l.ends_with('(') {
+            depth += 1; // nested rom ( ... ) block on several lines
+            continue;
+        }
+        let Some((key, rest)) = l.split_once(char::is_whitespace) else { continue };
+        let rest = rest.trim();
+        let val = if let Some(v) = rest.strip_prefix('"') {
+            match v.rfind('"') {
+                Some(e) => v[..e].replace("\\\"", "\""),
+                None => continue,
+            }
+        } else {
+            rest.to_string()
+        };
+        if key == "name" || key == "comment" {
+            if name.is_none() {
+                name = Some(val);
+            }
+        } else if !val.is_empty() {
+            meta.set(key, val);
+        }
+    }
+}
+
+// ---------- network ----------
+
+pub fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent("RetroLibrary/0.1 (+https://github.com/libretro/libretro-thumbnails)")
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60))
+        .build()
+        .expect("http client")
+}
+
+async fn get_text(c: &reqwest::Client, url: &str) -> Result<String, String> {
+    let r = c.get(url).send().await.map_err(|e| e.to_string())?;
+    if !r.status().is_success() {
+        return Err(format!("{url}: {}", r.status()));
+    }
+    r.text().await.map_err(|e| e.to_string())
+}
+
+fn cache_path(dir: &Path, remote: &str, kind: &str) -> PathBuf {
+    dir.join(format!("{}.{kind}.json", remote.replace(' ', "_")))
+}
+
+fn read_cache<T: serde::de::DeserializeOwned>(p: &Path) -> Option<T> {
+    let age = std::fs::metadata(p).ok()?.modified().ok()?.elapsed().ok()?;
+    if age.as_secs() > CACHE_TTL_SECS {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(p).ok()?).ok()
+}
+
+fn write_cache<T: Serialize>(p: &Path, v: &T) {
+    if let Ok(b) = serde_json::to_vec(v) {
+        let _ = std::fs::write(p, b);
+    }
+}
+
+/// Every cover name libretro has for a catalog. libretro's server first, the
+/// GitHub mirror if it is down (it was, for hours, on 2026-11-26).
+pub async fn cover_index(c: &reqwest::Client, cache: &Path, remote: &str) -> Result<Vec<String>, String> {
+    let cp = cache_path(cache, remote, "covers");
+    if let Some(v) = read_cache::<Vec<String>>(&cp) {
+        return Ok(v);
+    }
+    let primary = get_text(c, &format!("{THUMBS}/{}/Named_Boxarts/", enc_segment(remote)))
+        .await
+        .map(|h| parse_listing(&h))
+        .unwrap_or_default();
+    let names = if primary.is_empty() {
+        let repo = remote.replace(' ', "_");
+        let json = get_text(c, &format!("{MIRROR_API}/{repo}/git/trees/master:Named_Boxarts")).await?;
+        parse_tree(&json)
+    } else {
+        primary
+    };
+    if names.is_empty() {
+        return Err(format!("libretro did not return the cover list for '{remote}'"));
+    }
+    write_cache(&cp, &names);
+    Ok(names)
+}
+
+/// Metadata for a catalog, merged from every DAT libretro-database has for it.
+pub async fn meta_index(c: &reqwest::Client, cache: &Path, remote: &str) -> HashMap<String, Meta> {
+    let cp = cache_path(cache, remote, "meta");
+    if let Some(v) = read_cache::<HashMap<String, Meta>>(&cp) {
+        return v;
+    }
+    let mut map = HashMap::new();
+    let file = format!("{}.dat", enc_segment(remote));
+    // Full per-system DAT (PlayStation has developer, year, description...).
+    if let Ok(t) = get_text(c, &format!("{METADAT}/{file}")).await {
+        parse_dat(&t, &mut map);
+    }
+    for field in ["genre", "developer", "publisher", "releaseyear", "maxusers"] {
+        if let Ok(t) = get_text(c, &format!("{METADAT}/{field}/{file}")).await {
+            parse_dat(&t, &mut map);
+        }
+    }
+    map.retain(|_, m| !m.is_empty());
+    write_cache(&cp, &map);
+    map
+}
+
+pub async fn download_cover(c: &reqwest::Client, remote: &str, name: &str) -> Result<Vec<u8>, String> {
+    let file = format!("{}.png", enc_segment(&thumb_file_name(name)));
+    let urls = [
+        format!("{THUMBS}/{}/Named_Boxarts/{file}", enc_segment(remote)),
+        format!("{MIRROR_RAW}/{}/master/Named_Boxarts/{file}", remote.replace(' ', "_")),
+    ];
+    let mut last = String::new();
+    for u in &urls {
+        match c.get(u).send().await {
+            Ok(r) if r.status().is_success() => {
+                let b = r.bytes().await.map_err(|e| e.to_string())?;
+                if b.starts_with(b"\x89PNG") {
+                    return Ok(b.to_vec());
+                }
+                last = format!("{u}: not a PNG");
+            }
+            Ok(r) => last = format!("{u}: {}", r.status()),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_like_tortos() {
+        assert_eq!(norm("Sonic The Hedgehog (USA, Europe, Brazil) (En)"), "sonic the hedgehog");
+        assert_eq!(norm("Command & Conquer (USA) (Disc 1)"), "command conquer");
+        assert_eq!(norm("Command _ Conquer (USA)"), "command conquer");
+        assert_eq!(norm("(a (b) c)"), "c");
+        assert_eq!(norm("Broken (tag"), "broken tag");
+    }
+
+    #[test]
+    fn region_wins() {
+        let names: Vec<String> = ["Contra (Japan)", "Contra (USA)", "Contra (USA) (Beta)", "Super Contra (USA)"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(best_match("Contra (USA) [!]", &names).unwrap(), "Contra (USA)");
+        assert_eq!(best_match("Contra (Japan)", &names).unwrap(), "Contra (Japan)");
+        assert!(best_match("Gradius (USA)", &names).is_none());
+        let w: Vec<String> = vec!["Tetris (Japan)".into(), "Tetris (World) (Rev 1)".into()];
+        assert_eq!(best_match("Tetris (USA)", &w).unwrap(), "Tetris (World) (Rev 1)");
+    }
+
+    #[test]
+    fn listings() {
+        let html = r#"<a href="../">../</a><a href="Daytona%20USA%20%28USA%29.png">x</a>
+            <a href="Command%20_%20Conquer%20(USA).png">y</a><a href="sub/">z</a>"#;
+        assert_eq!(parse_listing(html), vec!["Daytona USA (USA)", "Command _ Conquer (USA)"]);
+        let json = r#"{"sha":"x","tree":[{"path":"A (USA).png","type":"blob"},{"path":"readme.md"}],"truncated":false}"#;
+        assert_eq!(parse_tree(json), vec!["A (USA)"]);
+        assert_eq!(thumb_file_name("Command & Conquer: Red Alert?"), "Command _ Conquer_ Red Alert_");
+    }
+
+    #[test]
+    fn dats() {
+        let mut m = HashMap::new();
+        parse_dat(
+            r#"clrmamepro (
+	name "Sony - PlayStation"
+)
+
+game (
+	name "007: The World is Not Enough (USA)"
+	description "Good afternoon, \"James\"."
+	developer "Black Ops Entertainment"
+	releaseyear "2000"
+	users "1"
+	rom (
+		name "x.bin"
+	)
+)
+game (
+	comment "3 Ninjas Kick Back (USA)"
+	genre "Platform"
+	rom ( crc F2EE11F9 )
+)
+"#,
+            &mut m,
+        );
+        parse_dat("game (\n\tcomment \"3 Ninjas Kick Back (USA)\"\n\tdeveloper \"Malibu\"\n)\n", &mut m);
+        let a = &m["007: The World is Not Enough (USA)"];
+        assert_eq!(a.developer.as_deref(), Some("Black Ops Entertainment"));
+        assert_eq!(a.description.as_deref(), Some("Good afternoon, \"James\"."));
+        assert_eq!(a.players.as_deref(), Some("1"));
+        let b = &m["3 Ninjas Kick Back (USA)"];
+        assert_eq!((b.genre.as_deref(), b.developer.as_deref()), (Some("Platform"), Some("Malibu")));
+        assert_eq!(m.len(), 2);
+    }
+
+    /// Hits the network: `cargo test -- --ignored scrape_live`
+    #[tokio::test]
+    #[ignore]
+    async fn scrape_live() {
+        let c = client();
+        let png = download_cover(&c, "Sega - Saturn", "Daytona USA (USA)").await.unwrap();
+        assert!(png.len() > 1000);
+        let dir = std::env::temp_dir().join("rl-scrape-cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = meta_index(&c, &dir, "Nintendo - Super Nintendo Entertainment System").await;
+        let ct = &m[best_match("Chrono Trigger (USA)", m.keys()).unwrap()];
+        assert_eq!(ct.year.as_deref(), Some("1995"));
+        assert!(ct.genre.is_some() && ct.developer.is_some());
+        let ps = meta_index(&c, &dir, "Sony - PlayStation").await;
+        let ff = &ps[best_match("Final Fantasy VII (USA) (Disc 1)", ps.keys()).unwrap()];
+        assert!(ff.description.is_some(), "{ff:?}");
+    }
+}

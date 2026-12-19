@@ -1,6 +1,7 @@
 mod db;
 mod hare;
 mod scan;
+mod scrape;
 mod stats;
 mod systems;
 
@@ -323,6 +324,111 @@ async fn send_one(app: &AppHandle, s: &hare::Session, g: &db::Game, index: usize
     Ok(())
 }
 
+// ---------- scraping ----------
+
+#[derive(Serialize, Clone)]
+struct ScrapeProgress {
+    done: usize,
+    total: usize,
+    title: String,
+}
+
+#[derive(Serialize, Default)]
+struct ScrapeResult {
+    total: usize,
+    covers: usize,
+    meta: usize,
+    not_found: Vec<String>,
+    errors: Vec<String>,
+}
+
+/// `ids` empty = every game not scraped yet or still without a cover. `force` re-fetches the
+/// cover even when the game already has one.
+#[tauri::command]
+async fn scrape_games(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>, force: bool) -> Res<ScrapeResult> {
+    let games: Vec<db::Game> = {
+        let conn = state.db.lock().unwrap();
+        db::list_games(&conn)
+            .map_err(err)?
+            .into_iter()
+            .filter(|g| !g.missing && g.system.is_some())
+            .filter(|g| if ids.is_empty() { g.scraped_at.is_none() || g.cover.is_none() } else { ids.contains(&g.id) })
+            .collect()
+    };
+    let cache = state.data_dir.join("scrape-cache");
+    let covers_dir = state.data_dir.join("covers");
+    std::fs::create_dir_all(&cache).map_err(err)?;
+    std::fs::create_dir_all(&covers_dir).map_err(err)?;
+    let client = scrape::client();
+    let mut res = ScrapeResult { total: games.len(), ..Default::default() };
+    let mut indexes: HashMap<&'static str, Vec<String>> = HashMap::new();
+    let mut metas: HashMap<&'static str, HashMap<String, scrape::Meta>> = HashMap::new();
+
+    for (done, g) in games.iter().enumerate() {
+        let _ = app.emit("scrape-progress", ScrapeProgress { done, total: res.total, title: g.title.clone() });
+        let base = Path::new(&g.file_name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let remotes = scrape::catalogs(g.system.as_deref().unwrap_or(""));
+        let want_cover = force || g.cover.is_none();
+        let mut cover: Option<String> = None;
+        let mut meta = scrape::Meta::default();
+        for remote in remotes {
+            if want_cover && cover.is_none() {
+                if !indexes.contains_key(remote) {
+                    match scrape::cover_index(&client, &cache, remote).await {
+                        Ok(v) => {
+                            indexes.insert(remote, v);
+                        }
+                        Err(e) => {
+                            res.errors.push(e);
+                            indexes.insert(remote, Vec::new());
+                        }
+                    }
+                }
+                if let Some(name) = scrape::best_match(&base, &indexes[remote]) {
+                    match scrape::download_cover(&client, remote, name).await {
+                        Ok(png) => {
+                            let dst = covers_dir.join(format!("{}-{}.png", g.id, db::now()));
+                            std::fs::write(&dst, png).map_err(err)?;
+                            cover = Some(dst.to_string_lossy().to_string());
+                        }
+                        Err(e) => res.errors.push(format!("{}: {e}", g.title)),
+                    }
+                }
+            }
+            if meta.is_empty() {
+                if !metas.contains_key(remote) {
+                    let m = scrape::meta_index(&client, &cache, remote).await;
+                    metas.insert(remote, m);
+                }
+                let m = &metas[remote];
+                if let Some(k) = scrape::best_match(&base, m.keys()) {
+                    meta = m[k].clone();
+                }
+            }
+        }
+        if cover.is_some() {
+            res.covers += 1;
+        }
+        if !meta.is_empty() {
+            res.meta += 1;
+        }
+        if cover.is_none() && meta.is_empty() && (want_cover || g.genre.is_none()) {
+            res.not_found.push(g.title.clone());
+        }
+        let conn = state.db.lock().unwrap();
+        conn.execute(
+            "UPDATE games SET cover=COALESCE(?2, cover),
+               genre=COALESCE(?3, genre), developer=COALESCE(?4, developer), publisher=COALESCE(?5, publisher),
+               year=COALESCE(?6, year), players=COALESCE(?7, players), description=COALESCE(?8, description),
+               scraped_at=?9 WHERE id=?1",
+            rusqlite::params![g.id, cover, meta.genre, meta.developer, meta.publisher, meta.year, meta.players, meta.description, db::now()],
+        )
+        .map_err(err)?;
+    }
+    res.errors.dedup();
+    Ok(res)
+}
+
 #[tauri::command]
 async fn import_stats(state: State<'_, AppState>) -> Res<stats::StatsResult> {
     let s = session(&state).await?;
@@ -401,6 +507,7 @@ pub fn run() {
             console_refresh,
             send_to_console,
             import_stats,
+            scrape_games,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

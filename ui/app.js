@@ -13,7 +13,7 @@ const state = {
   info: null, settings: {}, games: [], tags: [],
   filter: { kind: "all", value: null }, search: "", sort: "title",
   selected: new Set(), focus: null, lastClicked: null,
-  console: null, sending: false,
+  console: null, sending: false, scraping: false,
 };
 
 // ---------- helpers ----------
@@ -99,7 +99,8 @@ function matchesFilter(g) {
   if (f.kind !== "missing" && g.missing) return false;
   const q = state.search.trim().toLowerCase();
   if (q && !(g.title.toLowerCase().includes(q) || g.file_name.toLowerCase().includes(q) ||
-             g.tags.some((t) => t.toLowerCase().includes(q)))) return false;
+             g.tags.some((t) => t.toLowerCase().includes(q)) ||
+             [g.genre, g.developer, g.publisher, g.year].some((x) => x && x.toLowerCase().includes(q)))) return false;
   return true;
 }
 function visibleGames() {
@@ -170,7 +171,7 @@ function renderGrid() {
       el("div", { class: "meta" },
         el("div", { class: "t", text: g.title }),
         el("div", { class: "s" },
-          el("span", { text: sys ? sys.name : "?" }),
+          el("span", { class: "g", text: [sys ? sys.name : "?", g.year].filter(Boolean).join(" · ") }),
           g.rating ? el("span", { class: "stars", text: "★".repeat(g.rating) }) : null)));
   }));
 }
@@ -248,6 +249,7 @@ function renderDetails() {
     coverNode(g, "dcover"),
     title,
     el("div", { class: "file", text: `${g.file_name} · ${fmtSize(g.size)}${g.missing ? " · file not found" : ""}` }),
+    metaBlock(g),
     el("label", { text: "System" }), system,
     el("label", { text: "Status" }), status,
     el("label", { text: "Rating" }), rating,
@@ -262,11 +264,22 @@ function renderDetails() {
       el("button", { class: "primary", disabled: state.sending || g.missing,
         text: multi ? `⇪ Send selected (${state.selected.size})` : "⇪ Send to console",
         onclick: () => sendGames(multi ? [...state.selected] : [g.id]) }),
+      el("button", { text: "🔎 Find cover and info", disabled: state.scraping,
+        onclick: () => scrapeGames(multi ? [...state.selected] : [g.id], true) }),
       el("button", { text: "🖼 Choose cover…", onclick: () => pickCover(g) }),
       g.cover ? el("button", { text: "Remove cover", onclick: () => setCover(g, "") }) : null,
       el("button", { text: "📂 Show in folder", onclick: () => T.opener.revealItemInDir(g.path).catch((e) => toast(String(e), true)) }),
     ),
   );
+}
+
+function metaBlock(g) {
+  const rows = [["Genre", g.genre], ["Year", g.year], ["Developer", g.developer],
+                ["Publisher", g.publisher], ["Players", g.players]].filter(([, v]) => v);
+  if (!rows.length && !g.description) return null;
+  return el("div", {},
+    rows.length ? el("div", { class: "meta-grid" }, rows.flatMap(([k, v]) => [el("span", { text: k }), el("span", { text: v })])) : null,
+    g.description ? el("div", { class: "desc", text: g.description }) : null);
 }
 
 // ---------- actions ----------
@@ -324,6 +337,38 @@ async function sendGames(ids) {
     renderDetails();
   }
 }
+
+async function scrapeGames(ids, force) {
+  if (state.scraping) return;
+  state.scraping = true; renderDetails();
+  const btn = $("#btn-scrape");
+  btn.disabled = true;
+  $("#progress").hidden = false;
+  $("#progress .progress-text").textContent = "Loading libretro catalogs…";
+  $("#progress .fill").style.width = "0";
+  try {
+    const r = await call("scrape_games", { ids, force });
+    if (!r.total) toast("All games are already scraped. A single game has a button in its panel.");
+    else {
+      let msg = `Games processed: ${r.total}. Covers: ${r.covers}. With info: ${r.meta}.`;
+      if (r.not_found.length) msg += `\nNothing found: ${r.not_found.length}` +
+        (r.not_found.length <= 5 ? ` (${r.not_found.join(", ")})` : "");
+      toast(msg);
+    }
+    if (r.errors.length) toast("Network errors: " + r.errors.slice(0, 3).join("\n"), true);
+    await reload();
+  } finally {
+    state.scraping = false;
+    btn.disabled = false;
+    $("#progress").hidden = true;
+    renderDetails();
+  }
+}
+
+T.event.listen("scrape-progress", ({ payload: p }) => {
+  $("#progress .progress-text").textContent = `🔎 [${p.done + 1}/${p.total}] ${p.title}`;
+  $("#progress .fill").style.width = Math.round((p.done / Math.max(1, p.total)) * 100) + "%";
+});
 
 T.event.listen("upload-progress", ({ payload: p }) => {
   const pct = p.total ? Math.round((p.sent / p.total) * 100) : 100;
@@ -395,6 +440,7 @@ $("#btn-folder").addEventListener("click", pickFolder);
 $("#btn-folder-empty").addEventListener("click", pickFolder);
 $("#btn-scan").addEventListener("click", () => (state.settings.rom_root ? scan() : pickFolder()));
 $("#btn-console").addEventListener("click", openConsole);
+$("#btn-scrape").addEventListener("click", () => scrapeGames([], false));
 $("#btn-send-selected").addEventListener("click", () => sendGames([...state.selected]));
 $("#search").addEventListener("input", (e) => { state.search = e.target.value; renderGrid(); });
 $("#sort").addEventListener("change", (e) => {
