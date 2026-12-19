@@ -296,7 +296,9 @@ function renderDetails() {
         onclick: () => sendGames(ids) }),
       el("button", { text: "🔎", title: "Find cover and info (libretro)", disabled: state.scraping,
         onclick: () => scrapeGames(ids, true) }),
-      el("button", { text: "🖼", title: "Use your own cover…", onclick: () => pickCover(g) }),
+      el("button", { text: "📚", title: "Pick a cover from the libretro catalog…", disabled: !g.system,
+        onclick: () => openCatalog(g, ids) }),
+      el("button", { text: "🖼", title: "Use your own cover from disk…", onclick: () => pickCover(g) }),
       g.cover ? el("button", { text: "✕🖼", title: "Remove cover", onclick: () => setCover(g, "") }) : null,
       el("button", { text: "📂", title: "Show file in folder",
         onclick: () => T.opener.revealItemInDir(g.path).catch((e) => toast(String(e), true)) })),
@@ -471,6 +473,51 @@ async function connectConsole() {
     btn.disabled = false; btn.textContent = "Connect";
   }
 }
+
+// ---------- cover from the libretro catalog ----------
+let catTimer = null, catCtx = null;
+function openCatalog(g, ids) {
+  catCtx = { g, ids };
+  const sys = sysByFolder(g.system);
+  $("#cat-for").textContent = (ids.length > 1 ? `For ${ids.length} selected games. ` : "") +
+    `System: ${sys ? sys.name : g.system}. Click a cover to use it.`;
+  // Start from the title's first words: "Policenauts_SegaSat_D1" -> "Policenauts".
+  $("#cat-q").value = g.title.replace(/[_\-].*$/, "").trim() || g.title;
+  $("#catalog-dlg .msg").textContent = "";
+  $("#catalog-dlg").showModal();
+  $("#cat-q").select();
+  runCatalogSearch();
+}
+async function runCatalogSearch() {
+  const q = $("#cat-q").value.trim(), box = $("#cat-results");
+  if (q.length < 2) { box.replaceChildren(el("div", { class: "hint", text: "Type at least 2 letters" })); return; }
+  box.replaceChildren(el("div", { class: "hint", text: "Searching…" }));
+  let hits;
+  try { hits = await invoke("catalog_search", { system: catCtx.g.system, query: q }); }
+  catch (e) { box.replaceChildren(el("div", { class: "hint", text: String(e) })); return; }
+  if (q !== $("#cat-q").value.trim()) return; // a newer search is on its way
+  if (!hits.length) { box.replaceChildren(el("div", { class: "hint", text: "Nothing found. Try one word of the title." })); return; }
+  box.replaceChildren(...hits.map((h) => {
+    const img = el("img", { src: h.url, loading: "lazy", alt: "" });
+    img.addEventListener("error", () => { if (img.src !== h.mirror_url) img.src = h.mirror_url; }, { once: false });
+    return el("div", { class: "cat-item", title: h.name, onclick: () => applyCatalog(h) },
+      el("div", { class: "pic" }, img), el("div", { class: "nm", text: h.name }));
+  }));
+}
+async function applyCatalog(h) {
+  $("#catalog-dlg .msg").textContent = "";
+  $("#cat-results").style.opacity = ".5";
+  try {
+    await call("apply_catalog_cover", { ids: catCtx.ids, remote: h.remote, name: h.name });
+    $("#catalog-dlg").close();
+    toast(`Cover: ${h.name}`);
+    await reload();
+  } finally {
+    $("#cat-results").style.opacity = "";
+  }
+}
+$("#cat-q").addEventListener("input", () => { clearTimeout(catTimer); catTimer = setTimeout(runCatalogSearch, 300); });
+$("#cat-q").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); clearTimeout(catTimer); runCatalogSearch(); } });
 
 // ---------- settings dialog ----------
 function renderSettings() {

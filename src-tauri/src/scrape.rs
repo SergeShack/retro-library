@@ -190,6 +190,38 @@ pub fn best_match<'a, I: IntoIterator<Item = &'a String>>(base: &str, names: I) 
     best.iter().flatten().next().map(|(c, _)| *c)
 }
 
+#[derive(Serialize, Clone)]
+pub struct CatalogHit {
+    pub remote: String,
+    pub name: String,
+    /// Picture on libretro's server, and on the GitHub mirror as a fallback.
+    pub url: String,
+    pub mirror_url: String,
+}
+
+/// Catalog entries whose title contains every word of `query`.
+pub fn search(remote: &str, names: &[String], query: &str, limit: usize) -> Vec<CatalogHit> {
+    let words: Vec<String> = norm(query).split(' ').filter(|w| !w.is_empty()).map(str::to_string).collect();
+    let compact_q: String = words.concat();
+    names
+        .iter()
+        .filter(|n| {
+            let k = norm(n);
+            words.iter().all(|w| k.contains(w.as_str())) || (!compact_q.is_empty() && k.replace(' ', "").contains(&compact_q))
+        })
+        .take(limit)
+        .map(|n| {
+            let file = format!("{}.png", enc_segment(&thumb_file_name(n)));
+            CatalogHit {
+                remote: remote.to_string(),
+                name: n.clone(),
+                url: format!("{THUMBS}/{}/Named_Boxarts/{file}", enc_segment(remote)),
+                mirror_url: format!("{MIRROR_RAW}/{}/master/Named_Boxarts/{file}", remote.replace(' ', "_")),
+            }
+        })
+        .collect()
+}
+
 /// libretro files covers under the game name with these characters replaced.
 pub fn thumb_file_name(name: &str) -> String {
     name.chars().map(|c| if "&*/:`<>?\\|\"".contains(c) { '_' } else { c }).collect()
@@ -526,6 +558,16 @@ mod tests {
         assert_eq!(m("Sim City 2000 (1995)(Sega)(EU)"), Some("SimCity 2000 (Europe)"));
         assert_eq!(m("Vampire Savior - The Lord of Vampire (Japan)"), Some("Vampire Savior (Japan)"));
         assert_eq!(m("Policenauts_SegaSat_D1"), None);
+    }
+
+    #[test]
+    fn searches() {
+        let names: Vec<String> = vec!["Policenauts (Japan) (Disc 1)".into(), "SimCity 2000 (USA)".into(), "Police 911 (Japan)".into()];
+        let h = search("Sega - Saturn", &names, "policenauts", 10);
+        assert_eq!(h.len(), 1);
+        assert!(h[0].url.ends_with("/Named_Boxarts/Policenauts%20%28Japan%29%20%28Disc%201%29.png"), "{}", h[0].url);
+        assert_eq!(search("x", &names, "Sim City", 10)[0].name, "SimCity 2000 (USA)");
+        assert_eq!(search("x", &names, "police", 10).len(), 2);
     }
 
     #[test]

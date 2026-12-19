@@ -114,6 +114,17 @@
     </form>
   </dialog>
 
+  <dialog id="catalog-dlg">
+    <form method="dialog" class="dlg">
+      <h3>Cover from the libretro catalog</h3>
+      <p class="hint" id="cat-for"></p>
+      <input id="cat-q" type="search" placeholder="Game title" autocomplete="off" />
+      <div id="cat-results" class="cat-grid"></div>
+      <p class="msg"></p>
+      <div class="row"><button value="cancel">Close</button></div>
+    </form>
+  </dialog>
+
   <script src="app.js"></script>
 </body>
 </html>

@@ -495,6 +495,50 @@ async fn scrape_games(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>,
     Ok(res)
 }
 
+/// Search the libretro catalogs of a system, for picking a cover by hand.
+#[tauri::command]
+async fn catalog_search(state: State<'_, AppState>, system: String, query: String) -> Res<Vec<scrape::CatalogHit>> {
+    let cache = state.data_dir.join("scrape-cache");
+    std::fs::create_dir_all(&cache).map_err(err)?;
+    let client = scrape::client();
+    let mut hits = Vec::new();
+    let remotes = scrape::catalogs(&system);
+    if remotes.is_empty() {
+        return Err(format!("No libretro catalog for system '{system}'"));
+    }
+    for remote in remotes {
+        let names = scrape::cover_index(&client, &cache, remote).await?;
+        hits.extend(scrape::search(remote, &names, &query, 120 - hits.len().min(120)));
+    }
+    Ok(hits)
+}
+
+/// Use a catalog entry's cover (and its metadata, if libretro has any) for these games.
+#[tauri::command]
+async fn apply_catalog_cover(state: State<'_, AppState>, ids: Vec<i64>, remote: String, name: String) -> Res<()> {
+    let client = scrape::client();
+    let png = scrape::download_cover(&client, &remote, &name).await?;
+    let cache = state.data_dir.join("scrape-cache");
+    let meta = scrape::meta_index(&client, &cache, &remote).await.remove(&name).unwrap_or_default();
+    let dir = state.data_dir.join("covers");
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let conn = state.db.lock().unwrap();
+    for id in ids {
+        let dst = dir.join(format!("{id}-{}.png", db::now()));
+        std::fs::write(&dst, &png).map_err(err)?;
+        conn.execute(
+            "UPDATE games SET cover=?2,
+               genre=COALESCE(?3, genre), developer=COALESCE(?4, developer), publisher=COALESCE(?5, publisher),
+               year=COALESCE(?6, year), players=COALESCE(?7, players), description=COALESCE(?8, description),
+               scraped_at=?9 WHERE id=?1",
+            rusqlite::params![id, dst.to_string_lossy(), meta.genre, meta.developer, meta.publisher, meta.year,
+                meta.players, meta.description, db::now()],
+        )
+        .map_err(err)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn import_stats(state: State<'_, AppState>) -> Res<stats::StatsResult> {
     let (_, s) = session(&state).await?;
@@ -581,6 +625,8 @@ pub fn run() {
             send_to_console,
             import_stats,
             scrape_games,
+            catalog_search,
+            apply_catalog_cover,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
