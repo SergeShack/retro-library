@@ -308,9 +308,7 @@ function renderDetails() {
         title,
         el("div", { class: "file", title: g.path, text: `${g.file_name} · ${fmtSize(g.size)}${g.missing ? " · file not found" : ""}` }),
         metaRows.length ? el("div", { class: "meta-grid" }, metaRows.flatMap(([k, v]) => [el("span", { text: k }), el("span", { text: v })]))
-                        : el("div", { class: "hint", text: !g.scraped_at ? "No info yet. Press 🔎 to look it up."
-                          : hasExtKeys() ? "No game info found in the databases."
-                          : "No game info in libretro. Add IGDB or ScreenScraper keys in ⚙ Setup to search more." }),
+                        : el("div", { class: "hint", text: g.scraped_at ? "No game info in the libretro database for this system." : "No info yet. Press 🔎 to look it up." }),
         rating)),
     el("div", { class: "toolbar-row" },
       el("button", { class: "primary grow", disabled: state.sending || g.missing,
@@ -574,19 +572,9 @@ function renderSettings() {
 }
 function openSettings() {
   state.rootsChanged = false;
-  document.querySelectorAll("#settings-dlg [data-key]").forEach((i) => { i.value = state.settings[i.dataset.key] || ""; });
   renderSettings();
   $("#settings-dlg").showModal();
 }
-document.querySelectorAll("#settings-dlg [data-key]").forEach((i) => i.addEventListener("change", async () => {
-  const v = i.value.trim();
-  await call("set_setting", { key: i.dataset.key, value: v });
-  state.settings[i.dataset.key] = v;
-  await call("set_setting", { key: "ext_keys_at", value: String(Math.floor(Date.now() / 1000)) });
-  if (state.focus) renderDetails();
-}));
-document.querySelectorAll("a.ext").forEach((a) => a.addEventListener("click", () => T.opener.openUrl(a.dataset.url).catch((e) => toast(String(e), true))));
-const hasExtKeys = () => !!((state.settings.igdb_client_id && state.settings.igdb_client_secret) || (state.settings.ss_devid && state.settings.ss_devpassword));
 $("#s-add-root").addEventListener("click", async () => { if (await addRoot()) state.rootsChanged = true; });
 $("#d-add").addEventListener("click", async () => {
   const name = $("#d-name").value.trim();

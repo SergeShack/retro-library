@@ -37,9 +37,6 @@ into a single portable `.exe`.
   and number of players from [libretro-database](https://github.com/libretro/libretro-database)
   `metadat/`. PlayStation also has descriptions. No keys or accounts needed.
   Catalogs are cached for a week in `RetroLibraryData/scrape-cache`.
-  If Setup has the keys, what is missing (descriptions, data for Saturn, Dreamcast and so on)
-  is filled in from [ScreenScraper](https://www.screenscraper.fr/) (by file name and size)
-  and [IGDB](https://api-docs.igdb.com/) (by title, needs a Client ID/Secret from dev.twitch.tv).
 
 ## Where the data lives
 
