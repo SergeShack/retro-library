@@ -25,7 +25,20 @@ const COVER_DIRS: &[&str] = &[".media", "Imgs", "imgs", "images", "boxart", "cov
 const COVER_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp"];
 
 /// "Contra (USA) [!]" -> "Contra"
+/// Redump ships "Game (USA)_mixed.cue" next to "Game (USA).cue"; the suffix is
+/// not part of the name.
+pub fn strip_mixed(stem: &str) -> &str {
+    let t = stem.trim_end();
+    for suf in ["_mixed", " (mixed)", " mixed"] {
+        if t.len() > suf.len() && t[t.len() - suf.len()..].eq_ignore_ascii_case(suf) {
+            return t[..t.len() - suf.len()].trim_end();
+        }
+    }
+    t
+}
+
 pub fn clean_title(stem: &str) -> String {
+    let stem = strip_mixed(stem);
     let mut out = String::new();
     let mut depth = 0i32;
     for c in stem.chars() {
@@ -315,6 +328,8 @@ mod tests {
         assert_eq!(clean_title("Contra (USA) [!]"), "Contra");
         assert_eq!(clean_title("Final_Fantasy_VI (Japan) (Rev 1)"), "Final Fantasy VI");
         assert_eq!(clean_title("(prototype)"), "(prototype)");
+        assert_eq!(clean_title("Road Rash (USA)_mixed"), "Road Rash");
+        assert_eq!(strip_mixed("Road Rash (USA)_mixed"), "Road Rash (USA)");
     }
 
     #[test]

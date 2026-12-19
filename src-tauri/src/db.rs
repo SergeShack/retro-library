@@ -104,6 +104,14 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         }
         conn.execute_batch("UPDATE games SET on_console=0; PRAGMA user_version = 2;")?;
     }
+    if v < 3 {
+        // v3: titles made from "Game (USA)_mixed.cue" carried a stray "mixed".
+        conn.execute_batch(
+            "UPDATE games SET title=rtrim(substr(title, 1, length(title) - 6))
+               WHERE title LIKE '% mixed' AND lower(file_name) LIKE '%!_mixed.%' ESCAPE '!';
+             PRAGMA user_version = 3;",
+        )?;
+    }
     Ok(())
 }
 
@@ -439,6 +447,11 @@ mod tests {
             .unwrap();
         }
         let c = open(&p).unwrap();
+        c.execute("INSERT INTO games(path,file_name,title,system,added_at) VALUES('m','RR (USA)_mixed.cue','RR mixed','Saturn',0)", []).unwrap();
+        c.execute("PRAGMA user_version = 2", []).unwrap();
+        drop(c);
+        let c = open(&p).unwrap();
+        assert_eq!(c.query_row("SELECT title FROM games WHERE path='m'", [], |r| r.get::<_, String>(0)).unwrap(), "RR");
         assert_eq!(list_roots(&c).unwrap(), vec!["E:\\games"]);
         let devs = list_devices(&c).unwrap();
         assert_eq!((devs.len(), devs[0].kind.as_str(), devs[0].host.as_str()), (1, "tortos", "192.168.1.9"));

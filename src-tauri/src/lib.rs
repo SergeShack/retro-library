@@ -431,7 +431,8 @@ async fn scrape_games(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>,
 
     for (done, g) in games.iter().enumerate() {
         let _ = app.emit("scrape-progress", ScrapeProgress { done, total: res.total, title: g.title.clone() });
-        let base = Path::new(&g.file_name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let stem = Path::new(&g.file_name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let base = scan::strip_mixed(&stem).to_string();
         let remotes = scrape::catalogs(g.system.as_deref().unwrap_or(""));
         let want_cover = force || g.cover.is_none();
         let mut cover: Option<String> = None;

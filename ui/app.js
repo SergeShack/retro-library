@@ -257,7 +257,7 @@ function renderDetails() {
   notes.addEventListener("change", () => save({ notes: notes.value }));
 
   const multi = state.selected.size > 1 && state.selected.has(g.id);
-  box.replaceChildren(
+  box.replaceChildren(...[
     coverNode(g, "dcover"),
     title,
     el("div", { class: "file", text: `${g.file_name} · ${fmtSize(g.size)}${g.missing ? " · file not found" : ""}` }),
@@ -296,7 +296,7 @@ function renderDetails() {
       g.cover ? el("button", { text: "Remove cover", onclick: () => setCover(g, "") }) : null,
       el("button", { text: "📂 Show in folder", onclick: () => T.opener.revealItemInDir(g.path).catch((e) => toast(String(e), true)) }),
     ),
-  );
+  ].filter(Boolean));
 }
 
 function metaBlock(g) {
