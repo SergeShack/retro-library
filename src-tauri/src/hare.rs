@@ -69,14 +69,35 @@ pub struct App {
 }
 
 impl Session {
+    /// Without a port in the address, also tries the ones the Android companion uses.
     pub async fn connect(host: &str, pin: &str) -> Result<Session, String> {
         let base = normalize_host(host);
+        let bare = base.trim_start_matches("http://").trim_start_matches("https://");
+        let mut bases = vec![base.clone()];
+        if !bare.contains(':') {
+            bases.extend([8080, 8081].map(|p| format!("{base}:{p}")));
+        }
+        let mut first = None;
+        for b in bases {
+            match Self::connect_at(b, pin).await {
+                Ok(s) => return Ok(s),
+                Err((true, e)) => return Err(e),
+                Err((false, e)) => {
+                    first.get_or_insert(e);
+                }
+            }
+        }
+        Err(first.unwrap_or_default())
+    }
+
+    /// The error's flag: true when a server answered, false when nothing was reachable.
+    async fn connect_at(base: String, pin: &str) -> Result<Session, (bool, String)> {
         // The console is on the LAN: never route through a system proxy.
         let client = reqwest::Client::builder()
             .no_proxy()
             .connect_timeout(Duration::from_secs(5))
             .build()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| (true, e.to_string()))?;
         let resp = client
             .post(format!("{base}/api/auth"))
             .header(reqwest::header::CONTENT_TYPE, "text/plain")
@@ -84,12 +105,12 @@ impl Session {
             .timeout(Duration::from_secs(10))
             .send()
             .await
-            .map_err(|e| format!("Cannot reach the console at {base}: {e}. Is the Over The Hare screen open?"))?;
+            .map_err(|e| (false, format!("Cannot reach the console at {base}: {e}. Is Over The Hare (TortOS) or the Retro Library Companion app (Android) open?")))?;
         if !resp.status().is_success() {
-            return Err(match resp.status().as_u16() {
+            return Err((true, match resp.status().as_u16() {
                 401 | 403 => "Wrong PIN".to_string(),
                 c => status_err("Login", reqwest::StatusCode::from_u16(c).unwrap()),
-            });
+            }));
         }
         let cookie = resp
             .headers()
@@ -98,7 +119,7 @@ impl Session {
             .filter_map(|v| v.to_str().ok())
             .map(|v| v.split(';').next().unwrap_or("").trim().to_string())
             .find(|c| c.starts_with("hare="))
-            .ok_or("The console did not return a session cookie")?;
+            .ok_or((true, "The console did not return a session cookie".to_string()))?;
         Ok(Session { base, cookie, client })
     }
 
