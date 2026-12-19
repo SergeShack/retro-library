@@ -208,8 +208,27 @@ fn dedupe_discs(mut cands: Vec<Cand>) -> Vec<Cand> {
     out
 }
 
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct ScanProgress {
+    /// "walk" while looking through folders, "index" while adding games.
+    pub phase: &'static str,
+    pub done: usize,
+    pub total: usize,
+    /// Files looked at so far (walk) / the game being added (index).
+    pub label: String,
+    pub found: usize,
+}
+
+#[allow(dead_code)]
 pub fn scan(conn: &mut Connection, roots: &[PathBuf]) -> rusqlite::Result<ScanResult> {
+    scan_with(conn, roots, &mut |_| {})
+}
+
+pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn FnMut(ScanProgress)) -> rusqlite::Result<ScanResult> {
     let mut res = ScanResult::default();
+    let mut files_seen = 0usize;
+    let mut cands_seen = 0usize;
+    let mut last_tick = std::time::Instant::now();
     let mut seen: HashSet<String> = HashSet::new();
     let now = crate::db::now();
     let tx = conn.transaction()?;
@@ -245,6 +264,12 @@ pub fn scan(conn: &mut Connection, roots: &[PathBuf]) -> rusqlite::Result<ScanRe
             if !entry.file_type().is_file() {
                 continue;
             }
+            files_seen += 1;
+            if last_tick.elapsed().as_millis() >= 60 {
+                last_tick = std::time::Instant::now();
+                let dir = entry.path().parent().and_then(|d| d.strip_prefix(root).ok()).map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+                progress(ScanProgress { phase: "walk", done: files_seen, total: 0, label: dir, found: cands_seen + res.found });
+            }
             let path = entry.path();
             let Some(ext) = ext_of(path) else { continue };
             if !systems::is_known_ext(&ext) {
@@ -264,6 +289,7 @@ pub fn scan(conn: &mut Connection, roots: &[PathBuf]) -> rusqlite::Result<ScanRe
                 continue;
             }
             let size = entry.metadata().map(|m| m.len() as i64).unwrap_or(0);
+            cands_seen += 1;
             by_dir.entry(path.parent().unwrap().to_path_buf()).or_default().push(Cand {
                 path: path.to_path_buf(),
                 ext,
@@ -271,12 +297,21 @@ pub fn scan(conn: &mut Connection, roots: &[PathBuf]) -> rusqlite::Result<ScanRe
                 size,
             });
         }
-        for (_, cands) in by_dir {
-            for c in dedupe_discs(cands) {
+        let groups: Vec<Vec<Cand>> = by_dir.into_values().map(dedupe_discs).collect();
+        let total: usize = groups.iter().map(|g| g.len()).sum();
+        cands_seen = 0;
+        let mut done = 0usize;
+        for cands in groups {
+            for c in cands {
+                done += 1;
                 let path = &c.path;
                 let p = path.to_string_lossy().to_string();
                 let file_name = path.file_name().unwrap().to_string_lossy().to_string();
                 let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+                if last_tick.elapsed().as_millis() >= 40 || done == total {
+                    last_tick = std::time::Instant::now();
+                    progress(ScanProgress { phase: "index", done, total, label: clean_title(&stem), found: res.found + 1 });
+                }
                 let cover = find_cover(path).map(|c| c.to_string_lossy().to_string());
                 if cover.is_some() {
                     res.covers += 1;

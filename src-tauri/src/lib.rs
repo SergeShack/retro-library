@@ -73,7 +73,7 @@ fn set_setting(state: State<AppState>, key: String, value: String) -> Res<()> {
 }
 
 #[tauri::command]
-async fn scan_library(state: State<'_, AppState>) -> Res<scan::ScanResult> {
+async fn scan_library(app: AppHandle, state: State<'_, AppState>) -> Res<scan::ScanResult> {
     let roots: Vec<PathBuf> =
         db::list_roots(&state.db.lock().unwrap()).map_err(err)?.into_iter().map(PathBuf::from).collect();
     if roots.is_empty() {
@@ -83,7 +83,10 @@ async fn scan_library(state: State<'_, AppState>) -> Res<scan::ScanResult> {
     let path = state.data_dir.join("library.db");
     tauri::async_runtime::spawn_blocking(move || {
         let mut conn = db::open(&path).map_err(err)?;
-        scan::scan(&mut conn, &roots).map_err(err)
+        scan::scan_with(&mut conn, &roots, &mut |p| {
+            let _ = app.emit("scan-progress", p);
+        })
+        .map_err(err)
     })
     .await
     .map_err(err)?
@@ -462,6 +465,10 @@ struct ScrapeProgress {
     done: usize,
     total: usize,
     title: String,
+    /// Set once a game is finished: what it got.
+    game_id: Option<i64>,
+    cover: bool,
+    meta: bool,
 }
 
 #[derive(Serialize, Default)]
@@ -496,7 +503,7 @@ async fn scrape_games(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>,
     let mut metas: HashMap<&'static str, HashMap<String, scrape::Meta>> = HashMap::new();
 
     for (done, g) in games.iter().enumerate() {
-        let _ = app.emit("scrape-progress", ScrapeProgress { done, total: res.total, title: g.title.clone() });
+        let _ = app.emit("scrape-progress", ScrapeProgress { done, total: res.total, title: g.title.clone(), game_id: None, cover: false, meta: false });
         let stem = Path::new(&g.file_name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         let base = scan::strip_mixed(&stem).to_string();
         let remotes = scrape::catalogs(g.system.as_deref().unwrap_or(""));
@@ -556,6 +563,11 @@ async fn scrape_games(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>,
             rusqlite::params![g.id, cover, meta.genre, meta.developer, meta.publisher, meta.year, meta.players, meta.description, db::now()],
         )
         .map_err(err)?;
+        drop(conn);
+        let _ = app.emit(
+            "scrape-progress",
+            ScrapeProgress { done: done + 1, total: res.total, title: g.title.clone(), game_id: Some(g.id), cover: cover.is_some(), meta: !meta.is_empty() },
+        );
     }
     res.errors.dedup();
     Ok(res)

@@ -395,8 +395,12 @@ async function addRootAndScan() { if (await addRoot()) await scan(); }
 async function scan() {
   const btn = $("#btn-scan");
   btn.disabled = true; setLabel(btn, "Scanning…");
+  hud.show("Scanning", { text: "Looking through your game folders…" });
+  let ok = false;
   try {
     const r = await call("scan_library");
+    ok = true;
+    hud.done(`${r.found} games, ${r.added} new`, r.covers ? `${r.covers} covers found next to the ROMs` : "");
     let msg = `Found ${r.found} games, ${r.added} new, ${r.covers} covers.`;
     if (r.missing) msg += `\nMissing from disk: ${r.missing}.`;
     if (r.removed) msg += `\nRemoved duplicates and extra files: ${r.removed}.`;
@@ -406,6 +410,7 @@ async function scan() {
     await reload();
   } finally {
     btn.disabled = false; setLabel(btn, "Scan");
+    if (!ok) hud.hide();
   }
 }
 
@@ -424,9 +429,7 @@ async function setCover(g, src) {
 async function sendGames(ids) {
   if (!state.console) { openConsole(); toast("Connect to a console first", true); return; }
   state.sending = true; renderDetails();
-  $("#progress").hidden = false;
-  $("#progress .progress-text").textContent = "Preparing…";
-  $("#progress .fill").style.width = "0";
+  hud.show("Uploading", { text: "Preparing…" });
   try {
     const res = await call("send_to_console", { ids });
     const ok = res.filter((r) => r.ok), bad = res.filter((r) => !r.ok);
@@ -435,7 +438,7 @@ async function sendGames(ids) {
     await reload();
   } finally {
     state.sending = false;
-    $("#progress").hidden = true;
+    hud.hide();
     renderDetails();
   }
 }
@@ -445,11 +448,13 @@ async function scrapeGames(ids, force) {
   state.scraping = true; renderDetails();
   const btn = $("#btn-scrape");
   btn.disabled = true;
-  $("#progress").hidden = false;
-  $("#progress .progress-text").textContent = "Loading libretro catalogs…";
-  $("#progress .fill").style.width = "0";
+  scrapeTally = { covers: 0, meta: 0, miss: 0 };
+  hud.show("Scraping", { thumb: true, text: "Loading libretro catalogs…" });
+  let finished = false;
   try {
     const r = await call("scrape_games", { ids, force });
+    finished = true;
+    if (r.total) hud.done(`${r.covers} covers, ${r.meta} with info`); else hud.hide();
     if (!r.total) toast("All games are already scraped. Use the button in the game panel to redo one.");
     else {
       let msg = `Processed ${r.total} games: ${r.covers} covers, ${r.meta} with info.`;
@@ -462,21 +467,31 @@ async function scrapeGames(ids, force) {
   } finally {
     state.scraping = false;
     btn.disabled = false;
-    $("#progress").hidden = true;
+    if (!finished) hud.hide();
     renderDetails();
   }
 }
 
+let scrapeTally = { covers: 0, meta: 0, miss: 0 };
 T.event.listen("scrape-progress", ({ payload: p }) => {
-  $("#progress .progress-text").textContent = `Scraping [${p.done + 1}/${p.total}] ${p.title}`;
-  $("#progress .fill").style.width = Math.round((p.done / Math.max(1, p.total)) * 100) + "%";
+  if (p.game_id == null) { hud.set({ done: p.done, total: p.total, text: p.title }); return; }
+  if (p.cover) { scrapeTally.covers++; hud.thumb(T.core.convertFileSrc(String(p.game_id), "cover") + "?v=" + Date.now()); }
+  if (p.meta) scrapeTally.meta++;
+  if (!p.cover && !p.meta) scrapeTally.miss++;
+  hud.set({ done: p.done, total: p.total,
+    sub: `Covers ${scrapeTally.covers} · Info ${scrapeTally.meta} · Not found ${scrapeTally.miss}` });
+});
+
+T.event.listen("scan-progress", ({ payload: p }) => {
+  if (p.phase === "walk") hud.set({ done: 0, total: 0, text: p.label || "…", sub: `${p.done} files checked · ${p.found} games so far` });
+  else hud.set({ done: p.done, total: p.total, text: p.label, sub: "Adding to the library" });
 });
 
 T.event.listen("upload-progress", ({ payload: p }) => {
   const pct = p.total ? Math.round((p.sent / p.total) * 100) : 100;
   const prefix = p.count > 1 ? `[${p.index + 1}/${p.count}] ` : "";
-  $("#progress .progress-text").textContent = `${prefix}${p.file} — ${fmtSize(p.sent)} of ${fmtSize(p.total)}`;
-  $("#progress .fill").style.width = pct + "%";
+  hud.set({ done: pct, total: 100, text: `${prefix}${p.title}`, sub: `${p.file} — ${fmtSize(p.sent)} of ${fmtSize(p.total)}` });
+  hud.box.querySelector(".hud-count").textContent = pct + "%";
 });
 
 async function removeFromConsole(ids) {
@@ -494,6 +509,52 @@ async function removeFromConsole(ids) {
   if (r.errors.length) toast(r.errors.slice(0, 3).join("\n"), true);
   await reload();
 }
+
+// ---------- progress panel ----------
+const LEDS = 36;
+$(".leds").append(...Array.from({ length: LEDS }, () => el("i")));
+const hud = {
+  box: $("#progress"),
+  timer: null,
+  show(title, opts = {}) {
+    clearTimeout(this.timer);
+    const b = this.box;
+    b.className = "hud" + (opts.thumb ? " with-thumb" : "");
+    b.hidden = false;
+    b.querySelector(".hud-title").textContent = title;
+    b.querySelector(".hud-thumb").hidden = !opts.thumb;
+    b.querySelector(".hud-thumb").replaceChildren();
+    this.set({ text: opts.text || "", sub: "", done: 0, total: 0 });
+  },
+  set({ done, total, text, sub }) {
+    const b = this.box;
+    if (text !== undefined) b.querySelector(".hud-text").textContent = text;
+    if (sub !== undefined) b.querySelector(".hud-sub").textContent = sub;
+    if (done === undefined) return;
+    const pad = (n) => String(n).padStart(String(total || n).length, "0");
+    b.querySelector(".hud-count").textContent = total ? `${pad(done)}/${total}` : done ? String(done) : "";
+    b.classList.toggle("sweep", !total);
+    const lit = total ? Math.round((Math.min(done, total) / total) * LEDS) : 0;
+    b.querySelectorAll(".leds i").forEach((led, i) => led.classList.toggle("on", i < lit));
+  },
+  thumb(url) {
+    const t = this.box.querySelector(".hud-thumb");
+    const img = el("img", { src: url, alt: "" });
+    img.addEventListener("load", () => { t.replaceChildren(img); });
+  },
+  // Light the whole bar green for a moment, then slide away. The panel never blocks clicks.
+  done(text, sub) {
+    const b = this.box;
+    b.classList.remove("sweep");
+    b.classList.add("complete");
+    b.querySelector(".hud-title").textContent = "Complete";
+    if (text) b.querySelector(".hud-text").textContent = text;
+    if (sub !== undefined) b.querySelector(".hud-sub").textContent = sub;
+    b.querySelectorAll(".leds i").forEach((led) => led.classList.add("on"));
+    this.timer = setTimeout(() => this.hide(), 1100);
+  },
+  hide() { clearTimeout(this.timer); this.box.hidden = true; },
+};
 
 // ---------- saves ----------
 function savesBlock(g, ids) {
@@ -539,9 +600,7 @@ async function loadBackups(g, list) {
 
 async function backupSaves(ids) {
   if (!state.console) { openConsole(); toast("Connect to a console first", true); return; }
-  $("#progress").hidden = false;
-  $("#progress .progress-text").textContent = "Reading saves on the console…";
-  $("#progress .fill").style.width = "0%";
+  hud.show("Backing up saves", { text: "Reading saves on the console…" });
   try {
     const r = await call("backup_saves", { ids });
     let msg = r.saved ? `Backed up ${r.saved} game${r.saved > 1 ? "s" : ""}: ${r.files} files, ${fmtSize(r.bytes)}.` : "No new saves to back up.";
@@ -550,7 +609,7 @@ async function backupSaves(ids) {
     if (r.other_files) msg += `\nSaves of games not in the library: ${r.other_files} (kept in save-backups/_other).`;
     toast(msg);
   } finally {
-    $("#progress").hidden = true;
+    hud.hide();
     renderDetails();
   }
 }
@@ -561,21 +620,18 @@ async function restoreSaves(g, b) {
     `What is on the console now for "${g.title}" is backed up first, so this can be undone.`,
     { title: "Restore saves", kind: "warning", okLabel: "Restore", cancelLabel: "Cancel" });
   if (!ok) return;
-  $("#progress").hidden = false;
-  $("#progress .progress-text").textContent = `Restoring saves of ${g.title}…`;
-  $("#progress .fill").style.width = "50%";
+  hud.show("Restoring saves", { text: g.title });
   try {
     const n = await call("restore_saves", { backupId: b.id });
     toast(`Restored ${n} file${n > 1 ? "s" : ""} to "${state.console.device.name}".`);
   } finally {
-    $("#progress").hidden = true;
+    hud.hide();
     renderDetails();
   }
 }
 
 T.event.listen("save-progress", ({ payload: p }) => {
-  $("#progress .progress-text").textContent = `Saves [${p.done + 1}/${p.total}] ${p.title}`;
-  $("#progress .fill").style.width = Math.round((p.done / Math.max(1, p.total)) * 100) + "%";
+  hud.set({ done: p.done + 1, total: p.total, text: p.title });
 });
 
 // ---------- console dialog ----------

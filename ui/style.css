@@ -275,3 +275,78 @@ button.primary .ic { filter: drop-shadow(0 1px 0 #ffe9a888); }
 button.danger:hover:not(:disabled) { color: #ffb4a3; }
 .save-row button.icon-only { padding: 4px 7px; }
 .save-row .ic { width: 14px; height: 14px; }
+
+/* ---------- progress panel: a riveted status unit with an LED bar ---------- */
+.hud { position: fixed; left: 50%; bottom: 22px; width: 560px; z-index: 40; pointer-events: none;
+  transform: translateX(-50%); padding: 10px 14px 12px; border: 1px solid #000; border-radius: 6px;
+  background:
+    var(--rivet) 6px 6px / 8px 8px no-repeat, var(--rivet) calc(100% - 6px) 6px / 8px 8px no-repeat,
+    var(--rivet) 6px calc(100% - 6px) / 8px 8px no-repeat, var(--rivet) calc(100% - 6px) calc(100% - 6px) / 8px 8px no-repeat,
+    var(--brush), var(--steel);
+  box-shadow: inset 0 1px 0 #ffffff30, 0 0 0 3px #15171a, 0 0 0 4px #000, 0 16px 40px #000c;
+  animation: hud-in .32s cubic-bezier(.2, .9, .3, 1.2); }
+@keyframes hud-in { from { transform: translate(-50%, 140%); } }
+.hud-head { display: flex; align-items: center; gap: 10px; padding: 0 6px 8px; }
+.hud-title { font: 14px var(--title); letter-spacing: 3px; text-transform: uppercase; color: var(--accent); text-shadow: 0 1px 0 #000, 0 0 8px #ffb21e55; }
+.hud-count { margin-left: auto; font: 600 15px "Chakra Petch", monospace; font-variant-numeric: tabular-nums; letter-spacing: 1px;
+  color: var(--ok); background: #050607; padding: 1px 9px; border-radius: 3px; border: 1px solid #000;
+  box-shadow: inset 0 2px 4px #000, 0 1px 0 #ffffff1c; text-shadow: 0 0 6px #5ee08a; min-width: 70px; text-align: right; }
+.hud-count:empty { visibility: hidden; }
+.lamp { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent), inset 0 -1px 2px #0006;
+  animation: blink 1s steps(2, start) infinite; }
+@keyframes blink { to { opacity: .25; } }
+.hud-body { display: flex; gap: 12px; align-items: stretch; }
+.hud-thumb { width: 54px; height: 72px; flex: none; border-radius: 3px; background: #050607; border: 1px solid #000; overflow: hidden;
+  box-shadow: inset 0 2px 4px #000, 0 1px 0 #ffffff1c; }
+.hud-thumb img { width: 100%; height: 100%; object-fit: contain; animation: thumb-in .25s ease-out; }
+@keyframes thumb-in { from { opacity: 0; transform: scale(1.15); } }
+.hud-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; justify-content: center; }
+.hud-text { font-size: 14px; font-weight: 600; color: #f4e7c4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 0 #000; }
+.hud-sub { font-size: 12px; color: #aab1ba; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 1em; }
+.leds { display: flex; gap: 3px; padding: 5px; background: #050607; border-radius: 3px; border: 1px solid #000; box-shadow: inset 0 2px 5px #000, 0 1px 0 #ffffff1c; }
+.leds i { flex: 1; height: 12px; border-radius: 1px; background: #2a1d06; box-shadow: inset 0 1px 1px #0008; transition: background .15s, box-shadow .15s; }
+.leds i.on { background: linear-gradient(#ffe08a, var(--accent) 60%, #c67f00); box-shadow: 0 0 6px #ffb21e99; }
+/* No total yet (walking folders): a light sweeps back and forth. */
+.hud.sweep .leds i { animation: sweep 1.4s ease-in-out infinite; }
+@keyframes sweep { 0%, 100% { background: #2a1d06; box-shadow: none; } 8% { background: var(--accent); box-shadow: 0 0 8px var(--accent); } 20% { background: #2a1d06; box-shadow: none; } }
+.hud.sweep .leds i:nth-child(1) { animation-delay: 0.000s; }
+.hud.sweep .leds i:nth-child(2) { animation-delay: 0.035s; }
+.hud.sweep .leds i:nth-child(3) { animation-delay: 0.070s; }
+.hud.sweep .leds i:nth-child(4) { animation-delay: 0.105s; }
+.hud.sweep .leds i:nth-child(5) { animation-delay: 0.140s; }
+.hud.sweep .leds i:nth-child(6) { animation-delay: 0.175s; }
+.hud.sweep .leds i:nth-child(7) { animation-delay: 0.210s; }
+.hud.sweep .leds i:nth-child(8) { animation-delay: 0.245s; }
+.hud.sweep .leds i:nth-child(9) { animation-delay: 0.280s; }
+.hud.sweep .leds i:nth-child(10) { animation-delay: 0.315s; }
+.hud.sweep .leds i:nth-child(11) { animation-delay: 0.350s; }
+.hud.sweep .leds i:nth-child(12) { animation-delay: 0.385s; }
+.hud.sweep .leds i:nth-child(13) { animation-delay: 0.420s; }
+.hud.sweep .leds i:nth-child(14) { animation-delay: 0.455s; }
+.hud.sweep .leds i:nth-child(15) { animation-delay: 0.490s; }
+.hud.sweep .leds i:nth-child(16) { animation-delay: 0.525s; }
+.hud.sweep .leds i:nth-child(17) { animation-delay: 0.560s; }
+.hud.sweep .leds i:nth-child(18) { animation-delay: 0.595s; }
+.hud.sweep .leds i:nth-child(19) { animation-delay: 0.630s; }
+.hud.sweep .leds i:nth-child(20) { animation-delay: 0.665s; }
+.hud.sweep .leds i:nth-child(21) { animation-delay: 0.700s; }
+.hud.sweep .leds i:nth-child(22) { animation-delay: 0.735s; }
+.hud.sweep .leds i:nth-child(23) { animation-delay: 0.770s; }
+.hud.sweep .leds i:nth-child(24) { animation-delay: 0.805s; }
+.hud.sweep .leds i:nth-child(25) { animation-delay: 0.840s; }
+.hud.sweep .leds i:nth-child(26) { animation-delay: 0.875s; }
+.hud.sweep .leds i:nth-child(27) { animation-delay: 0.910s; }
+.hud.sweep .leds i:nth-child(28) { animation-delay: 0.945s; }
+.hud.sweep .leds i:nth-child(29) { animation-delay: 0.980s; }
+.hud.sweep .leds i:nth-child(30) { animation-delay: 1.015s; }
+.hud.sweep .leds i:nth-child(31) { animation-delay: 1.050s; }
+.hud.sweep .leds i:nth-child(32) { animation-delay: 1.085s; }
+.hud.sweep .leds i:nth-child(33) { animation-delay: 1.120s; }
+.hud.sweep .leds i:nth-child(34) { animation-delay: 1.155s; }
+.hud.sweep .leds i:nth-child(35) { animation-delay: 1.190s; }
+.hud.sweep .leds i:nth-child(36) { animation-delay: 1.225s; }
+
+.hud.complete .lamp { background: var(--ok); box-shadow: 0 0 8px var(--ok); animation: none; }
+.hud.complete .hud-title { color: var(--ok); text-shadow: 0 1px 0 #000, 0 0 8px #5ee08a66; }
+.hud.complete .leds i.on { background: linear-gradient(#b8ffd0, var(--ok) 60%, #2a9c55); box-shadow: 0 0 6px #5ee08a99; }
+@media (prefers-reduced-motion: reduce) { .hud, .hud * { animation: none !important; } }

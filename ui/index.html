@@ -60,9 +60,16 @@
 
   <div class="boot doors open-start" id="boot" aria-hidden="true"><div class="door l"><div class="plate">RETRO</div></div><div class="door r"><div class="plate">LIBRARY</div></div></div>
 
-  <div id="progress" class="progress" hidden>
-    <div class="progress-text"></div>
-    <div class="bar"><div class="fill"></div></div>
+  <div id="progress" class="hud" hidden>
+    <div class="hud-head"><span class="lamp"></span><span class="hud-title"></span><span class="hud-count"></span></div>
+    <div class="hud-body">
+      <div class="hud-thumb" hidden></div>
+      <div class="hud-main">
+        <div class="hud-text"></div>
+        <div class="leds"></div>
+        <div class="hud-sub"></div>
+      </div>
+    </div>
   </div>
 
   <div id="toasts"></div>
