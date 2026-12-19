@@ -96,7 +96,44 @@ function fmtSize(b) {
 function coverUrl(g) {
   if (!g.cover) return null;
   // The cover path is part of the URL so a changed cover isn't served from cache.
-  return T.core.convertFileSrc(String(g.id), "cover") + "?v=" + encodeURIComponent(g.cover.slice(-24));
+  return T.core.convertFileSrc(String(g.id), "cover") + "?cors&v=" + encodeURIComponent(g.cover.slice(-24));
+}
+
+// ---------- faded covers ----------
+// Many scans have grey where the print is black. Stretching the levels on screen brings the
+// depth back; the cover files are never changed. Good covers are left alone.
+const coverFilters = new Map();
+const enhanceOn = () => state.settings.enhance_covers !== "0";
+
+// Luminance histogram -> CSS filter. brightness(b) contrast(c) with these values is exactly
+// (v - lo) / (hi - lo).
+function levelsFilter(hist) {
+  const total = hist.reduce((a, b) => a + b, 0);
+  if (!total) return "";
+  const at = (share) => { let n = 0; for (let i = 0; i < 256; i++) { n += hist[i]; if (n >= total * share) return i; } return 255; };
+  let lo = at(0.005), hi = at(0.995);
+  if (lo <= 16 && hi >= 235) return "";
+  // Caps: bright or dark artwork is often meant to be that way.
+  lo = Math.min(lo, 70); hi = Math.max(hi, 225);
+  return `brightness(${(255 / (hi + lo)).toFixed(3)}) contrast(${(1 + 2 * lo / (hi - lo)).toFixed(3)})`;
+}
+
+function coverFilter(img) {
+  let f = coverFilters.get(img.src);
+  if (f !== undefined) return f;
+  f = "";
+  try {
+    const k = Math.min(1, 160 / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * k)), h = Math.max(1, Math.round(img.naturalHeight * k));
+    const ctx2d = el("canvas", { width: w, height: h }).getContext("2d", { willReadFrequently: true });
+    ctx2d.drawImage(img, 0, 0, w, h);
+    const px = ctx2d.getImageData(0, 0, w, h).data, hist = new Array(256).fill(0);
+    for (let i = 0; i < px.length; i += 4)
+      if (px[i + 3] > 127) hist[Math.round(0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2])]++;
+    f = levelsFilter(hist);
+  } catch (e) { console.warn("cover levels", e); }
+  coverFilters.set(img.src, f);
+  return f;
 }
 function coverNode(g, cls) {
   const box = el("div", { class: cls });
@@ -109,8 +146,13 @@ function coverNode(g, cls) {
   if (url) {
     // Whole cover, never cropped: boxes differ in shape (SNES is wide, Saturn tall).
     // A blurred copy behind it fills the empty space.
-    const bg = el("img", { class: "bg", src: url, loading: "lazy", alt: "" });
-    const img = el("img", { class: "fg", src: url, loading: "lazy", alt: "" });
+    const bg = el("img", { class: "bg", crossorigin: "anonymous", src: url, loading: "lazy", alt: "" });
+    const img = el("img", { class: "fg", crossorigin: "anonymous", src: url, loading: "lazy", alt: "" });
+    if (enhanceOn() && !isApp(g)) {
+      const known = coverFilters.get(url);
+      if (known !== undefined) img.style.filter = known;
+      else img.addEventListener("load", () => { img.style.filter = coverFilter(img); });
+    }
     img.addEventListener("error", ph);
     box.append(bg, img);
   } else ph();
@@ -660,6 +702,31 @@ function savesBlock(g, ids) {
   return el("div", { class: "field" }, el("label", { text: "Saves" }), box);
 }
 
+// Slot of a save-state preview, or null if the file is not one:
+// TortOS <rom>.<slot>.bmp, RetroArch <stem>.state<N>.png, DraStic <stem>_<N>.dss.bmp
+function shotLabel(path) {
+  if (!path.startsWith("states/") || !/\.(bmp|png)$/.test(path)) return null;
+  const m = path.match(/\.state\.?(auto|\d*)\.png$/) || path.match(/_(\d+)\.dss\b.*$/) || path.match(/\.(auto|\d+)\.bmp$/);
+  return !m ? "State" : m[1] === "auto" ? "Auto" : `Slot ${m[1] || 0}`;
+}
+
+function shotsRow(g, b) {
+  const shots = b.files.map((f, i) => ({ label: shotLabel(f), url: T.core.convertFileSrc(`${b.id}/${i}`, "saveshot").replace(/%2F/i, "/") })).filter((s) => s.label)
+    .sort((x, y) => x.label.localeCompare(y.label, "en", { numeric: true })); // Auto, Slot 1, Slot 2…
+  if (!shots.length) return null;
+  return el("div", { class: "shots" }, shots.map((s) => {
+    const img = el("img", { src: s.url, loading: "lazy", alt: s.label });
+    const btn = el("button", { class: "shot", type: "button", title: "Click to enlarge", onclick: () => {
+      $("#shot-img").src = s.url;
+      $("#shot-cap").textContent = `${g.title} · ${s.label} · ${fmtDate(b.created_at)}`;
+      $("#shot-dlg").showModal();
+    } }, img, el("span", { text: s.label }));
+    img.addEventListener("error", () => btn.remove());
+    return btn;
+  }));
+}
+$("#shot-dlg").addEventListener("click", () => $("#shot-dlg").close());
+
 async function loadBackups(g, list) {
   let rows;
   try { rows = await call("list_save_backups", { gameId: g.id }); } catch (_) { return; }
@@ -669,10 +736,10 @@ async function loadBackups(g, list) {
     return;
   }
   list.replaceChildren(...rows.map((b, i) => {
-    const states = b.files.filter((f) => f.startsWith("states/") && f.endsWith(".state")).length;
+    const states = b.files.filter((f) => f.startsWith("states/") && !shotLabel(f)).length;
     const battery = b.files.filter((f) => f.startsWith("saves/")).length;
     const what = [battery ? `${battery} save${battery > 1 ? "s" : ""}` : "", states ? `${states} state${states > 1 ? "s" : ""}` : ""].filter(Boolean).join(", ");
-    return el("div", { class: "save-row" + (i === 0 ? " latest" : "") },
+    return el("div", { class: "save-item" }, el("div", { class: "save-row" + (i === 0 ? " latest" : "") },
       el("div", { class: "when" },
         el("b", { text: fmtDate(b.created_at) }),
         el("span", { text: [b.device, what, fmtSize(b.bytes), b.note].filter(Boolean).join(" · "), title: b.files.join("\n") })),
@@ -685,7 +752,7 @@ async function loadBackups(g, list) {
           if (!(await T.dialog.ask(`Delete the backup from ${fmtDate(b.created_at)}?`, { title: "Delete backup", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel" }))) return;
           await call("delete_save_backup", { backupId: b.id });
           loadBackups(g, list);
-        } }));
+        } })), shotsRow(g, b));
   }));
 }
 
@@ -853,7 +920,13 @@ function renderSettings() {
         } }));
   }) : [el("div", { class: "empty-row", text: "No consoles yet" })]));
 }
+$("#s-enhance").addEventListener("change", async (e) => {
+  state.settings.enhance_covers = e.target.checked ? "1" : "0";
+  renderGrid(); renderDetails();
+  await call("set_setting", { key: "enhance_covers", value: state.settings.enhance_covers });
+});
 function openSettings() {
+  $("#s-enhance").checked = enhanceOn();
   state.rootsChanged = false;
   renderSettings();
   $("#settings-dlg").showModal();

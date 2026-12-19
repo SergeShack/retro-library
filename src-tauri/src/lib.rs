@@ -927,9 +927,33 @@ fn mime_for(path: &str) -> &'static str {
         "image/webp"
     } else if p.ends_with(".gif") {
         "image/gif"
+    } else if p.ends_with(".bmp") {
+        "image/bmp"
     } else {
         "image/jpeg"
     }
+}
+
+/// A picture from a save backup: the backup's id and the file's position in its list.
+/// Only files the backup lists, and only inside save-backups.
+fn backup_picture(state: &AppState, path: &str) -> Option<(String, Vec<u8>)> {
+    let (id, index) = path.trim_matches('/').split_once('/')?;
+    let (dir, files): (String, String) = state
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT dir, files FROM save_backups WHERE id=?1", [id.parse::<i64>().ok()?], |r| Ok((r.get(0)?, r.get(1)?)))
+        .ok()?;
+    let name = files.lines().nth(index.parse().ok()?)?;
+    if !matches!(name.rsplit('.').next(), Some("bmp" | "png")) {
+        return None;
+    }
+    let root = state.data_dir.join("save-backups").canonicalize().ok()?;
+    let file = saves::local_path(Path::new(&dir), name).canonicalize().ok()?;
+    if !file.starts_with(&root) {
+        return None;
+    }
+    Some((name.to_string(), std::fs::read(file).ok()?))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -953,8 +977,18 @@ pub fn run() {
                 Some((c, bytes)) => resp
                     .header("Content-Type", mime_for(&c))
                     .header("Cache-Control", "max-age=3600")
+                    // Lets the page read the pixels to measure how faded a cover is.
+                    .header("Access-Control-Allow-Origin", "*")
                     .body(bytes)
                     .unwrap(),
+                None => resp.status(404).body(Vec::new()).unwrap(),
+            }
+        })
+        // saveshot://localhost/<backup id>/<file index>: save-state previews
+        .register_uri_scheme_protocol("saveshot", |ctx, req| {
+            let resp = tauri::http::Response::builder();
+            match backup_picture(&ctx.app_handle().state::<AppState>(), req.uri().path()) {
+                Some((name, bytes)) => resp.header("Content-Type", mime_for(&name)).body(bytes).unwrap(),
                 None => resp.status(404).body(Vec::new()).unwrap(),
             }
         })

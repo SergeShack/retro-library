@@ -268,6 +268,14 @@ dialog::backdrop { background: repeating-linear-gradient(0deg, #0000 0 2px, #000
 .save-row .x { background: transparent; border: none; box-shadow: none; color: #8f97a1; }
 .save-row .x:hover { color: var(--err); }
 
+.save-item { display: flex; flex-direction: column; gap: 4px; }
+.shots { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0 6px; }
+.shot { display: flex; flex-direction: column; padding: 3px; gap: 2px; align-items: center; font-size: 11px; line-height: 1.2; }
+.shot img { height: 62px; width: auto; max-width: 120px; border-radius: 2px; background: #050607; }
+#shot-dlg { width: fit-content; max-width: 96vw; padding: 12px 12px 8px; cursor: zoom-out; }
+#shot-img { display: block; height: min(78vh, 720px); max-width: calc(96vw - 26px); object-fit: contain; image-rendering: pixelated; background: #050607; border-radius: 3px; }
+#shot-cap { margin: 8px 4px 0; text-align: center; font-size: 13px; color: var(--accent2); text-shadow: 0 1px 0 #000; }
+
 /* icons */
 .ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
   filter: drop-shadow(0 1px 0 #000a); }

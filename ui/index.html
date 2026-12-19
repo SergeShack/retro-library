@@ -122,6 +122,10 @@
         <select id="d-kind"><option value="other">Other</option><option value="tortos">TortOS</option></select>
         <button id="d-add" type="button">＋ Add</button>
       </div>
+
+      <h3 class="sec">Covers</h3>
+      <label class="check"><input id="s-enhance" type="checkbox" /> Enhance faded covers</label>
+      <p class="hint">Restores contrast on washed-out scans. Only changes how they look here, not the image files.</p>
       <p class="msg"></p>
       <div class="row">
         <button value="cancel" class="primary" autofocus>Done</button>
@@ -152,6 +156,11 @@
         <button id="apps-import" class="primary" type="button"><span class="lbl">Add to library</span></button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="shot-dlg" title="Click to close">
+    <img id="shot-img" alt="" />
+    <p id="shot-cap"></p>
   </dialog>
 
   <script src="app.js"></script>
