@@ -308,7 +308,7 @@ function renderDetails() {
         title,
         el("div", { class: "file", title: g.path, text: `${g.file_name} · ${fmtSize(g.size)}${g.missing ? " · file not found" : ""}` }),
         metaRows.length ? el("div", { class: "meta-grid" }, metaRows.flatMap(([k, v]) => [el("span", { text: k }), el("span", { text: v })]))
-                        : el("div", { class: "hint", text: "No data. Press 🔎 to look it up." }),
+                        : el("div", { class: "hint", text: g.scraped_at ? "No game info in the libretro database for this system." : "No info yet. Press 🔎 to look it up." }),
         rating)),
     el("div", { class: "toolbar-row" },
       el("button", { class: "primary grow", disabled: state.sending || g.missing,
