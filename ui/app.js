@@ -315,6 +315,9 @@ function renderDetails() {
         title: state.console ? `Send to "${state.console.device.name}"` : "Connect a TortOS console first",
         text: multi ? `⇪ To console (${state.selected.size})` : "⇪ To console",
         onclick: () => sendGames(ids) }),
+      state.console && ids.some((id) => state.games.find((x) => x.id === id)?.devices.includes(state.console.device.id))
+        ? el("button", { text: "⌫", title: `Delete from "${state.console.device.name}" (saves stay)`, onclick: () => removeFromConsole(ids) })
+        : null,
       el("button", { text: "🔎", title: "Find cover and info (libretro)", disabled: state.scraping,
         onclick: () => scrapeGames(ids, true) }),
       el("button", { text: "📚", title: "Pick a cover from the libretro catalog…", disabled: !g.system,
@@ -442,6 +445,22 @@ T.event.listen("upload-progress", ({ payload: p }) => {
   $("#progress .progress-text").textContent = `${prefix}${p.file} — ${fmtSize(p.sent)} of ${fmtSize(p.total)}`;
   $("#progress .fill").style.width = pct + "%";
 });
+
+async function removeFromConsole(ids) {
+  const dev = state.console.device;
+  const on = ids.map((id) => state.games.find((x) => x.id === id)).filter((g) => g && g.devices.includes(dev.id));
+  if (!on.length) return;
+  const what = on.length === 1 ? `"${on[0].title}"` : `${on.length} games`;
+  const ok = await T.dialog.ask(
+    `Delete ${what} from "${dev.name}"?\n\nThe ROM files and the cover are removed from the console. ` +
+    `Saves and save states stay there, and the game stays in this library.`,
+    { title: "Delete from console", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel" });
+  if (!ok) return;
+  const r = await call("remove_from_console", { ids: on.map((g) => g.id) });
+  if (r.removed) toast(r.removed === 1 ? `"${on[0].title}" deleted from "${dev.name}".` : `Deleted ${r.removed} games from "${dev.name}".`);
+  if (r.errors.length) toast(r.errors.slice(0, 3).join("\n"), true);
+  await reload();
+}
 
 // ---------- saves ----------
 function savesBlock(g, ids) {

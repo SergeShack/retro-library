@@ -390,6 +390,71 @@ async fn send_one(app: &AppHandle, s: &hare::Session, g: &db::Game, index: usize
     Ok(())
 }
 
+#[derive(Serialize, Default)]
+struct RemoveResult {
+    removed: usize,
+    files: usize,
+    errors: Vec<String>,
+}
+
+/// Delete games (ROM, its tracks or discs, and the cover) from the connected console.
+/// Saves and save states stay on the console.
+#[tauri::command]
+async fn remove_from_console(state: State<'_, AppState>, ids: Vec<i64>) -> Res<RemoveResult> {
+    let (device, s) = session(&state).await?;
+    let mut res = RemoveResult::default();
+    for id in ids {
+        let g = db::get_game(&state.db.lock().unwrap(), id).map_err(err)?;
+        let Some(folder) = g.system.clone() else {
+            res.errors.push(format!("{}: no system set", g.title));
+            continue;
+        };
+        let main = PathBuf::from(&g.path);
+        let base_dir = main.parent().map(Path::to_path_buf).unwrap_or_default();
+        // The playlist/cue goes first, so the shelf never lists a game whose tracks are half gone.
+        let mut rels = vec![g.file_name.clone()];
+        let mut subdirs = std::collections::BTreeSet::new();
+        for f in companion_files(&main) {
+            let rel = f.strip_prefix(&base_dir).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+            if let Some((parent, _)) = rel.rsplit_once('/') {
+                subdirs.insert(parent.to_string());
+            }
+            rels.push(rel);
+        }
+        let stem = saves::stem(&g.file_name).to_string();
+        let mut gone = 0;
+        let mut failed = false;
+        for rel in &rels {
+            match s.delete(&format!("roms/{folder}/{rel}")).await {
+                Ok(true) => gone += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    res.errors.push(format!("{}: {e}", g.title));
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if failed {
+            continue;
+        }
+        let _ = s.delete(&format!("roms/{folder}/.media/{stem}.png")).await;
+        // Track folders the game brought along go if they are now empty (the console refuses otherwise).
+        for d in subdirs.iter().rev() {
+            let _ = s.delete(&format!("roms/{folder}/{d}")).await;
+        }
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM game_devices WHERE game_id=?1 AND device_id=?2", [id, device])
+            .map_err(err)?;
+        res.files += gone;
+        res.removed += 1;
+    }
+    Ok(res)
+}
+
 // ---------- scraping ----------
 
 #[derive(Serialize, Clone)]
@@ -842,6 +907,7 @@ pub fn run() {
             catalog_search,
             apply_catalog_cover,
             backup_saves,
+            remove_from_console,
             list_save_backups,
             restore_saves,
             delete_save_backup,

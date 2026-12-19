@@ -126,6 +126,24 @@ impl Session {
         Ok(())
     }
 
+    /// Deletes a file (or an empty folder). Ok(false) when it was not there.
+    pub async fn delete(&self, path: &str) -> Result<bool, String> {
+        let resp = self
+            .client
+            .post(self.url("delete", path))
+            .header(COOKIE, &self.cookie)
+            .header(CONTENT_LENGTH, 0)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        match resp.status().as_u16() {
+            200..=299 => Ok(true),
+            404 => Ok(false),
+            _ => Err(status_err(&format!("Delete {path}"), resp.status())),
+        }
+    }
+
     pub async fn download(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
         let resp = self
             .client

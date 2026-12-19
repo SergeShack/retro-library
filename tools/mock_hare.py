@@ -58,6 +58,17 @@ class H(BaseHTTPRequestHandler):
         if not self.authed():
             return
         self.body()
+        if path == "/api/delete":
+            d = resolve(p)
+            if d is None:
+                return self.reply(403)
+            if not os.path.exists(d):
+                return self.reply(404, b"not there")
+            try:
+                os.rmdir(d) if os.path.isdir(d) else os.remove(d)
+            except OSError:
+                return self.reply(409, b"that folder is not empty")
+            return self.reply(200, b"ok")
         if path == "/api/mkdir":
             d = resolve(p)
             if d is None:
