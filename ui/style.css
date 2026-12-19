@@ -380,3 +380,14 @@ button.danger:hover:not(:disabled) { color: #ffb4a3; }
 .mi.has-sub:hover > .ctx.sub { display: block; color: #ece9e0; }
 .mi.has-sub:hover > .ctx.sub .mi:not(:hover) { color: #ece9e0; text-shadow: 0 1px 0 #000a; }
 .mi.has-sub:hover > .ctx.sub .mi:not(:hover) .check { color: var(--ok); }
+
+/* Android apps import */
+.apps-list { max-height: 50vh; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 2px; margin: 8px 0; min-width: 440px; }
+.dlg label.app-row { display: grid; grid-template-columns: 18px 32px 1fr auto; align-items: center; gap: 10px; margin: 0; padding: 5px 8px;
+  border-radius: 4px; cursor: pointer; font: 500 14px "Chakra Petch", sans-serif; text-transform: none; letter-spacing: 0; color: #e6e9ec; }
+.dlg label.app-row:hover { background: rgba(255,255,255,.06); }
+.dlg label.app-row input, .dlg label.check input { display: inline-block; width: auto; margin: 0; }
+.app-row img { width: 32px; height: 32px; border-radius: 7px; }
+.app-row.have { opacity: .5; }
+.app-pkg { font-size: 11px; opacity: .6; }
+.dlg label.check { display: flex; gap: 8px; align-items: center; text-transform: none; letter-spacing: 0; font: 500 13px "Chakra Petch", sans-serif; }

@@ -35,6 +35,15 @@ pub fn owns_save(name: &str, rom_file: &str) -> bool {
 
 /// Does a file in `states/<system>/` belong to this ROM?
 pub fn owns_state(name: &str, rom_file: &str) -> bool {
+    // RetroArch (Android companion): <stem>.state, .state1, .state.auto, .state1.png
+    let ra = format!("{}.state", stem(rom_file));
+    if name.starts_with(&ra) && !name.ends_with(".part") {
+        let rest = &name[ra.len()..];
+        let rest = rest.strip_suffix(".png").unwrap_or(rest);
+        if rest.is_empty() || rest == ".auto" || rest.chars().all(|c| c.is_ascii_digit()) {
+            return true;
+        }
+    }
     name.len() > rom_file.len() + 1
         && name.starts_with(rom_file)
         && name.as_bytes()[rom_file.len()] == b'.'
@@ -214,6 +223,13 @@ mod tests {
 
     #[test]
     fn ownership() {
+        // RetroArch names (Android companion)
+        assert!(owns_state("Super Metroid (USA).state", "Super Metroid (USA).sfc"));
+        assert!(owns_state("Super Metroid (USA).state1", "Super Metroid (USA).sfc"));
+        assert!(owns_state("Super Metroid (USA).state.auto", "Super Metroid (USA).sfc"));
+        assert!(owns_state("Super Metroid (USA).state12.png", "Super Metroid (USA).sfc"));
+        assert!(!owns_state("Super Metroid (USA).statex", "Super Metroid (USA).sfc"));
+        assert!(!owns_state("Super Metroid (USA) 2.state1", "Super Metroid (USA).sfc"));
         assert!(owns_save("Sonic.srm", "Sonic.md"));
         assert!(!owns_save("Sonic 2.srm", "Sonic.md"));
         assert!(owns_save("Deep Fear (Disc 1).A1.bin", "Deep Fear (Disc 1).cue"));

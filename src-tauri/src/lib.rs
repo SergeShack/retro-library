@@ -234,7 +234,9 @@ async fn console_refresh(state: State<'_, AppState>) -> Res<usize> {
     let (device, s) = session(&state).await?;
     let folders: Vec<String> = {
         let conn = state.db.lock().unwrap();
-        let mut st = conn.prepare("SELECT DISTINCT system FROM games WHERE system IS NOT NULL").map_err(err)?;
+        let mut st = conn
+            .prepare("SELECT DISTINCT system FROM games WHERE system IS NOT NULL AND system<>'Android'")
+            .map_err(err)?;
         let rows = st.query_map([], |r| r.get(0)).map_err(err)?;
         rows.collect::<rusqlite::Result<_>>().map_err(err)?
     };
@@ -248,7 +250,11 @@ async fn console_refresh(state: State<'_, AppState>) -> Res<usize> {
     }
     let mut conn = state.db.lock().unwrap();
     let tx = conn.transaction().map_err(err)?;
-    tx.execute("DELETE FROM game_devices WHERE device_id=?1", [device]).map_err(err)?;
+    tx.execute(
+        "DELETE FROM game_devices WHERE device_id=?1 AND game_id NOT IN (SELECT id FROM games WHERE system='Android')",
+        [device],
+    )
+    .map_err(err)?;
     let mut n = 0;
     for (f, name) in &present {
         n += tx
@@ -261,6 +267,76 @@ async fn console_refresh(state: State<'_, AppState>) -> Res<usize> {
     }
     tx.commit().map_err(err)?;
     Ok(n)
+}
+
+#[derive(serde::Serialize)]
+struct ConsoleApp {
+    #[serde(flatten)]
+    app: hare::App,
+    in_library: bool,
+}
+
+/// Installed Android apps on the connected handheld (companion only).
+#[tauri::command]
+async fn console_apps(state: State<'_, AppState>) -> Res<Vec<ConsoleApp>> {
+    let (_, s) = session(&state).await?;
+    let apps = s.apps().await?.ok_or("This console has no Android apps (it is not running the companion)")?;
+    let conn = state.db.lock().unwrap();
+    let mut st = conn.prepare("SELECT 1 FROM games WHERE path=?1").map_err(err)?;
+    Ok(apps
+        .into_iter()
+        .map(|a| {
+            let in_library = st.exists([format!("android://{}", a.package)]).unwrap_or(false);
+            ConsoleApp { app: a, in_library }
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn console_app_icon(state: State<'_, AppState>, package: String) -> Res<Option<Vec<u8>>> {
+    let (_, s) = session(&state).await?;
+    s.get_api("appicon", &package).await
+}
+
+/// Adds Android games to the library, with their app icon as a first cover, and marks them
+/// as installed on the connected handheld.
+#[tauri::command]
+async fn import_console_apps(state: State<'_, AppState>, packages: Vec<String>) -> Res<usize> {
+    let (device, s) = session(&state).await?;
+    let apps = s.apps().await?.ok_or("This console has no Android apps")?;
+    let dir = state.data_dir.join("covers");
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let mut added = 0;
+    for a in apps.into_iter().filter(|a| packages.contains(&a.package)) {
+        let icon = s.get_api("appicon", &a.package).await.ok().flatten();
+        let conn = state.db.lock().unwrap();
+        let path = format!("android://{}", a.package);
+        let n = conn
+            .execute(
+                "INSERT OR IGNORE INTO games(path, file_name, title, system, size, added_at)
+                 VALUES(?1, ?2, ?3, 'Android', 0, ?4)",
+                rusqlite::params![path, a.package, a.label, db::now()],
+            )
+            .map_err(err)?;
+        added += n;
+        let (id, cover): (i64, Option<String>) = conn
+            .query_row("SELECT id, cover FROM games WHERE path=?1", [&path], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(err)?;
+        if cover.is_none() {
+            if let Some(png) = icon {
+                let dst = dir.join(format!("{id}-{}.png", db::now()));
+                std::fs::write(&dst, png).map_err(err)?;
+                conn.execute("UPDATE games SET cover=?2 WHERE id=?1", rusqlite::params![id, dst.to_string_lossy()])
+                    .map_err(err)?;
+            }
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO game_devices(game_id, device_id) VALUES(?1, ?2)",
+            rusqlite::params![id, device],
+        )
+        .map_err(err)?;
+    }
+    Ok(added)
 }
 
 /// Files that must travel with a ROM: tracks of a .cue/.gdi, discs of an .m3u.
@@ -825,7 +901,10 @@ async fn apply_catalog_cover(state: State<'_, AppState>, ids: Vec<i64>, remote: 
 #[tauri::command]
 async fn import_stats(state: State<'_, AppState>) -> Res<stats::StatsResult> {
     let (_, s) = session(&state).await?;
-    let db_bytes = s.download("states/library.db").await?.ok_or("No library.db on the console")?;
+    let db_bytes = s
+        .download("states/library.db")
+        .await?
+        .ok_or("No play stats on this console (only TortOS keeps them)")?;
     let wal = s.download("states/library.db-wal").await?;
     let dir = state.data_dir.join("console-db");
     let _ = std::fs::remove_dir_all(&dir);
@@ -913,6 +992,9 @@ pub fn run() {
             console_connect,
             console_disconnect,
             console_refresh,
+            console_apps,
+            console_app_icon,
+            import_console_apps,
             send_to_console,
             import_stats,
             scrape_games,

@@ -343,13 +343,16 @@ function renderDetails() {
       coverNode(g, "dcover"),
       el("div", { class: "dinfo" },
         title,
-        el("div", { class: "file", title: g.path, text: `${g.file_name} · ${fmtSize(g.size)}${g.missing ? " · file not found" : ""}` }),
+        el("div", { class: "file", title: g.path, text: isApp(g) ? `Android app · ${g.file_name}` : `${g.file_name} · ${fmtSize(g.size)}${g.missing ? " · file not found" : ""}` }),
         metaRows.length ? el("div", { class: "meta-grid" }, metaRows.flatMap(([k, v]) => [el("span", { text: k }), el("span", { text: v })]))
-                        : el("div", { class: "hint", text: g.scraped_at ? "No game info in the libretro database for this system." : "No info yet. Press the search button to look it up." }),
+                        : el("div", { class: "hint", text: isApp(g) ? "Android game from the handheld. Pick a cover from disk if the icon is not enough." : g.scraped_at ? "No game info in the libretro database for this system." : "No info yet. Press the search button to look it up." }),
         rating)),
+    isApp(g) ? el("div", { class: "toolbar-row" },
+      ibtn("image", { class: "grow", title: "Use a cover image from disk…", onclick: () => pickCover(g) }, "Cover from disk"),
+      g.cover ? ibtn("imageoff", { title: "Remove cover", onclick: () => setCover(g, "") }) : null) :
     el("div", { class: "toolbar-row" },
       ibtn("upload", { class: "primary grow", disabled: state.sending || g.missing,
-        title: state.console ? `Send to "${state.console.device.name}"` : "Connect a TortOS console first",
+        title: state.console ? `Send to "${state.console.device.name}"` : "Connect a console first",
         onclick: () => sendGames(ids) }, multi ? `To console (${state.selected.size})` : "To console"),
       state.console && ids.some((id) => state.games.find((x) => x.id === id)?.devices.includes(state.console.device.id))
         ? ibtn("trash", { class: "danger", title: `Delete from "${state.console.device.name}" (saves stay)`, onclick: () => removeFromConsole(ids) })
@@ -371,7 +374,7 @@ function renderDetails() {
       stat("Last played", fmtDate(g.last_played)),
       stat("Sent", fmtDate(g.last_sent_at))),
     field("Notes", notes),
-    savesBlock(g, ids),
+    isApp(g) ? null : savesBlock(g, ids),
     g.description ? el("details", { class: "desc-box" }, el("summary", { text: "Description" }), el("div", { class: "desc", text: g.description })) : null,
   ].filter(Boolean));
 }
@@ -429,7 +432,11 @@ async function setCover(g, src) {
   replaceGame(ng); render();
 }
 
+function isApp(g) { return g.system === "Android"; }
+
 async function sendGames(ids) {
+  ids = ids.filter((id) => !isApp(state.games.find((x) => x.id === id) || {}));
+  if (!ids.length) { toast("Android games are installed on the handheld itself", true); return; }
   if (!state.console) { openConsole(); toast("Connect to a console first", true); return; }
   state.sending = true; renderDetails();
   hud.show("Uploading", { text: "Preparing…" });
@@ -557,13 +564,14 @@ function onCardMenu(e, g) {
   const onCon = con && games.some((x) => x.devices.includes(con.device.id));
   const same = (f) => games.every((x) => f(x) === f(games[0])) ? f(games[0]) : undefined;
   const status = same((x) => x.status), rating = same((x) => x.rating);
+  const apps = games.every(isApp);
 
   const items = [
     el("div", { class: "mhead", text: many ? `${games.length} games` : g.title }),
-    mi(con ? `Send to ${con.device.name}${n}` : "Send to console", { icon: "upload", disabled: !con || state.sending, onclick: () => sendGames(ids),
+    apps ? null : mi(con ? `Send to ${con.device.name}${n}` : "Send to console", { icon: "upload", disabled: !con || state.sending, onclick: () => sendGames(ids),
       hint: con ? "" : "not connected" }),
-    onCon ? mi(`Delete from ${con.device.name}${n}`, { icon: "trash", danger: true, onclick: () => removeFromConsole(ids) }) : null,
-    mi(`Back up saves${n}`, { icon: "download", disabled: !con, onclick: () => backupSaves(ids) }),
+    onCon && !apps ? mi(`Delete from ${con.device.name}${n}`, { icon: "trash", danger: true, onclick: () => removeFromConsole(ids) }) : null,
+    apps ? null : mi(`Back up saves${n}`, { icon: "download", disabled: !con, onclick: () => backupSaves(ids) }),
     sep(),
     mi("Status", { icon: "chart", sub: state.info.statuses.map((s) =>
       mi(`${STATUS_ICONS[s]}  ${STATUS_LABELS[s]}`, { checked: status === s, onclick: () => patchGames(ids, { status: s }) })) }),
@@ -643,7 +651,7 @@ function savesBlock(g, ids) {
   const list = el("div", { class: "save-list" }, el("div", { class: "hint", text: "…" }));
   const backup = ibtn("download", {
     disabled: !state.console,
-    title: state.console ? `Copy saves and save states from "${state.console.device.name}" to this PC` : "Connect a TortOS console first",
+    title: state.console ? `Copy saves and save states from "${state.console.device.name}" to this PC` : "Connect a console first",
     onclick: () => backupSaves(ids),
   }, ids.length > 1 ? `Back up saves (${ids.length})` : "Back up from console");
   const box = el("div", { class: "saves" }, el("div", { class: "save-tools" }, backup), list);
@@ -667,7 +675,7 @@ async function loadBackups(g, list) {
       el("div", { class: "when" },
         el("b", { text: fmtDate(b.created_at) }),
         el("span", { text: [b.device, what, fmtSize(b.bytes), b.note].filter(Boolean).join(" · "), title: b.files.join("\n") })),
-      ibtn("upload", { title: state.console ? `Restore to "${state.console.device.name}"` : "Connect a TortOS console first",
+      ibtn("upload", { title: state.console ? `Restore to "${state.console.device.name}"` : "Connect a console first",
         disabled: !state.console, onclick: () => restoreSaves(g, b) }),
       ibtn("folder", { title: "Show backup folder",
         onclick: async () => T.opener.revealItemInDir(await call("save_backup_dir", { backupId: b.id })).catch((e) => toast(String(e), true)) }),
@@ -742,7 +750,7 @@ function openConsole() {
   const tortos = state.devices.filter((d) => d.kind === "tortos");
   const sel = $("#c-device");
   sel.replaceChildren(...tortos.map((d) => el("option", { value: d.id, text: d.name })),
-    el("option", { value: 0, text: "＋ New TortOS console…" }));
+    el("option", { value: 0, text: "＋ New network console…" }));
   const last = Number(state.settings.last_device || 0);
   sel.value = String(tortos.some((d) => d.id === last) ? last : (tortos[0]?.id ?? 0));
   fillConsoleForm();
@@ -825,7 +833,7 @@ function renderSettings() {
   $("#devices").replaceChildren(...(state.devices.length ? state.devices.map((d) => {
     const name = el("input", { value: d.name, title: "Name" });
     const kind = el("select", {}, el("option", { value: "other", text: "Other", selected: d.kind !== "tortos" }),
-      el("option", { value: "tortos", text: "TortOS", selected: d.kind === "tortos" }));
+      el("option", { value: "tortos", text: "TortOS / Android companion", selected: d.kind === "tortos" }));
     const host = el("input", { value: d.host, placeholder: "address", title: "Over The Hare address", style: "max-width:130px" });
     host.hidden = d.kind !== "tortos";
     const save = async () => {
@@ -874,6 +882,42 @@ $("#c-disconnect").addEventListener("click", async () => { await call("console_d
 $("#c-refresh").addEventListener("click", (e) => withButton(e.currentTarget, "Checking…", async () => {
   const n = await call("console_refresh");
   toast(`Found ${n} library games on "${state.console.device.name}"`);
+  await reload();
+}));
+$("#c-apps").addEventListener("click", (e) => withButton(e.currentTarget, "Asking the handheld…", async () => {
+  const apps = await call("console_apps");
+  const box = $("#apps-list");
+  const onlyGames = $("#apps-games");
+  const draw = () => {
+    const shown = apps.filter((a) => !onlyGames.checked || a.game);
+    box.replaceChildren(...(shown.length ? shown.map((a) => el("label", { class: "app-row" + (a.in_library ? " have" : "") },
+      el("input", { type: "checkbox", value: a.package, checked: a.game && !a.in_library, disabled: a.in_library }),
+      el("img", { "data-pkg": a.package, alt: "" }),
+      el("span", { class: "app-name", text: a.label }),
+      el("span", { class: "app-pkg", text: a.in_library ? "in library" : a.package })))
+      : [el("p", { class: "hint", text: "Android does not mark any app here as a game. Untick the filter to see all apps." })]));
+  };
+  const icons = async () => {
+    for (const img of box.querySelectorAll("img[data-pkg]")) {
+      if (img.src && img.src.startsWith("blob:")) continue;
+      try {
+        const bytes = await call("console_app_icon", { package: img.dataset.pkg });
+        if (bytes) img.src = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: "image/png" }));
+      } catch { /* no icon */ }
+    }
+  };
+  onlyGames.onchange = () => { draw(); icons(); };
+  draw(); icons();
+  $("#apps-msg").textContent = "";
+  $("#console-dlg").close();
+  $("#apps-dlg").showModal();
+}));
+$("#apps-import").addEventListener("click", (e) => withButton(e.currentTarget, "Importing…", async () => {
+  const packages = [...document.querySelectorAll("#apps-list input:checked:not(:disabled)")].map((i) => i.value);
+  if (!packages.length) { $("#apps-msg").textContent = "Tick the games to add."; return; }
+  const n = await call("import_console_apps", { packages });
+  $("#apps-dlg").close();
+  toast(`Added ${n} Android game${n === 1 ? "" : "s"}`);
   await reload();
 }));
 $("#c-saves").addEventListener("click", () => { $("#console-dlg").close(); backupSaves([]); });

@@ -1,0 +1,187 @@
+package app.retrolibrary.companion
+
+import java.io.File
+
+/**
+ * Presents the handheld's folders in the same layout as a TortOS card, so Retro Library
+ * can talk to it exactly like to Over The Hare:
+ *
+ *   roms/<System>/...    -> <roms root>/<snes|psx|...>/...  (whatever folder name already exists)
+ *   saves/<System>/x.srm -> RetroArch saves folder (flat or one folder deeper), filtered to that system's ROMs
+ *   states/<System>/x.state1 -> RetroArch states folder, same idea
+ *   bios/...             -> RetroArch system folder
+ *
+ * Pure JVM on purpose: it is unit-tested on a desktop JVM.
+ */
+class VirtualFs(private val cfg: Config) {
+
+    data class Config(val romsRoot: File, val savesDir: File, val statesDir: File, val biosDir: File)
+
+    data class Entry(val name: String, val path: String, val dir: Boolean, val size: Long)
+
+    class BadPath(msg: String) : Exception(msg)
+
+    companion object {
+        /** TortOS folder name -> folder names launchers on Android use (ES-DE, Retroid, Daijisho...). */
+        val ALIASES: LinkedHashMap<String, List<String>> = linkedMapOf(
+            "Pico-8" to listOf("pico8", "pico-8"),
+            "Arcade" to listOf("arcade", "mame", "fbneo", "fba"),
+            "NES" to listOf("nes", "famicom", "fc"),
+            "Master System" to listOf("mastersystem", "sms", "master system"),
+            "Game Boy" to listOf("gb", "gameboy", "game boy"),
+            "Genesis" to listOf("megadrive", "genesis", "md"),
+            "TurboGrafx-16" to listOf("pcengine", "tg16", "pce", "turbografx16"),
+            "Game Gear" to listOf("gamegear", "gg", "game gear"),
+            "Neo Geo" to listOf("neogeo"),
+            "SNES" to listOf("snes", "sfc", "superfamicom"),
+            "Sega CD" to listOf("segacd", "megacd", "sega cd"),
+            "32X" to listOf("sega32x", "32x"),
+            "Saturn" to listOf("saturn", "segasaturn"),
+            "PlayStation" to listOf("psx", "ps1", "ps", "playstation"),
+            "Nintendo 64" to listOf("n64", "nintendo64"),
+            "Neo Geo Pocket" to listOf("ngp"),
+            "Game Boy Color" to listOf("gbc", "gameboycolor"),
+            "Neo Geo Pocket Color" to listOf("ngpc"),
+            "Dreamcast" to listOf("dreamcast", "dc"),
+            "Game Boy Advance" to listOf("gba", "gameboyadvance"),
+        )
+
+        fun stem(name: String): String = name.substringBeforeLast('.', name)
+
+        fun segments(path: String): List<String> {
+            val parts = path.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." }
+            if (parts.any { it == ".." }) throw BadPath("bad path")
+            return parts
+        }
+    }
+
+    private fun systemOf(name: String): String? = ALIASES.keys.firstOrNull { it.equals(name, ignoreCase = true) }
+
+    /** Existing ROM folder of a system, or null. */
+    fun romDir(system: String): File? {
+        val names = (cfg.romsRoot.listFiles() ?: return null).filter { it.isDirectory }
+        for (alias in ALIASES[system] ?: listOf(system)) {
+            names.firstOrNull { it.name.equals(alias, ignoreCase = true) }?.let { return it }
+        }
+        return names.firstOrNull { it.name.equals(system, ignoreCase = true) }
+    }
+
+    private fun romDirForWrite(system: String): File =
+        romDir(system) ?: File(cfg.romsRoot, (ALIASES[system] ?: listOf(system)).first()).also { it.mkdirs() }
+
+    private fun systemsWithRoms(): List<String> = ALIASES.keys.filter { romDir(it) != null }
+
+    /** Stems of every ROM of one system (top level and one folder deeper, e.g. multi-disc sets). */
+    private fun romStems(system: String): Set<String> {
+        val dir = romDir(system) ?: return emptySet()
+        val out = HashSet<String>()
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && !f.name.startsWith(".")) out += stem(f.name)
+            else if (f.isDirectory && !f.name.startsWith(".")) f.listFiles()?.forEach { g -> if (g.isFile) out += stem(g.name) }
+        }
+        return out
+    }
+
+    /** Files in a RetroArch folder: flat ones, and ones a folder deeper (sort-by-core / by-content-dir). */
+    private fun raFiles(root: File): List<File> {
+        val out = ArrayList<File>()
+        root.listFiles()?.forEach { f ->
+            if (f.isFile) out += f
+            else if (f.isDirectory) f.listFiles()?.forEach { g -> if (g.isFile) out += g }
+        }
+        return out
+    }
+
+    private fun owns(kind: String, file: String, stems: Set<String>): Boolean {
+        if (file.endsWith(".part")) return false
+        val marker = if (kind == "states") ".state" else "."
+        // Longest stem first is not needed: any ROM that owns it is enough for the filter.
+        var i = file.indexOf(marker)
+        while (i > 0) {
+            if (file.substring(0, i) in stems) return true
+            i = file.indexOf(marker, i + 1)
+        }
+        return false
+    }
+
+    private fun raRoot(kind: String) = if (kind == "saves") cfg.savesDir else cfg.statesDir
+
+    /** Real file for a path. Null when the path is virtual (a listing only). */
+    fun real(path: String, forWrite: Boolean = false): File? {
+        val s = segments(path)
+        if (s.isEmpty()) return null
+        return when (s[0]) {
+            "roms" -> when {
+                s.size == 1 -> cfg.romsRoot
+                else -> {
+                    val sys = systemOf(s[1])
+                    val base = if (sys != null) (if (forWrite) romDirForWrite(sys) else romDir(sys) ?: File(cfg.romsRoot, s[1]))
+                               else File(cfg.romsRoot, s[1])
+                    s.drop(2).fold(base) { f, p -> File(f, p) }
+                }
+            }
+            "bios" -> s.drop(1).fold(cfg.biosDir) { f, p -> File(f, p) }
+            "saves", "states" -> {
+                val root = raRoot(s[0])
+                when {
+                    s.size == 1 -> root
+                    s.size == 2 && systemOf(s[1]) != null -> null // virtual system folder
+                    else -> {
+                        val name = s.last()
+                        raFiles(root).firstOrNull { it.name == name } ?: File(root, name)
+                    }
+                }
+            }
+            else -> null
+        }
+    }
+
+    /** Null when there is no such folder. */
+    fun list(path: String): List<Entry>? {
+        val s = segments(path)
+        fun dir(name: String, p: String) = Entry(name, p, true, 0)
+        if (s.isEmpty()) return listOf("roms", "saves", "states", "bios").map { dir(it, it) }
+        if (s[0] in listOf("saves", "states")) {
+            val kind = s[0]
+            if (s.size == 1) return systemsWithRoms().map { dir(it, "$kind/$it") }
+            if (s.size == 2) {
+                val sys = systemOf(s[1]) ?: return null
+                val stems = romStems(sys)
+                return raFiles(raRoot(kind)).filter { owns(kind, it.name, stems) }
+                    .distinctBy { it.name }
+                    .map { Entry(it.name, "$kind/$sys/${it.name}", false, it.length()) }
+                    .sortedBy { it.name.lowercase() }
+            }
+            return null
+        }
+        if (s[0] == "roms" && s.size == 1) return systemsWithRoms().map { dir(it, "roms/$it") }
+        val d = real(path) ?: return null
+        if (!d.isDirectory) return null
+        val prefix = s.joinToString("/")
+        return (d.listFiles() ?: return emptyList()).filter { !it.name.endsWith(".part") }
+            .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+            .map { Entry(it.name, "$prefix/${it.name}", it.isDirectory, if (it.isFile) it.length() else 0) }
+    }
+
+    fun mkdir(path: String): Boolean {
+        val s = segments(path)
+        if (s.isEmpty()) return true
+        if (s[0] in listOf("saves", "states")) {
+            if (s.size <= 2) return true // virtual
+            raRoot(s[0]).mkdirs(); return true
+        }
+        val d = real(path, forWrite = true) ?: return false
+        return d.isDirectory || d.mkdirs()
+    }
+
+    enum class Del { OK, MISSING, NOT_EMPTY, REFUSED }
+
+    fun delete(path: String): Del {
+        val s = segments(path)
+        if (s.size < 2) return Del.REFUSED
+        val f = real(path) ?: return Del.REFUSED
+        if (!f.exists()) return Del.MISSING
+        if (f.isDirectory && (f.list()?.isNotEmpty() == true)) return Del.NOT_EMPTY
+        return if (f.delete()) Del.OK else Del.REFUSED
+    }
+}

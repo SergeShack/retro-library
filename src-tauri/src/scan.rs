@@ -233,7 +233,8 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
     let now = crate::db::now();
     let tx = conn.transaction()?;
     let existing: Vec<(i64, String)> = {
-        let mut st = tx.prepare("SELECT id, path FROM games")?;
+        // Android apps come from a handheld, not from the library folders.
+        let mut st = tx.prepare("SELECT id, path FROM games WHERE path NOT LIKE 'android://%'")?;
         let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };

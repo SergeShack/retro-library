@@ -58,6 +58,16 @@ fn status_err(what: &str, code: reqwest::StatusCode) -> String {
     }
 }
 
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
+pub struct App {
+    pub package: String,
+    pub label: String,
+    #[serde(default)]
+    pub game: bool,
+    #[serde(default)]
+    pub version: String,
+}
+
 impl Session {
     pub async fn connect(host: &str, pin: &str) -> Result<Session, String> {
         let base = normalize_host(host);
@@ -145,9 +155,14 @@ impl Session {
     }
 
     pub async fn download(&self, path: &str) -> Result<Option<Vec<u8>>, String> {
+        self.get_api("file", path).await
+    }
+
+    /// GET /api/<api>?p=<path>; None on 404.
+    pub async fn get_api(&self, api: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
         let resp = self
             .client
-            .get(self.url("file", path))
+            .get(self.url(api, path))
             .header(COOKIE, &self.cookie)
             .timeout(Duration::from_secs(120))
             .send()
@@ -157,9 +172,17 @@ impl Session {
             return Ok(None);
         }
         if !resp.status().is_success() {
-            return Err(status_err(&format!("Download {path}"), resp.status()));
+            return Err(status_err(&format!("Download {api} {path}"), resp.status()));
         }
         Ok(Some(resp.bytes().await.map_err(|e| e.to_string())?.to_vec()))
+    }
+
+    /// Installed Android apps, from the Retro Library companion. None on a TortOS console.
+    pub async fn apps(&self) -> Result<Option<Vec<App>>, String> {
+        match self.get_api("apps", "").await? {
+            None => Ok(None),
+            Some(b) => serde_json::from_slice(&b).map(Some).map_err(|e| e.to_string()),
+        }
     }
 
     pub async fn put_bytes(&self, remote: &str, data: Vec<u8>) -> Result<(), String> {

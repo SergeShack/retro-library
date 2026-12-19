@@ -21,7 +21,7 @@
     <button id="btn-settings" data-icon="gear" title="Game folders and consoles"><span class="lbl">Setup</span></button>
     <button id="btn-scan" data-icon="scan" title="Rescan game folders"><span class="lbl">Scan</span></button>
     <button id="btn-scrape" data-icon="search" title="Fetch covers and info for games not scraped yet (libretro)"><span class="lbl">Scrape</span></button>
-    <button id="btn-console" class="console-pill off" title="TortOS console">● Console</button>
+    <button id="btn-console" class="console-pill off" title="Network console">● Console</button>
   </header>
 
   <div class="layout">
@@ -76,8 +76,9 @@
 
   <dialog id="console-dlg">
     <form method="dialog" class="dlg">
-      <h3>TortOS console</h3>
-      <p class="hint">On the console open <b>MENU → Network Services → Over The Hare</b>. The screen shows the address and PIN. The server runs while that screen is open.</p>
+      <h3>Network console</h3>
+      <p class="hint"><b>TortOS:</b> open <b>MENU → Network Services → Over The Hare</b>; the server runs while that screen is open.<br>
+      <b>Android handheld:</b> open the <b>Retro Library Companion</b> app. Both show the address and PIN.</p>
       <div id="console-off">
         <label>Console<select id="c-device"></select></label>
         <label id="c-name-wrap">Name<input id="c-name" placeholder="TortOS" autocomplete="off" /></label>
@@ -95,6 +96,7 @@
         <div class="col">
           <button id="c-refresh" type="button" data-icon="scan"><span class="lbl">Refresh games installed on this console</span></button>
           <button id="c-stats" type="button" data-icon="chart"><span class="lbl">Import play stats</span></button>
+          <button id="c-apps" type="button" data-icon="catalog"><span class="lbl">Add Android games from this handheld…</span></button>
           <button id="c-saves" type="button" data-icon="disk"><span class="lbl">Back up all saves to this PC</span></button>
         </div>
         <div class="row">
@@ -113,7 +115,7 @@
       <button id="s-add-root" type="button" data-icon="folderplus"><span class="lbl">Add folder…</span></button>
 
       <h3 class="sec">Consoles</h3>
-      <p class="hint">Mark which consoles each game is installed on and filter by "what can I play where". TortOS consoles can also receive games over the network.</p>
+      <p class="hint">Mark which consoles each game is installed on and filter by "what can I play where". TortOS consoles and Android handhelds running the Retro Library companion can also receive games over the network.</p>
       <div id="devices" class="list"></div>
       <div class="add-dev">
         <input id="d-name" placeholder="Name, e.g. Miyoo Mini" autocomplete="off" />
@@ -135,6 +137,20 @@
       <div id="cat-results" class="cat-grid"></div>
       <p class="msg"></p>
       <div class="row"><button value="cancel">Close</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="apps-dlg">
+    <form method="dialog" class="dlg">
+      <h3>Android games on the handheld</h3>
+      <p class="hint">They are added to the library with their app icon as the cover. You can pick a better cover from disk later.</p>
+      <label class="check"><input id="apps-games" type="checkbox" checked /> Only apps Android marks as games</label>
+      <div id="apps-list" class="apps-list"></div>
+      <p class="msg" id="apps-msg"></p>
+      <div class="row">
+        <button value="cancel">Close</button>
+        <button id="apps-import" class="primary" type="button"><span class="lbl">Add to library</span></button>
+      </div>
     </form>
   </dialog>
 
