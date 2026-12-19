@@ -956,6 +956,94 @@ fn backup_picture(state: &AppState, path: &str) -> Option<(String, Vec<u8>)> {
     Some((name.to_string(), std::fs::read(file).ok()?))
 }
 
+/// A hidden window that starts maximized keeps its normal size until it is shown, so the page
+/// was painted small and the first frames showed that. `presize` gives it the maximized bounds
+/// while it is still hidden; `set_normal` then puts back the size it restores to, which Windows
+/// takes from those bounds when the window is shown.
+#[cfg(windows)]
+mod start_size {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct Placement {
+        length: u32,
+        flags: u32,
+        show_cmd: u32,
+        min: [i32; 2],
+        max: [i32; 2],
+        normal: [i32; 4],
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
+        fn GetWindowPlacement(hwnd: *mut c_void, p: *mut Placement) -> i32;
+        fn SetWindowPlacement(hwnd: *mut c_void, p: *const Placement) -> i32;
+        fn GetDpiForWindow(hwnd: *mut c_void) -> u32;
+        fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
+    }
+    const SM_CXSIZEFRAME: i32 = 32;
+    const SM_CXPADDEDBORDER: i32 = 92;
+    const SWP_NOZORDER_NOACTIVATE: u32 = 0x0004 | 0x0010;
+    const SW_SHOWMAXIMIZED: u32 = 3;
+
+    /// Returns the normal bounds (left, top, right, bottom) in workspace coordinates.
+    pub fn presize(win: &tauri::WebviewWindow) -> Option<[i32; 4]> {
+        let hwnd = win.hwnd().ok()?;
+        let monitor = win.current_monitor().ok()??;
+        let (pos, size) = (win.outer_position().ok()?, win.outer_size().ok()?);
+        let area = monitor.work_area();
+        let (x, y) = (pos.x - (area.position.x - monitor.position().x), pos.y - (area.position.y - monitor.position().y));
+        // SAFETY: plain calls on our own live window.
+        unsafe {
+            let dpi = GetDpiForWindow(hwnd.0);
+            let edge = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            SetWindowPos(
+                hwnd.0,
+                std::ptr::null_mut(),
+                area.position.x - edge,
+                area.position.y - edge,
+                area.size.width as i32 + 2 * edge,
+                area.size.height as i32 + 2 * edge,
+                SWP_NOZORDER_NOACTIVATE,
+            );
+        }
+        Some([x, y, x + size.width as i32, y + size.height as i32])
+    }
+
+    pub fn set_normal(win: &tauri::WebviewWindow, normal: [i32; 4]) {
+        let Ok(hwnd) = win.hwnd() else { return };
+        // SAFETY: `p` is a valid WINDOWPLACEMENT with its length set; the window is ours.
+        unsafe {
+            let mut p: Placement = std::mem::zeroed();
+            p.length = std::mem::size_of::<Placement>() as u32;
+            if GetWindowPlacement(hwnd.0, &mut p) != 0 && p.show_cmd == SW_SHOWMAXIMIZED {
+                p.normal = normal;
+                SetWindowPlacement(hwnd.0, &p);
+            }
+        }
+    }
+}
+
+/// Set until the window has been shown; holds the normal bounds to put back.
+struct NotShownYet(Mutex<Option<Option<[i32; 4]>>>);
+
+/// The page calls this once it has painted. Only the first call does anything.
+#[tauri::command]
+fn show_main(app: AppHandle, start: State<NotShownYet>) -> Res<()> {
+    let Some(normal) = start.0.lock().unwrap().take() else { return Ok(()) };
+    let win = app.get_webview_window("main").ok_or("no window")?;
+    win.show().map_err(err)?;
+    #[cfg(windows)]
+    if let Some(normal) = normal {
+        let w = win.clone();
+        win.run_on_main_thread(move || start_size::set_normal(&w, normal)).map_err(err)?;
+    }
+    #[cfg(not(windows))]
+    let _ = normal;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -999,15 +1087,22 @@ pub fn run() {
             // The window starts hidden so the UI can paint before it appears; the page shows it.
             // Safety net in case the page fails to load.
             if let Some(win) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                let normal = start_size::presize(&win);
+                #[cfg(not(windows))]
+                let normal = None;
+                app.manage(NotShownYet(Mutex::new(Some(normal))));
+                let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(4));
-                    let _ = win.show();
+                    let _ = show_main(handle.clone(), handle.state());
                 });
             }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
+            show_main,
             get_settings,
             set_setting,
             scan_library,

@@ -1031,7 +1031,7 @@ async function openBootDoors() {
     Promise.all([document.fonts.ready, ...imgs.map((i) => i.decode().catch(() => {}))]),
     sleep(2500),
   ]);
-  try { await T.window.getCurrentWindow().show(); } catch (_) {}
+  try { await call("show_main"); } catch (_) {}
   if (calmMotion.matches) { boot.remove(); return; }
   await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   await sleep(120);
