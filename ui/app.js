@@ -627,18 +627,29 @@ document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") { e.preventDefault(); $("#search").focus(); }
 });
 
+// Wait until the fonts and the covers in view are decoded, show the (hidden) window,
+// and only then slide the doors open, so the animation runs on an idle page.
+async function openBootDoors() {
+  const boot = $("#boot");
+  const imgs = [...document.querySelectorAll("#grid img")].slice(0, 80);
+  imgs.forEach((i) => { i.loading = "eager"; });
+  await Promise.race([
+    Promise.all([document.fonts.ready, ...imgs.map((i) => i.decode().catch(() => {}))]),
+    sleep(2500),
+  ]);
+  try { await T.window.getCurrentWindow().show(); } catch (_) {}
+  if (calmMotion.matches) { boot.remove(); return; }
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  await sleep(120);
+  boot.classList.add("open");
+  boot.addEventListener("transitionend", () => boot.remove(), { once: true });
+  setTimeout(() => boot.remove(), 1500);
+}
+
 (async function init() {
   state.info = await call("app_info");
   state.settings = await call("get_settings");
   if (state.settings.sort) { state.sort = state.settings.sort; $("#sort").value = state.sort; }
   try { await reload(); }
-  finally {
-    const boot = $("#boot");
-    if (calmMotion.matches) boot.remove();
-    else {
-      await document.fonts.ready;
-      boot.classList.add("open");
-      setTimeout(() => boot.remove(), 1000);
-    }
-  }
+  finally { await openBootDoors(); }
 })();

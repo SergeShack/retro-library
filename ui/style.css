@@ -134,7 +134,7 @@ code { background: #0a0c0e; padding: 1px 5px; border-radius: 3px; color: var(--a
     var(--rivet) 14px 14px / 8px 8px no-repeat, var(--rivet) 14px calc(100% - 22px) / 8px 8px no-repeat,
     repeating-linear-gradient(180deg, transparent 0 46px, #00000055 46px 48px, #ffffff14 48px 49px, transparent 49px 96px),
     var(--brush), linear-gradient(180deg, #6a7078, #454a51 45%, #373b41 55%, #2a2d32);
-  transition: transform .42s cubic-bezier(.2, .7, .2, 1); will-change: transform; }
+  transition: transform .42s cubic-bezier(.2, .7, .2, 1); will-change: transform; backface-visibility: hidden; contain: layout paint; }
 .door.l { left: 0; transform: translateX(-101%); box-shadow: inset -2px 0 0 #000, inset -3px 0 0 #ffffff22; }
 .door.r { right: 0; transform: translateX(101%); box-shadow: inset 2px 0 0 #000, inset 3px 0 0 #ffffff22;
   background-position: calc(100% - 14px) 14px, calc(100% - 14px) calc(100% - 22px), 0 0, 0 0, 0 0; }
@@ -151,7 +151,7 @@ code { background: #0a0c0e; padding: 1px 5px; border-radius: 3px; color: var(--a
 .door.r .plate { left: 44px; }
 .doors.closed .door, .boot .door { transform: translateX(0); transition-duration: .22s; transition-timing-function: cubic-bezier(.6, 0, .9, .5); }
 .boot { position: fixed; z-index: 50; pointer-events: auto; }
-.boot.open .door { transition: transform .7s cubic-bezier(.3, .05, .2, 1) .15s; }
+.boot.open .door { transition: transform .75s cubic-bezier(.45, 0, .2, 1); }
 .boot.open .door.l { transform: translateX(-101%); }
 .boot.open .door.r { transform: translateX(101%); }
 .boot .plate { font-size: 40px; }

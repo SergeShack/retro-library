@@ -600,6 +600,14 @@ pub fn run() {
             let data_dir = pick_data_dir(app.handle());
             let conn = db::open(&data_dir.join("library.db"))?;
             app.manage(AppState { db: Mutex::new(conn), data_dir, console: tokio::sync::Mutex::new(None) });
+            // The window starts hidden so the UI can paint before it appears; the page shows it.
+            // Safety net in case the page fails to load.
+            if let Some(win) = app.get_webview_window("main") {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    let _ = win.show();
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
