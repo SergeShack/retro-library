@@ -285,7 +285,8 @@ async function scan() {
     const r = await call("scan_library");
     let msg = `Games found: ${r.found}. New: ${r.added}. Covers: ${r.covers}.`;
     if (r.missing) msg += `\nMissing from disk: ${r.missing}.`;
-    if (r.skipped_unknown) msg += `\nWithout a known system: ${r.skipped_unknown}.`;
+    if (r.removed) msg += `\nDuplicates and extra files removed: ${r.removed}.`;
+    if (r.skipped_unknown) msg += `\nFiles outside TortOS system folders skipped: ${r.skipped_unknown}.`;
     toast(msg);
     await reload();
   } finally {

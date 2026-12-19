@@ -3,7 +3,7 @@
 use crate::systems::{self, System};
 use rusqlite::{params, Connection};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -14,6 +14,7 @@ pub struct ScanResult {
     pub missing: usize,
     pub covers: usize,
     pub skipped_unknown: usize,
+    pub removed: usize,
 }
 
 /// Folders that hold artwork / metadata rather than games.
@@ -51,11 +52,14 @@ fn ext_of(p: &Path) -> Option<String> {
 fn detect_system(root: &Path, file: &Path, ext: &str) -> Option<&'static System> {
     let mut dir = file.parent();
     while let Some(d) = dir {
-        if d == root || !d.starts_with(root) {
+        if !d.starts_with(root) {
             break;
         }
         if let Some(s) = d.file_name().and_then(|n| systems::by_dir_name(&n.to_string_lossy())) {
             return Some(s);
+        }
+        if d == root {
+            break;
         }
         dir = d.parent();
     }
@@ -107,6 +111,88 @@ fn is_companion(file: &Path, ext: &str) -> bool {
     false
 }
 
+struct Cand {
+    path: PathBuf,
+    ext: String,
+    sys: &'static System,
+    size: i64,
+}
+
+/// Disc descriptors, best first: a playlist wins over its discs, chd over cue, cue over ccd…
+const DISC_PRIORITY: &[&str] = &["m3u", "chd", "cue", "gdi", "cdi", "ccd", "mds", "pbp", "iso", "img", "toc"];
+
+fn norm_key(name: &str) -> String {
+    let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let stem = stem.trim_end_matches("_mixed").trim_end_matches(" (mixed)").trim();
+    stem.to_string()
+}
+
+/// Files a descriptor points at (relative to its folder).
+fn referenced(path: &Path, ext: &str) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else { return vec![] };
+    let mut out = Vec::new();
+    match ext {
+        "cue" => {
+            for l in text.lines().map(str::trim) {
+                if l.len() > 4 && l[..4].eq_ignore_ascii_case("FILE") {
+                    if let (Some(a), Some(b)) = (l.find('"'), l.rfind('"')) {
+                        if b > a {
+                            out.push(l[a + 1..b].to_string());
+                        }
+                    }
+                }
+            }
+        }
+        "gdi" => {
+            for l in text.lines().skip(1) {
+                if let Some(f) = l.split_whitespace().nth(4) {
+                    out.push(f.trim_matches('"').to_string());
+                }
+            }
+        }
+        "m3u" => {
+            for l in text.lines().map(str::trim) {
+                if !l.is_empty() && !l.starts_with('#') {
+                    out.push(l.to_string());
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn dedupe_discs(mut cands: Vec<Cand>) -> Vec<Cand> {
+    let rank = |c: &Cand| DISC_PRIORITY.iter().position(|e| *e == c.ext);
+    cands.sort_by_key(|c| (rank(c).unwrap_or(usize::MAX), c.path.as_os_str().len()));
+    let mut claimed: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for c in cands {
+        if rank(&c).is_none() {
+            out.push(c); // cartridge ROM / archive: always its own game
+            continue;
+        }
+        let name = c.path.file_name().unwrap().to_string_lossy().to_string();
+        let mut keys = vec![norm_key(&name)];
+        for r in referenced(&c.path, &c.ext) {
+            let file = r.rsplit(['/', '\\']).next().unwrap_or(&r).to_string();
+            keys.push(norm_key(&file));
+            // An .m3u also claims its discs' own track files.
+            if c.ext == "m3u" {
+                let disc = c.path.parent().unwrap().join(&r);
+                let dext = ext_of(&disc).unwrap_or_default();
+                keys.extend(referenced(&disc, &dext).iter().map(|f| norm_key(f)));
+            }
+        }
+        if keys.iter().any(|k| claimed.contains(k)) {
+            continue;
+        }
+        claimed.extend(keys);
+        out.push(c);
+    }
+    out
+}
+
 pub fn scan(conn: &mut Connection, root: &Path) -> rusqlite::Result<ScanResult> {
     let mut res = ScanResult::default();
     let mut seen: HashSet<String> = HashSet::new();
@@ -125,13 +211,16 @@ pub fn scan(conn: &mut Connection, root: &Path) -> rusqlite::Result<ScanResult> 
              ON CONFLICT(path) DO UPDATE SET size=excluded.size, missing=0,
                cover=COALESCE(games.cover, excluded.cover)",
         )?;
-        let walker = WalkDir::new(root).max_depth(6).into_iter().filter_entry(|e| {
+        let walker = WalkDir::new(root).max_depth(8).into_iter().filter_entry(|e| {
             if e.depth() == 0 || !e.file_type().is_dir() {
                 return true;
             }
             let n = e.file_name().to_string_lossy().to_lowercase();
             !n.starts_with('.') && !SKIP_DIRS.contains(&n.as_str())
         });
+        // Collect candidates first, grouped by folder, so duplicate images of one
+        // disc (.cue + _mixed.cue, .ccd + .cue, discs behind an .m3u) collapse to one entry.
+        let mut by_dir: BTreeMap<PathBuf, Vec<Cand>> = BTreeMap::new();
         for entry in walker.flatten() {
             if !entry.file_type().is_file() {
                 continue;
@@ -141,35 +230,44 @@ pub fn scan(conn: &mut Connection, root: &Path) -> rusqlite::Result<ScanResult> 
             if !systems::is_known_ext(&ext) {
                 continue;
             }
-            let sys = detect_system(root, path, &ext);
-            // png is only a game on the PICO-8 shelf; elsewhere it's artwork.
-            if ext == "png" && sys.map(|s| s.folder) != Some("Pico-8") {
-                continue;
-            }
-            if let Some(s) = sys {
-                if !s.exts.contains(&ext.as_str()) {
-                    continue;
-                }
-            } else {
+            let Some(sys) = detect_system(root, path, &ext) else {
+                // Folder isn't a TortOS system (DOS, NDS, PSP, Xbox…) and the
+                // extension alone can't tell: leave it out.
                 res.skipped_unknown += 1;
+                continue;
+            };
+            // png is only a game on the PICO-8 shelf; elsewhere it's artwork.
+            if !sys.exts.contains(&ext.as_str()) || (ext == "png" && sys.folder != "Pico-8") {
+                continue;
             }
             if is_companion(path, &ext) {
                 continue;
             }
-            let p = path.to_string_lossy().to_string();
-            let file_name = path.file_name().unwrap().to_string_lossy().to_string();
-            let stem = path.file_stem().unwrap().to_string_lossy().to_string();
             let size = entry.metadata().map(|m| m.len() as i64).unwrap_or(0);
-            let cover = find_cover(path).map(|c| c.to_string_lossy().to_string());
-            if cover.is_some() {
-                res.covers += 1;
+            by_dir.entry(path.parent().unwrap().to_path_buf()).or_default().push(Cand {
+                path: path.to_path_buf(),
+                ext,
+                sys,
+                size,
+            });
+        }
+        for (_, cands) in by_dir {
+            for c in dedupe_discs(cands) {
+                let path = &c.path;
+                let p = path.to_string_lossy().to_string();
+                let file_name = path.file_name().unwrap().to_string_lossy().to_string();
+                let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+                let cover = find_cover(path).map(|c| c.to_string_lossy().to_string());
+                if cover.is_some() {
+                    res.covers += 1;
+                }
+                ins.execute(params![p, file_name, clean_title(&stem), c.sys.folder, c.size, cover, now])?;
+                if !known.contains(p.as_str()) {
+                    res.added += 1;
+                }
+                seen.insert(p);
+                res.found += 1;
             }
-            ins.execute(params![p, file_name, clean_title(&stem), sys.map(|s| s.folder), size, cover, now])?;
-            if !known.contains(p.as_str()) {
-                res.added += 1;
-            }
-            seen.insert(p);
-            res.found += 1;
         }
     }
     // Mark games under this root that are gone.
@@ -178,7 +276,22 @@ pub fn scan(conn: &mut Connection, root: &Path) -> rusqlite::Result<ScanResult> 
         if seen.contains(path) {
             continue;
         }
-        if path.starts_with(&root_s) || !Path::new(path).exists() {
+        let on_disk = Path::new(path).exists();
+        if on_disk && path.starts_with(&root_s) {
+            // Still there but no longer counted as a game (duplicate image, unknown
+            // system). Forget it unless the user already rated/tagged/played it.
+            let removed = tx.execute(
+                "DELETE FROM games WHERE id=?1 AND rating=0 AND status='not_played' AND notes=''
+                   AND id NOT IN (SELECT game_id FROM game_tags)
+                   AND id NOT IN (SELECT game_id FROM play_sessions WHERE game_id IS NOT NULL)",
+                [id],
+            )?;
+            if removed > 0 {
+                res.removed += 1;
+                continue;
+            }
+        }
+        if path.starts_with(&root_s) || !on_disk {
             tx.execute("UPDATE games SET missing=1 WHERE id=?1", [id])?;
             res.missing += 1;
         }
@@ -212,10 +325,35 @@ mod tests {
         fs::write(tmp.join("PSX/FF7/ff7.cue"), b"FILE \"ff7 (Track 1).bin\" BINARY").unwrap();
         fs::write(tmp.join("PSX/FF7/ff7 (Track 1).bin"), b"x").unwrap();
         fs::write(tmp.join("misc/Metroid Fusion.gba"), b"x").unwrap();
+        // Redump Saturn: .cue + _mixed.cue over the same tracks -> one game.
+        let sat = tmp.join("SegaSaturn/Redump - Sega Saturn/Daytona USA (USA)");
+        fs::create_dir_all(&sat).unwrap();
+        fs::write(sat.join("Daytona USA (USA).cue"), b"FILE \"Daytona USA (USA) (Track 01).bin\" BINARY").unwrap();
+        fs::write(sat.join("Daytona USA (USA)_mixed.cue"), b"FILE \"Daytona USA (USA) (Track 01).bin\" BINARY").unwrap();
+        fs::write(sat.join("Daytona USA (USA) (Track 01).bin"), b"x").unwrap();
+        // CloneCD + cue of one disc -> one game.
+        let tr = tmp.join("SegaSaturn/TruRip/Cyberia/Media (CD-ROM)");
+        fs::create_dir_all(&tr).unwrap();
+        fs::write(tr.join("Cyberia.ccd"), b"[CloneCD]").unwrap();
+        fs::write(tr.join("Cyberia.img"), b"x").unwrap();
+        fs::write(tr.join("Cyberia.cue"), b"FILE \"Cyberia.img\" BINARY").unwrap();
+        // Multi-disc with a playlist -> just the .m3u.
+        let ff = tmp.join("psx/FF8");
+        fs::create_dir_all(&ff).unwrap();
+        fs::write(ff.join("FF8.m3u"), b"FF8 (Disc 1).chd\nFF8 (Disc 2).chd\n").unwrap();
+        fs::write(ff.join("FF8 (Disc 1).chd"), b"x").unwrap();
+        fs::write(ff.join("FF8 (Disc 2).chd"), b"x").unwrap();
+        // Folders that aren't TortOS systems are ignored.
+        fs::create_dir_all(tmp.join("xbox/KOTOR")).unwrap();
+        fs::write(tmp.join("xbox/Jade Empire.iso"), b"x").unwrap();
+        fs::write(tmp.join("xbox/KOTOR/kotor.mds"), b"x").unwrap();
+        fs::create_dir_all(tmp.join("NDS")).unwrap();
+        fs::write(tmp.join("NDS/Moon.zip"), b"x").unwrap();
         let mut c = crate::db::open(Path::new(":memory:")).unwrap();
         let r = scan(&mut c, &tmp).unwrap();
-        assert_eq!(r.found, 3, "{r:?}");
-        assert_eq!(r.added, 3);
+        assert_eq!(r.found, 6, "{r:?}");
+        assert_eq!(r.added, 6);
+        assert_eq!(r.skipped_unknown, 3);
         assert_eq!(r.covers, 1);
         let games = crate::db::list_games(&c).unwrap();
         let ct = games.iter().find(|g| g.title == "Chrono Trigger").unwrap();
@@ -223,10 +361,20 @@ mod tests {
         assert!(ct.cover.is_some());
         assert_eq!(games.iter().find(|g| g.file_name == "ff7.cue").unwrap().system.as_deref(), Some("PlayStation"));
         assert_eq!(games.iter().find(|g| g.title == "Metroid Fusion").unwrap().system.as_deref(), Some("Game Boy Advance"));
+        let names: Vec<&str> = games.iter().map(|g| g.file_name.as_str()).collect();
+        assert!(names.contains(&"Daytona USA (USA).cue"), "{names:?}");
+        assert!(names.contains(&"Cyberia.cue"), "{names:?}");
+        assert!(names.contains(&"FF8.m3u"), "{names:?}");
+        assert_eq!(games.iter().find(|g| g.file_name == "Cyberia.cue").unwrap().system.as_deref(), Some("Saturn"));
         // Rescan after deletion marks missing, keeps user data.
         fs::remove_file(tmp.join("misc/Metroid Fusion.gba")).unwrap();
         let r = scan(&mut c, &tmp).unwrap();
-        assert_eq!((r.found, r.added, r.missing), (2, 0, 1));
+        assert_eq!((r.found, r.added, r.missing), (5, 0, 1));
+        // An entry that is no longer a game but still on disk is forgotten, not "missing".
+        c.execute("INSERT INTO games(path,file_name,title,system,added_at) VALUES(?1,'x','x','Saturn',0)",
+            [tmp.join("SegaSaturn/TruRip/Cyberia/Media (CD-ROM)/Cyberia.ccd").to_string_lossy()]).unwrap();
+        let r = scan(&mut c, &tmp).unwrap();
+        assert_eq!((r.removed, r.missing), (1, 1));
         fs::remove_dir_all(&tmp).unwrap();
     }
 }

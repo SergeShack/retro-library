@@ -61,8 +61,17 @@ pub fn by_dir_name(name: &str) -> Option<&'static System> {
     SYSTEMS.iter().find(|s| norm(s.folder) == n || norm(s.name) == n || norm(s.tag) == n || s.aliases.iter().any(|a| *a == n))
 }
 
-/// Match by extension, only when exactly one system claims it.
+/// Disc images and archives say nothing about the machine on their own
+/// (an .iso can be Saturn, PlayStation, PSP or Xbox).
+const AMBIGUOUS_EXTS: &[&str] = &[
+    "zip", "7z", "bin", "img", "iso", "cue", "chd", "ccd", "mds", "cdi", "gdi", "m3u", "pbp", "toc", "png",
+];
+
+/// Match by extension, only for cartridge formats that exactly one system claims.
 pub fn by_ext(ext: &str) -> Option<&'static System> {
+    if AMBIGUOUS_EXTS.contains(&ext) {
+        return None;
+    }
     let mut found = SYSTEMS.iter().filter(|s| s.exts.contains(&ext));
     let first = found.next()?;
     if found.next().is_some() {
@@ -70,10 +79,6 @@ pub fn by_ext(ext: &str) -> Option<&'static System> {
     } else {
         Some(first)
     }
-}
-
-pub fn by_folder(folder: &str) -> Option<&'static System> {
-    SYSTEMS.iter().find(|s| s.folder == folder)
 }
 
 pub fn by_tag(tag: &str) -> Option<&'static System> {
@@ -97,5 +102,8 @@ mod tests {
         assert!(by_dir_name("Documents").is_none());
         assert_eq!(by_ext("gba").unwrap().folder, "Game Boy Advance");
         assert!(by_ext("zip").is_none());
+        assert!(by_ext("mds").is_none());
+        assert_eq!(by_dir_name("SegaSaturn").unwrap().folder, "Saturn");
+        assert!(by_dir_name("xbox").is_none());
     }
 }
