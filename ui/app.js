@@ -51,7 +51,7 @@ function fmtDuration(sec) {
   const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
   return h ? `${h} h ${m} min` : `${m} min`;
 }
-const fmtDate = (ts) => (ts ? new Date(ts * 1000).toLocaleString("en-GB") : "—");
+const fmtDate = (ts) => (ts ? new Date(ts * 1000).toLocaleString("en-GB", { dateStyle: "short", timeStyle: "short" }) : "—");
 function fmtSize(b) {
   if (b > 1 << 30) return (b / (1 << 30)).toFixed(1) + " GB";
   if (b > 1 << 20) return (b / (1 << 20)).toFixed(1) + " MB";
@@ -71,9 +71,12 @@ function coverNode(g, cls) {
     box.replaceChildren(el("div", { class: "ph", text: g.title }));
   };
   if (url) {
-    const img = el("img", { src: url, loading: "lazy", alt: "" });
+    // Whole cover, never cropped: boxes differ in shape (SNES is wide, Saturn tall).
+    // A blurred copy behind it fills the empty space.
+    const bg = el("img", { class: "bg", src: url, loading: "lazy", alt: "" });
+    const img = el("img", { class: "fg", src: url, loading: "lazy", alt: "" });
     img.addEventListener("error", ph);
-    box.append(img);
+    box.append(bg, img);
   } else ph();
   return box;
 }
@@ -257,45 +260,56 @@ function renderDetails() {
   notes.addEventListener("change", () => save({ notes: notes.value }));
 
   const multi = state.selected.size > 1 && state.selected.has(g.id);
+  const devToggles = state.devices.length ? el("div", { class: "dev-toggles" }, state.devices.map((d) => {
+    const on = g.devices.includes(d.id);
+    return el("button", {
+      class: on ? "on" : "", style: on ? `background:${devColor(d)};border-color:${devColor(d)}` : "",
+      title: on ? "Remove the mark" : "Mark the game as being on this console",
+      text: (on ? "✓ " : "") + d.name,
+      onclick: async () => {
+        await call("set_on_device", { ids: multi ? [...state.selected] : [g.id], device: d.id, on: !on });
+        await reload();
+      },
+    });
+  })) : null;
+  const ids = multi ? [...state.selected] : [g.id];
+  const metaRows = [["Genre", g.genre], ["Year", g.year], ["Developer", g.developer],
+                    ["Publisher", g.publisher], ["Players", g.players]].filter(([, v]) => v);
+  const stat = (k, v) => el("div", { class: "cell" }, el("span", { text: k }), el("b", { text: v }));
+  const field = (label, ...ctl) => el("div", { class: "field" }, el("label", { text: label }), ...ctl);
+  notes.rows = 3;
+
   box.replaceChildren(...[
-    coverNode(g, "dcover"),
-    title,
-    el("div", { class: "file", text: `${g.file_name} · ${fmtSize(g.size)}${g.missing ? " · file not found" : ""}` }),
-    metaBlock(g),
-    el("label", { text: "System" }), system,
-    el("label", { text: "Status" }), status,
-    state.devices.length ? el("label", { text: multi ? `Installed on (for ${state.selected.size} games)` : "Installed on" }) : null,
-    state.devices.length ? el("div", { class: "dev-toggles" }, state.devices.map((d) => {
-      const on = g.devices.includes(d.id);
-      return el("button", {
-        class: on ? "on" : "", style: on ? `background:${devColor(d)};border-color:${devColor(d)}` : "",
-        title: on ? "Remove the mark" : "Mark the game as being on this console",
-        text: (on ? "✓ " : "") + d.name,
-        onclick: async () => {
-          await call("set_on_device", { ids: multi ? [...state.selected] : [g.id], device: d.id, on: !on });
-          await reload();
-        },
-      });
-    })) : null,
-    el("label", { text: "Rating" }), rating,
-    el("label", { text: "Tags (Enter to add)" }), chips,
-    el("label", { text: "Notes" }), notes,
-    el("label", { text: "Stats from the console" }),
-    el("div", { class: "stat" }, el("span", { text: "Played" }), el("b", { text: fmtDuration(g.play_seconds) })),
-    el("div", { class: "stat" }, el("span", { text: "Sessions" }), el("b", { text: String(g.play_sessions || "—") })),
-    el("div", { class: "stat" }, el("span", { text: "Last played" }), el("b", { text: fmtDate(g.last_played) })),
-    el("div", { class: "stat" }, el("span", { text: "Sent to console" }), el("b", { text: fmtDate(g.last_sent_at) })),
-    el("div", { class: "actions" },
-      el("button", { class: "primary", disabled: state.sending || g.missing,
-        text: (multi ? `⇪ Send selected (${state.selected.size})` : "⇪ Send to console") +
-          (state.console ? ` «${state.console.device.name}»` : ""),
-        onclick: () => sendGames(multi ? [...state.selected] : [g.id]) }),
-      el("button", { text: "🔎 Find cover and info", disabled: state.scraping,
-        onclick: () => scrapeGames(multi ? [...state.selected] : [g.id], true) }),
-      el("button", { text: "🖼 Choose cover…", onclick: () => pickCover(g) }),
-      g.cover ? el("button", { text: "Remove cover", onclick: () => setCover(g, "") }) : null,
-      el("button", { text: "📂 Show in folder", onclick: () => T.opener.revealItemInDir(g.path).catch((e) => toast(String(e), true)) }),
-    ),
+    multi ? el("div", { class: "multi-note", text: `Games selected: ${state.selected.size}. Consoles and buttons below apply to all of them.` }) : null,
+    el("div", { class: "dhead" },
+      coverNode(g, "dcover"),
+      el("div", { class: "dinfo" },
+        title,
+        el("div", { class: "file", title: g.path, text: `${g.file_name} · ${fmtSize(g.size)}${g.missing ? " · file not found" : ""}` }),
+        metaRows.length ? el("div", { class: "meta-grid" }, metaRows.flatMap(([k, v]) => [el("span", { text: k }), el("span", { text: v })]))
+                        : el("div", { class: "hint", text: "No data. Press 🔎 to search." }),
+        rating)),
+    el("div", { class: "toolbar-row" },
+      el("button", { class: "primary grow", disabled: state.sending || g.missing,
+        title: state.console ? `Send to "${state.console.device.name}"` : "Connect a TortOS console first",
+        text: multi ? `⇪ To console (${state.selected.size})` : "⇪ To console",
+        onclick: () => sendGames(ids) }),
+      el("button", { text: "🔎", title: "Find cover and info (libretro)", disabled: state.scraping,
+        onclick: () => scrapeGames(ids, true) }),
+      el("button", { text: "🖼", title: "Use your own cover…", onclick: () => pickCover(g) }),
+      g.cover ? el("button", { text: "✕🖼", title: "Remove cover", onclick: () => setCover(g, "") }) : null,
+      el("button", { text: "📂", title: "Show file in folder",
+        onclick: () => T.opener.revealItemInDir(g.path).catch((e) => toast(String(e), true)) })),
+    el("div", { class: "two" }, field("Status", status), field("System", system)),
+    devToggles ? field("Installed on", devToggles) : null,
+    field("Tags (Enter to add)", chips),
+    el("div", { class: "stats" },
+      stat("Played", fmtDuration(g.play_seconds)),
+      stat("Sessions", String(g.play_sessions || "—")),
+      stat("Last played", fmtDate(g.last_played)),
+      stat("Sent", fmtDate(g.last_sent_at))),
+    field("Notes", notes),
+    g.description ? el("details", { class: "desc-box" }, el("summary", { text: "Description" }), el("div", { class: "desc", text: g.description })) : null,
   ].filter(Boolean));
 }
 
