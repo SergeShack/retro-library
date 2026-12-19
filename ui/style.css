@@ -121,8 +121,10 @@ code { background: #0a0c0e; padding: 1px 5px; border-radius: 3px; color: var(--a
 .card .badge { position: absolute; top: 6px; left: 6px; font-size: 11px; padding: 2px 7px; border-radius: 3px;
   background: #000c; color: var(--accent2); border: 1px solid #ffb21e55; }
 .stars { color: var(--accent2); letter-spacing: 1px; text-shadow: 0 0 4px #ffb21e88; }
-.devs { position: absolute; top: 6px; right: 6px; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
-.devs span { font-size: 10px; padding: 1px 6px; border-radius: 3px; color: #111; font-weight: 700; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; box-shadow: 0 1px 2px #000; }
+/* Consoles sit at the bottom of the cover, clear of the status badge at the top. */
+.card .art { position: relative; }
+.devs { position: absolute; left: 6px; right: 6px; bottom: 7px; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; }
+.devs span { font-size: 10px; padding: 1px 6px; border-radius: 3px; color: #111; font-weight: 700; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; box-shadow: 0 1px 2px #000; }
 
 .empty { position: absolute; inset: 0; margin: auto; height: fit-content; max-width: 480px; text-align: center; color: var(--muted); padding: 40px; }
 .empty .big { font: 22px var(--title); color: var(--accent); letter-spacing: 1px; }

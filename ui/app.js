@@ -237,10 +237,11 @@ function renderGrid() {
       oncontextmenu: (e) => onCardMenu(e, g),
       title: g.file_name,
     },
-      coverNode(g, "cover"),
-      g.status !== "not_played" ? el("div", { class: "badge", text: `${STATUS_ICONS[g.status]} ${STATUS_LABELS[g.status]}` }) : null,
-      g.devices.length ? el("div", { class: "devs" }, g.devices.map(devById).filter(Boolean).map((d) =>
-        el("span", { style: `background:${devColor(d)}`, title: "Installed on " + d.name, text: d.name }))) : null,
+      el("div", { class: "art" },
+        coverNode(g, "cover"),
+        g.status !== "not_played" ? el("div", { class: "badge", text: `${STATUS_ICONS[g.status]} ${STATUS_LABELS[g.status]}` }) : null,
+        g.devices.length ? el("div", { class: "devs" }, g.devices.map(devById).filter(Boolean).map((d) =>
+          el("span", { style: `background:${devColor(d)}`, title: "Installed on " + d.name, text: d.name }))) : null),
       el("div", { class: "meta" },
         el("div", { class: "t", text: g.title }),
         el("div", { class: "s" },
