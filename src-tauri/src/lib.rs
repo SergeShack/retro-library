@@ -1,4 +1,5 @@
 mod db;
+mod extsrc;
 mod hare;
 mod scan;
 mod scrape;
@@ -413,11 +414,23 @@ struct ScrapeResult {
 async fn scrape_games(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>, force: bool) -> Res<ScrapeResult> {
     let games: Vec<db::Game> = {
         let conn = state.db.lock().unwrap();
+        // When source keys change, games scraped before that without a description get another try.
+        let keys_at: i64 = if extsrc::Keys::load(&conn).has_any() {
+            db::get_setting(&conn, "ext_keys_at").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0)
+        } else {
+            0
+        };
         db::list_games(&conn)
             .map_err(err)?
             .into_iter()
             .filter(|g| !g.missing && g.system.is_some())
-            .filter(|g| if ids.is_empty() { g.scraped_at.is_none() || g.cover.is_none() } else { ids.contains(&g.id) })
+            .filter(|g| {
+                if ids.is_empty() {
+                    g.scraped_at.is_none() || g.cover.is_none() || (g.description.is_none() && g.scraped_at.unwrap_or(0) < keys_at)
+                } else {
+                    ids.contains(&g.id)
+                }
+            })
             .collect()
     };
     let cache = state.data_dir.join("scrape-cache");
@@ -428,6 +441,7 @@ async fn scrape_games(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>,
     let mut res = ScrapeResult { total: games.len(), ..Default::default() };
     let mut indexes: HashMap<&'static str, Vec<String>> = HashMap::new();
     let mut metas: HashMap<&'static str, HashMap<String, scrape::Meta>> = HashMap::new();
+    let mut ext = extsrc::Ext::new(extsrc::Keys::load(&state.db.lock().unwrap()));
 
     for (done, g) in games.iter().enumerate() {
         let _ = app.emit("scrape-progress", ScrapeProgress { done, total: res.total, title: g.title.clone() });
@@ -469,6 +483,30 @@ async fn scrape_games(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>,
                 let m = &metas[remote];
                 if let Some(k) = scrape::best_match(&base, m.keys()) {
                     meta = m[k].clone();
+                }
+            }
+        }
+        // Fill the gaps from ScreenScraper / IGDB when the user gave keys.
+        let have_desc = meta.description.is_some() || (!force && g.description.is_some());
+        if ext.enabled() && ((want_cover && cover.is_none()) || meta.genre.is_none() || !have_desc) {
+            let want = want_cover && cover.is_none();
+            if let Some(f) = ext.lookup(g.system.as_deref().unwrap_or(""), &g.title, &g.file_name, g.size, want, &mut res.errors).await {
+                for (dst, src) in [
+                    (&mut meta.genre, f.meta.genre),
+                    (&mut meta.developer, f.meta.developer),
+                    (&mut meta.publisher, f.meta.publisher),
+                    (&mut meta.year, f.meta.year),
+                    (&mut meta.players, f.meta.players),
+                    (&mut meta.description, f.meta.description),
+                ] {
+                    if dst.is_none() {
+                        *dst = src;
+                    }
+                }
+                if let Some(png) = f.cover_png {
+                    let dst = covers_dir.join(format!("{}-{}.png", g.id, db::now()));
+                    std::fs::write(&dst, png).map_err(err)?;
+                    cover = Some(dst.to_string_lossy().to_string());
                 }
             }
         }
