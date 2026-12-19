@@ -1,0 +1,259 @@
+//! SQLite storage: games, tags, settings and play sessions imported from TortOS.
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS settings(
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS games(
+    id           INTEGER PRIMARY KEY,
+    path         TEXT NOT NULL UNIQUE,
+    file_name    TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    system       TEXT,
+    size         INTEGER NOT NULL DEFAULT 0,
+    rating       INTEGER NOT NULL DEFAULT 0,
+    status       TEXT NOT NULL DEFAULT 'not_played',
+    notes        TEXT NOT NULL DEFAULT '',
+    cover        TEXT,
+    missing      INTEGER NOT NULL DEFAULT 0,
+    on_console   INTEGER NOT NULL DEFAULT 0,
+    last_sent_at INTEGER,
+    added_at     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS games_system ON games(system);
+CREATE TABLE IF NOT EXISTS tags(
+    id   INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE
+);
+CREATE TABLE IF NOT EXISTS game_tags(
+    game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+    tag_id  INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    PRIMARY KEY(game_id, tag_id)
+);
+CREATE TABLE IF NOT EXISTS play_sessions(
+    key        TEXT PRIMARY KEY,
+    game_id    INTEGER REFERENCES games(id) ON DELETE SET NULL,
+    tag        TEXT NOT NULL,
+    rom        TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    seconds    INTEGER NOT NULL,
+    state      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS play_sessions_game ON play_sessions(game_id);
+"#;
+
+pub fn open(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+    conn.execute_batch(SCHEMA)?;
+    Ok(conn)
+}
+
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+pub fn get_setting(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0)).optional()
+}
+
+pub fn set_setting(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+pub fn all_settings(conn: &Connection) -> rusqlite::Result<HashMap<String, String>> {
+    let mut st = conn.prepare("SELECT key, value FROM settings")?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct Game {
+    pub id: i64,
+    pub path: String,
+    pub file_name: String,
+    pub title: String,
+    pub system: Option<String>,
+    pub size: i64,
+    pub rating: i64,
+    pub status: String,
+    pub notes: String,
+    pub cover: Option<String>,
+    pub missing: bool,
+    pub on_console: bool,
+    pub last_sent_at: Option<i64>,
+    pub added_at: i64,
+    pub tags: Vec<String>,
+    pub play_seconds: i64,
+    pub play_sessions: i64,
+    pub last_played: Option<i64>,
+}
+
+const GAME_SELECT: &str = "SELECT g.id, g.path, g.file_name, g.title, g.system, g.size, g.rating, g.status, g.notes,
+    g.cover, g.missing, g.on_console, g.last_sent_at, g.added_at,
+    COALESCE(s.secs, 0), COALESCE(s.cnt, 0), s.last
+  FROM games g
+  LEFT JOIN (SELECT game_id, SUM(seconds) AS secs, COUNT(*) AS cnt, MAX(started_at) AS last
+             FROM play_sessions WHERE game_id IS NOT NULL GROUP BY game_id) s ON s.game_id = g.id";
+
+fn row_to_game(r: &rusqlite::Row) -> rusqlite::Result<Game> {
+    Ok(Game {
+        id: r.get(0)?,
+        path: r.get(1)?,
+        file_name: r.get(2)?,
+        title: r.get(3)?,
+        system: r.get(4)?,
+        size: r.get(5)?,
+        rating: r.get(6)?,
+        status: r.get(7)?,
+        notes: r.get(8)?,
+        cover: r.get(9)?,
+        missing: r.get::<_, i64>(10)? != 0,
+        on_console: r.get::<_, i64>(11)? != 0,
+        last_sent_at: r.get(12)?,
+        added_at: r.get(13)?,
+        tags: Vec::new(),
+        play_seconds: r.get(14)?,
+        play_sessions: r.get(15)?,
+        last_played: r.get(16)?,
+    })
+}
+
+fn tags_by_game(conn: &Connection) -> rusqlite::Result<HashMap<i64, Vec<String>>> {
+    let mut st = conn.prepare(
+        "SELECT gt.game_id, t.name FROM game_tags gt JOIN tags t ON t.id = gt.tag_id ORDER BY t.name COLLATE NOCASE",
+    )?;
+    let mut map: HashMap<i64, Vec<String>> = HashMap::new();
+    let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (id, name) = row?;
+        map.entry(id).or_default().push(name);
+    }
+    Ok(map)
+}
+
+pub fn list_games(conn: &Connection) -> rusqlite::Result<Vec<Game>> {
+    let mut tags = tags_by_game(conn)?;
+    let mut st = conn.prepare(&format!("{GAME_SELECT} ORDER BY g.title COLLATE NOCASE, g.file_name"))?;
+    let rows = st.query_map([], row_to_game)?;
+    let mut out = Vec::new();
+    for g in rows {
+        let mut g = g?;
+        g.tags = tags.remove(&g.id).unwrap_or_default();
+        out.push(g);
+    }
+    Ok(out)
+}
+
+pub fn get_game(conn: &Connection, id: i64) -> rusqlite::Result<Game> {
+    let mut g = conn.query_row(&format!("{GAME_SELECT} WHERE g.id = ?1"), [id], row_to_game)?;
+    let mut st = conn.prepare(
+        "SELECT t.name FROM game_tags gt JOIN tags t ON t.id = gt.tag_id WHERE gt.game_id=?1 ORDER BY t.name COLLATE NOCASE",
+    )?;
+    g.tags = st.query_map([id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+    Ok(g)
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct GamePatch {
+    pub title: Option<String>,
+    pub system: Option<String>,
+    pub rating: Option<i64>,
+    pub status: Option<String>,
+    pub notes: Option<String>,
+}
+
+pub const STATUSES: &[&str] = &["not_played", "wishlist", "playing", "beaten", "completed", "dropped"];
+
+pub fn update_game(conn: &Connection, id: i64, p: &GamePatch) -> Result<(), String> {
+    if let Some(t) = &p.title {
+        let t = t.trim();
+        if t.is_empty() {
+            return Err("Title cannot be empty".into());
+        }
+        conn.execute("UPDATE games SET title=?1 WHERE id=?2", params![t, id]).map_err(|e| e.to_string())?;
+    }
+    if let Some(s) = &p.system {
+        let v = if s.is_empty() { None } else { Some(s.as_str()) };
+        conn.execute("UPDATE games SET system=?1 WHERE id=?2", params![v, id]).map_err(|e| e.to_string())?;
+    }
+    if let Some(r) = p.rating {
+        conn.execute("UPDATE games SET rating=?1 WHERE id=?2", params![r.clamp(0, 5), id])
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(s) = &p.status {
+        if !STATUSES.contains(&s.as_str()) {
+            return Err(format!("Unknown status: {s}"));
+        }
+        conn.execute("UPDATE games SET status=?1 WHERE id=?2", params![s, id]).map_err(|e| e.to_string())?;
+    }
+    if let Some(n) = &p.notes {
+        conn.execute("UPDATE games SET notes=?1 WHERE id=?2", params![n, id]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn set_game_tags(conn: &mut Connection, id: i64, tags: &[String]) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM game_tags WHERE game_id=?1", [id])?;
+    for t in tags {
+        let t = t.trim();
+        if t.is_empty() {
+            continue;
+        }
+        tx.execute("INSERT OR IGNORE INTO tags(name) VALUES(?1)", [t])?;
+        tx.execute(
+            "INSERT OR IGNORE INTO game_tags(game_id, tag_id) SELECT ?1, id FROM tags WHERE name=?2",
+            params![id, t],
+        )?;
+    }
+    // Drop tags nobody uses any more.
+    tx.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM game_tags)", [])?;
+    tx.commit()
+}
+
+pub fn list_tags(conn: &Connection) -> rusqlite::Result<Vec<(String, i64)>> {
+    let mut st = conn.prepare(
+        "SELECT t.name, COUNT(gt.game_id) FROM tags t LEFT JOIN game_tags gt ON gt.tag_id=t.id
+         GROUP BY t.id ORDER BY t.name COLLATE NOCASE",
+    )?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tags_and_patch() {
+        let mut c = open(Path::new(":memory:")).unwrap();
+        c.execute(
+            "INSERT INTO games(path,file_name,title,system,added_at) VALUES('a','a.nes','A','NES',0)",
+            [],
+        )
+        .unwrap();
+        set_game_tags(&mut c, 1, &["RPG".into(), "rétro".into(), " ".into()]).unwrap();
+        update_game(&c, 1, &GamePatch { rating: Some(9), status: Some("beaten".into()), ..Default::default() }).unwrap();
+        let g = get_game(&c, 1).unwrap();
+        assert_eq!(g.tags, vec!["RPG", "rétro"]);
+        assert_eq!(g.rating, 5);
+        assert_eq!(g.status, "beaten");
+        set_game_tags(&mut c, 1, &["RPG".into()]).unwrap();
+        assert_eq!(list_tags(&c).unwrap().len(), 1);
+        assert!(update_game(&c, 1, &GamePatch { status: Some("x".into()), ..Default::default() }).is_err());
+    }
+}

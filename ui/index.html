@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Retro Library</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">▶ Retro Library</div>
+    <input id="search" type="search" placeholder="Search title, file, tag…" />
+    <select id="sort" title="Sort">
+      <option value="title">Title</option>
+      <option value="rating">Rating</option>
+      <option value="played">Play time</option>
+      <option value="recent">Recently played</option>
+      <option value="added">Recently added</option>
+    </select>
+    <div class="spacer"></div>
+    <button id="btn-folder" title="Games folder on disk">📁 Folder</button>
+    <button id="btn-scan" title="Rescan the folder">⟳ Scan</button>
+    <button id="btn-console" class="console-pill off" title="TortOS console">● Console</button>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <nav id="nav-main"></nav>
+      <h4>Status</h4>
+      <nav id="nav-status"></nav>
+      <h4>Systems</h4>
+      <nav id="nav-systems"></nav>
+      <h4>Tags</h4>
+      <nav id="nav-tags"></nav>
+    </aside>
+
+    <main class="content">
+      <div class="toolbar">
+        <span id="count"></span>
+        <div class="spacer"></div>
+        <span id="sel-info"></span>
+        <button id="btn-send-selected" class="primary" hidden>⇪ Send selected to console</button>
+      </div>
+      <div id="grid" class="grid"></div>
+      <div id="empty" class="empty" hidden>
+        <p class="big">The library is empty</p>
+        <p>Choose the folder with your ROMs. It works best when games are sorted into system folders (<code>SNES</code>, <code>Genesis</code>, <code>psx</code>, <code>gba</code>…), but the system can also be detected from the extension.</p>
+        <button id="btn-folder-empty" class="primary">📁 Choose folder</button>
+      </div>
+    </main>
+
+    <aside id="details" class="details" hidden></aside>
+  </div>
+
+  <div id="progress" class="progress" hidden>
+    <div class="progress-text"></div>
+    <div class="bar"><div class="fill"></div></div>
+  </div>
+
+  <div id="toasts"></div>
+
+  <dialog id="console-dlg">
+    <form method="dialog" class="dlg">
+      <h3>TortOS console</h3>
+      <p class="hint">On the console open <b>MENU → Network Services → Over The Hare</b>. The screen shows the address and PIN. The server runs while that screen is open.</p>
+      <div id="console-off">
+        <label>Console address<input id="c-host" placeholder="192.168.1.42" autocomplete="off" /></label>
+        <label>PIN<input id="c-pin" placeholder="1234" maxlength="8" inputmode="numeric" autocomplete="off" /></label>
+        <p class="msg" id="c-msg"></p>
+        <div class="row">
+          <button value="cancel">Close</button>
+          <button id="c-connect" class="primary" type="button">Connect</button>
+        </div>
+      </div>
+      <div id="console-on" hidden>
+        <p>Connected: <b id="c-base"></b></p>
+        <p class="hint" id="c-folders"></p>
+        <div class="col">
+          <button id="c-refresh" type="button">🔍 Mark games already on the console</button>
+          <button id="c-stats" type="button">📊 Import play stats</button>
+        </div>
+        <div class="row">
+          <button id="c-disconnect" type="button">Disconnect</button>
+          <button value="cancel" class="primary">Done</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

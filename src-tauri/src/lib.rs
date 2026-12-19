@@ -1,0 +1,407 @@
+mod db;
+mod hare;
+mod scan;
+mod stats;
+mod systems;
+
+use serde::Serialize;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+pub struct AppState {
+    db: Mutex<rusqlite::Connection>,
+    data_dir: PathBuf,
+    console: tokio::sync::Mutex<Option<hare::Session>>,
+}
+
+type Res<T> = Result<T, String>;
+
+fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+/// Portable mode: keep data next to the exe if that folder is writable,
+/// otherwise fall back to %APPDATA%.
+fn pick_data_dir(app: &AppHandle) -> PathBuf {
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("RetroLibraryData"))) {
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let probe = dir.join(".write-test");
+            if std::fs::write(&probe, b"ok").is_ok() {
+                let _ = std::fs::remove_file(probe);
+                return dir;
+            }
+        }
+    }
+    let dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("RetroLibraryData"));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+// ---------- library ----------
+
+#[derive(Serialize)]
+struct AppInfo {
+    version: String,
+    data_dir: String,
+    systems: Vec<systems::System>,
+    statuses: Vec<&'static str>,
+}
+
+#[tauri::command]
+fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
+    AppInfo {
+        version: app.package_info().version.to_string(),
+        data_dir: state.data_dir.to_string_lossy().to_string(),
+        systems: systems::SYSTEMS.to_vec(),
+        statuses: db::STATUSES.to_vec(),
+    }
+}
+
+#[tauri::command]
+fn get_settings(state: State<AppState>) -> Res<HashMap<String, String>> {
+    db::all_settings(&state.db.lock().unwrap()).map_err(err)
+}
+
+#[tauri::command]
+fn set_setting(state: State<AppState>, key: String, value: String) -> Res<()> {
+    db::set_setting(&state.db.lock().unwrap(), &key, &value).map_err(err)
+}
+
+#[tauri::command]
+async fn scan_library(state: State<'_, AppState>) -> Res<scan::ScanResult> {
+    let root = db::get_setting(&state.db.lock().unwrap(), "rom_root")
+        .map_err(err)?
+        .ok_or("Choose a games folder first")?;
+    let root = PathBuf::from(root);
+    if !root.is_dir() {
+        return Err(format!("Folder not found: {}", root.display()));
+    }
+    // Scanning touches the disk a lot; keep it off the UI thread.
+    let path = state.data_dir.join("library.db");
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut conn = db::open(&path).map_err(err)?;
+        scan::scan(&mut conn, &root).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+fn list_games(state: State<AppState>) -> Res<Vec<db::Game>> {
+    db::list_games(&state.db.lock().unwrap()).map_err(err)
+}
+
+#[tauri::command]
+fn update_game(state: State<AppState>, id: i64, patch: db::GamePatch) -> Res<db::Game> {
+    let conn = state.db.lock().unwrap();
+    db::update_game(&conn, id, &patch)?;
+    db::get_game(&conn, id).map_err(err)
+}
+
+#[tauri::command]
+fn set_game_tags(state: State<AppState>, id: i64, tags: Vec<String>) -> Res<db::Game> {
+    let mut conn = state.db.lock().unwrap();
+    db::set_game_tags(&mut conn, id, &tags).map_err(err)?;
+    db::get_game(&conn, id).map_err(err)
+}
+
+#[tauri::command]
+fn list_tags(state: State<AppState>) -> Res<Vec<(String, i64)>> {
+    db::list_tags(&state.db.lock().unwrap()).map_err(err)
+}
+
+/// Copies the chosen picture into the data folder (empty `src` removes the cover).
+#[tauri::command]
+fn set_cover(state: State<AppState>, id: i64, src: String) -> Res<db::Game> {
+    let conn = state.db.lock().unwrap();
+    let value: Option<String> = if src.is_empty() {
+        None
+    } else {
+        let src = PathBuf::from(src);
+        let ext = src.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_else(|| "png".into());
+        let dir = state.data_dir.join("covers");
+        std::fs::create_dir_all(&dir).map_err(err)?;
+        // New name each time so the webview doesn't show a cached picture.
+        let dst = dir.join(format!("{id}-{}.{ext}", db::now()));
+        std::fs::copy(&src, &dst).map_err(err)?;
+        Some(dst.to_string_lossy().to_string())
+    };
+    conn.execute("UPDATE games SET cover=?1 WHERE id=?2", rusqlite::params![value, id]).map_err(err)?;
+    db::get_game(&conn, id).map_err(err)
+}
+
+// ---------- console (TortOS Over The Hare) ----------
+
+#[derive(Serialize)]
+struct ConsoleInfo {
+    base: String,
+    rom_folders: Vec<String>,
+}
+
+#[tauri::command]
+async fn console_connect(state: State<'_, AppState>, host: String, pin: String) -> Res<ConsoleInfo> {
+    let s = hare::Session::connect(&host, &pin).await?;
+    let rom_folders = s.list("roms").await?.into_iter().filter(|e| e.dir).map(|e| e.name).collect();
+    db::set_setting(&state.db.lock().unwrap(), "console_host", host.trim()).map_err(err)?;
+    let base = s.base.clone();
+    *state.console.lock().await = Some(s);
+    Ok(ConsoleInfo { base, rom_folders })
+}
+
+#[tauri::command]
+async fn console_disconnect(state: State<'_, AppState>) -> Res<()> {
+    *state.console.lock().await = None;
+    Ok(())
+}
+
+async fn session(state: &State<'_, AppState>) -> Res<hare::Session> {
+    state.console.lock().await.clone().ok_or_else(|| "Console is not connected".to_string())
+}
+
+/// Marks which library games are already on the console's card.
+#[tauri::command]
+async fn console_refresh(state: State<'_, AppState>) -> Res<usize> {
+    let s = session(&state).await?;
+    let folders: Vec<String> = {
+        let conn = state.db.lock().unwrap();
+        let mut st = conn.prepare("SELECT DISTINCT system FROM games WHERE system IS NOT NULL").map_err(err)?;
+        let rows = st.query_map([], |r| r.get(0)).map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)?
+    };
+    let mut present: Vec<(String, String)> = Vec::new();
+    for f in &folders {
+        match s.list(&format!("roms/{f}")).await {
+            Ok(entries) => present.extend(entries.into_iter().filter(|e| !e.dir).map(|e| (f.clone(), e.name))),
+            Err(e) if e.contains("not found") => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let mut conn = state.db.lock().unwrap();
+    let tx = conn.transaction().map_err(err)?;
+    tx.execute("UPDATE games SET on_console=0", []).map_err(err)?;
+    let mut n = 0;
+    for (f, name) in &present {
+        n += tx
+            .execute("UPDATE games SET on_console=1 WHERE system=?1 AND file_name=?2", rusqlite::params![f, name])
+            .map_err(err)?;
+    }
+    tx.commit().map_err(err)?;
+    Ok(n)
+}
+
+/// Files that must travel with a ROM: tracks of a .cue/.gdi, discs of an .m3u.
+fn companion_files(main: &Path) -> Vec<PathBuf> {
+    let Some(dir) = main.parent() else { return vec![] };
+    let ext = main.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let Ok(text) = std::fs::read_to_string(main) else { return vec![] };
+    let mut out = Vec::new();
+    match ext.as_str() {
+        "cue" => {
+            for line in text.lines() {
+                let l = line.trim();
+                if l.to_uppercase().starts_with("FILE") {
+                    if let (Some(a), Some(b)) = (l.find('"'), l.rfind('"')) {
+                        if b > a {
+                            out.push(dir.join(&l[a + 1..b]));
+                        }
+                    }
+                }
+            }
+        }
+        "gdi" => {
+            for line in text.lines().skip(1) {
+                let parts: Vec<&str> = line.split_whitespace().collect();
+                if parts.len() >= 5 {
+                    out.push(dir.join(parts[4].trim_matches('"')));
+                }
+            }
+        }
+        "m3u" => {
+            for line in text.lines() {
+                let l = line.trim();
+                if !l.is_empty() && !l.starts_with('#') {
+                    let p = dir.join(l);
+                    let mut nested = companion_files(&p);
+                    out.push(p);
+                    out.append(&mut nested);
+                }
+            }
+        }
+        _ => {}
+    }
+    out.retain(|p| p.is_file());
+    out
+}
+
+fn cover_png(path: &Path) -> Res<Vec<u8>> {
+    let is_png = path.extension().map(|e| e.eq_ignore_ascii_case("png")).unwrap_or(false);
+    if is_png {
+        return std::fs::read(path).map_err(err);
+    }
+    let img = image::open(path).map_err(|e| format!("Cover {}: {e}", path.display()))?;
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png).map_err(err)?;
+    Ok(buf.into_inner())
+}
+
+#[derive(Serialize, Clone)]
+struct Progress {
+    game_id: i64,
+    title: String,
+    file: String,
+    sent: u64,
+    total: u64,
+    index: usize,
+    count: usize,
+}
+
+#[derive(Serialize)]
+struct SendResult {
+    id: i64,
+    title: String,
+    ok: bool,
+    error: Option<String>,
+}
+
+#[tauri::command]
+async fn send_to_console(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>) -> Res<Vec<SendResult>> {
+    let s = session(&state).await?;
+    let mut results = Vec::new();
+    let count = ids.len();
+    for (index, id) in ids.into_iter().enumerate() {
+        let game = db::get_game(&state.db.lock().unwrap(), id).map_err(err)?;
+        let r = send_one(&app, &s, &game, index, count).await;
+        if r.is_ok() {
+            state
+                .db
+                .lock()
+                .unwrap()
+                .execute("UPDATE games SET on_console=1, last_sent_at=?1 WHERE id=?2", rusqlite::params![db::now(), id])
+                .map_err(err)?;
+        }
+        results.push(SendResult { id, title: game.title.clone(), ok: r.is_ok(), error: r.err() });
+    }
+    Ok(results)
+}
+
+async fn send_one(app: &AppHandle, s: &hare::Session, g: &db::Game, index: usize, count: usize) -> Res<()> {
+    let folder = g.system.clone().ok_or("No system set: pick one in the game panel")?;
+    let main = PathBuf::from(&g.path);
+    if !main.is_file() {
+        return Err(format!("File not found: {}", main.display()));
+    }
+    let base_dir = main.parent().unwrap().to_path_buf();
+    let mut files = companion_files(&main);
+    files.push(main.clone()); // the playlist/cue goes last so the shelf never sees it half-uploaded
+    s.mkdir(&format!("roms/{folder}")).await?;
+    for f in &files {
+        let rel = f.strip_prefix(&base_dir).unwrap_or(f).to_string_lossy().replace('\\', "/");
+        if let Some((parent, _)) = rel.rsplit_once('/') {
+            s.mkdir(&format!("roms/{folder}/{parent}")).await?;
+        }
+        let remote = format!("roms/{folder}/{rel}");
+        let (app2, gid, title, file) = (app.clone(), g.id, g.title.clone(), rel.clone());
+        s.put_file(&remote, f, move |sent, total| {
+            let _ = app2.emit(
+                "upload-progress",
+                Progress { game_id: gid, title: title.clone(), file: file.clone(), sent, total, index, count },
+            );
+        })
+        .await?;
+    }
+    if let Some(cover) = &g.cover {
+        let cover = PathBuf::from(cover);
+        if cover.is_file() {
+            let stem = main.file_stem().unwrap().to_string_lossy();
+            let png = cover_png(&cover)?;
+            s.mkdir(&format!("roms/{folder}/.media")).await?;
+            s.put_bytes(&format!("roms/{folder}/.media/{stem}.png"), png).await?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn import_stats(state: State<'_, AppState>) -> Res<stats::StatsResult> {
+    let s = session(&state).await?;
+    let db_bytes = s.download("states/library.db").await?.ok_or("No library.db on the console")?;
+    let wal = s.download("states/library.db-wal").await?;
+    let dir = state.data_dir.join("console-db");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    std::fs::write(dir.join("library.db"), db_bytes).map_err(err)?;
+    if let Some(w) = wal {
+        std::fs::write(dir.join("library.db-wal"), w).map_err(err)?;
+    }
+    let mut conn = state.db.lock().unwrap();
+    stats::import(&mut conn, &dir.join("library.db"))
+}
+
+// ---------- app ----------
+
+fn mime_for(path: &str) -> &'static str {
+    let p = path.to_lowercase();
+    if p.ends_with(".png") {
+        "image/png"
+    } else if p.ends_with(".webp") {
+        "image/webp"
+    } else if p.ends_with(".gif") {
+        "image/gif"
+    } else {
+        "image/jpeg"
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        // cover://localhost/<game id>  (http://cover.localhost/<id> on Windows)
+        .register_uri_scheme_protocol("cover", |ctx, req| {
+            let id: i64 = req.uri().path().trim_matches('/').split('?').next().unwrap_or("").parse().unwrap_or(-1);
+            let state = ctx.app_handle().state::<AppState>();
+            let cover: Option<String> = state
+                .db
+                .lock()
+                .unwrap()
+                .query_row("SELECT cover FROM games WHERE id=?1", [id], |r| r.get(0))
+                .ok()
+                .flatten();
+            let resp = tauri::http::Response::builder();
+            match cover.and_then(|c| std::fs::read(&c).ok().map(|b| (c, b))) {
+                Some((c, bytes)) => resp
+                    .header("Content-Type", mime_for(&c))
+                    .header("Cache-Control", "max-age=3600")
+                    .body(bytes)
+                    .unwrap(),
+                None => resp.status(404).body(Vec::new()).unwrap(),
+            }
+        })
+        .setup(|app| {
+            let data_dir = pick_data_dir(app.handle());
+            let conn = db::open(&data_dir.join("library.db"))?;
+            app.manage(AppState { db: Mutex::new(conn), data_dir, console: tokio::sync::Mutex::new(None) });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            get_settings,
+            set_setting,
+            scan_library,
+            list_games,
+            update_game,
+            set_game_tags,
+            list_tags,
+            set_cover,
+            console_connect,
+            console_disconnect,
+            console_refresh,
+            send_to_console,
+            import_stats,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
