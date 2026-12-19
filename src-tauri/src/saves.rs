@@ -41,6 +41,10 @@ pub fn owns_state(name: &str, rom_file: &str) -> bool {
         && (name.ends_with(".state") || name.ends_with(".bmp"))
 }
 
+pub fn is_root_save(path: &str) -> bool {
+    path.starts_with("saves/") && path.matches('/').count() == 1
+}
+
 pub fn files_for(all: &[Remote], rom_file: &str) -> Vec<Remote> {
     all.iter()
         .filter(|r| {
@@ -75,7 +79,13 @@ async fn list_files(s: &Session, dir: &str) -> Result<(Vec<Remote>, Vec<String>)
     }
 }
 
-/// Every save and state file of one system on the console.
+/// Battery saves lying directly in `saves/`: older TortOS builds keep them flat there,
+/// newer ones in one folder per system.
+pub async fn root_saves(s: &Session) -> Result<Vec<Remote>, String> {
+    Ok(list_files(s, "saves").await?.0)
+}
+
+/// Every save and state file of one system on the console (not counting `saves/` itself).
 pub async fn console_files(s: &Session, folder: &str) -> Result<Vec<Remote>, String> {
     let (mut out, _) = list_files(s, &format!("saves/{folder}")).await?;
     let (states, subdirs) = list_files(s, &format!("states/{folder}")).await?;
@@ -217,10 +227,14 @@ mod tests {
     #[test]
     fn grouping() {
         let r = |p: &str| Remote { path: p.into(), size: 1 };
-        let all = vec![r("saves/Genesis/Sonic.srm"), r("states/Genesis/Sonic.md.1.state"), r("states/Genesis/picodrive/Sonic.md.auto.state"), r("saves/Genesis/Other.srm")];
-        let (by, other) = group_by_rom(&all, &["Sonic.md"]);
+        let all = vec![r("saves/Genesis/Sonic.srm"), r("states/Genesis/Sonic.md.1.state"), r("states/Genesis/picodrive/Sonic.md.auto.state"), r("saves/Genesis/Other.srm"),
+                       r("saves/Road Rash (USA)_mixed.srm")];
+        let (by, other) = group_by_rom(&all, &["Sonic.md", "Road Rash (USA)_mixed.cue"]);
         assert_eq!(by["Sonic.md"].len(), 3);
+        assert_eq!(by["Road Rash (USA)_mixed.cue"].len(), 1);
         assert_eq!(other.len(), 1);
+        assert!(is_root_save("saves/Road Rash (USA)_mixed.srm"));
+        assert!(!is_root_save("saves/Genesis/Sonic.srm"));
     }
 
     #[test]

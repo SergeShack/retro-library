@@ -581,12 +581,19 @@ async fn backup_saves(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>)
     let mut other: Vec<saves::Remote> = Vec::new();
     let total = games.len();
     let mut done = 0;
+    // Saves kept flat in saves/ (older TortOS) are read once and shared by every system.
+    let root = saves::root_saves(&s).await?;
+    let mut root_used: std::collections::HashSet<String> = Default::default();
     for (system, gs) in &by_system {
-        let all = saves::console_files(&s, system).await?;
+        let mut all = saves::console_files(&s, system).await?;
+        all.extend(root.iter().filter(|r| !root_used.contains(&r.path)).cloned());
         let roms: Vec<&str> = gs.iter().map(|g| g.file_name.as_str()).collect();
         let (by_rom, rest) = saves::group_by_rom(&all, &roms);
+        for files in by_rom.values() {
+            root_used.extend(files.iter().filter(|r| saves::is_root_save(&r.path)).map(|r| r.path.clone()));
+        }
         if ids.is_empty() {
-            other.extend(rest);
+            other.extend(rest.into_iter().filter(|r| !saves::is_root_save(&r.path)));
         }
         for g in gs {
             let _ = app.emit("save-progress", SaveProgress { done, total, title: g.title.clone() });
@@ -602,6 +609,9 @@ async fn backup_saves(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>)
                 }
             }
         }
+    }
+    if ids.is_empty() {
+        other.extend(root.into_iter().filter(|r| !root_used.contains(&r.path)));
     }
     other.retain(|r| !r.path.ends_with(".cfg") && !r.path.ends_with(".part"));
     if !other.is_empty() {
@@ -654,7 +664,8 @@ async fn restore_saves(state: State<'_, AppState>, backup_id: i64) -> Res<usize>
         return Err(format!("The backup folder is empty or gone: {dir}"));
     }
     // Safety copy of the console's current saves for this game.
-    let all = saves::console_files(&s, &system).await?;
+    let mut all = saves::console_files(&s, &system).await?;
+    all.extend(saves::root_saves(&s).await?);
     let current = saves::files_for(&all, &g.file_name);
     backup_game(&state, &s, device, &g, &current, "before restore").await?;
     let mut made = std::collections::HashSet::new();
