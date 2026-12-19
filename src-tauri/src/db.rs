@@ -112,6 +112,23 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              PRAGMA user_version = 3;",
         )?;
     }
+    if v < 4 {
+        // Save backups pulled from a console: one row per game per snapshot.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS save_backups (
+               id         INTEGER PRIMARY KEY,
+               game_id    INTEGER,
+               device_id  INTEGER,
+               created_at INTEGER NOT NULL,
+               dir        TEXT NOT NULL,
+               files      TEXT NOT NULL,
+               bytes      INTEGER NOT NULL,
+               note       TEXT NOT NULL DEFAULT ''
+             );
+             CREATE INDEX IF NOT EXISTS save_backups_game ON save_backups(game_id, created_at);
+             PRAGMA user_version = 4;",
+        )?;
+    }
     Ok(())
 }
 

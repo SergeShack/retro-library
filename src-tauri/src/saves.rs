@@ -1,0 +1,244 @@
+//! Save sync with a TortOS console.
+//!
+//! On the card (TortOS main.c):
+//! - battery saves: `saves/<system folder>/<rom stem>.<ext>` (.srm, memory cards, VMUs…)
+//! - save states:   `states/<system folder>[/<alt core>]/<rom file>.<slot>.state` plus a `.bmp`
+//!   preview, slot being 1..6 or `auto`.
+//!
+//! On the PC a backup is a snapshot folder that mirrors those console paths:
+//! `save-backups/<system>/<rom stem>/<YYYYMMDD-HHMMSS>/saves/...`, so a restore
+//! puts every file back where it came from.
+
+use crate::hare::Session;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct Remote {
+    pub path: String,
+    pub size: u64,
+}
+
+pub fn stem(file_name: &str) -> &str {
+    match file_name.rfind('.') {
+        Some(i) if i > 0 => &file_name[..i],
+        _ => file_name,
+    }
+}
+
+/// Does a file in `saves/<system>/` belong to this ROM?
+pub fn owns_save(name: &str, rom_file: &str) -> bool {
+    let s = stem(rom_file);
+    name.len() > s.len() + 1 && name.starts_with(s) && name.as_bytes()[s.len()] == b'.' && !name.ends_with(".part")
+}
+
+/// Does a file in `states/<system>/` belong to this ROM?
+pub fn owns_state(name: &str, rom_file: &str) -> bool {
+    name.len() > rom_file.len() + 1
+        && name.starts_with(rom_file)
+        && name.as_bytes()[rom_file.len()] == b'.'
+        && (name.ends_with(".state") || name.ends_with(".bmp"))
+}
+
+pub fn files_for(all: &[Remote], rom_file: &str) -> Vec<Remote> {
+    all.iter()
+        .filter(|r| {
+            let name = r.path.rsplit('/').next().unwrap_or("");
+            if r.path.starts_with("saves/") {
+                owns_save(name, rom_file)
+            } else {
+                owns_state(name, rom_file)
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+async fn list_files(s: &Session, dir: &str) -> Result<(Vec<Remote>, Vec<String>), String> {
+    match s.list(dir).await {
+        Ok(entries) => {
+            let mut files = Vec::new();
+            let mut dirs = Vec::new();
+            for e in entries {
+                let p = if e.path.is_empty() { format!("{dir}/{}", e.name) } else { e.path.trim_start_matches('/').to_string() };
+                if e.dir {
+                    dirs.push(p);
+                } else {
+                    files.push(Remote { path: p, size: e.size });
+                }
+            }
+            Ok((files, dirs))
+        }
+        Err(e) if e.contains("not found") => Ok((Vec::new(), Vec::new())),
+        Err(e) => Err(e),
+    }
+}
+
+/// Every save and state file of one system on the console.
+pub async fn console_files(s: &Session, folder: &str) -> Result<Vec<Remote>, String> {
+    let (mut out, _) = list_files(s, &format!("saves/{folder}")).await?;
+    let (states, subdirs) = list_files(s, &format!("states/{folder}")).await?;
+    out.extend(states);
+    // States of a second core live one folder deeper.
+    for d in subdirs {
+        let (more, _) = list_files(s, &d).await?;
+        out.extend(more);
+    }
+    Ok(out)
+}
+
+/// Safe local path for a console path (no `..`, no absolute parts).
+pub fn local_path(root: &Path, remote: &str) -> PathBuf {
+    let mut p = root.to_path_buf();
+    for part in remote.split('/').filter(|x| !x.is_empty() && *x != "." && *x != "..") {
+        p.push(part);
+    }
+    p
+}
+
+pub fn snapshot_dir(backups: &Path, system: &str, rom_file: &str) -> PathBuf {
+    let base = backups.join(system).join(stem(rom_file));
+    let ts = chrono_like_stamp(crate::db::now());
+    let mut dir = base.join(&ts);
+    let mut n = 2;
+    while dir.exists() {
+        dir = base.join(format!("{ts}-{n}"));
+        n += 1;
+    }
+    dir
+}
+
+/// `YYYYMMDD-HHMMSS` in UTC, without pulling in a date crate.
+pub fn chrono_like_stamp(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Civil-from-days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
+/// Same files with the same bytes as an existing snapshot?
+pub fn same_as(dir: &Path, files: &[(String, Vec<u8>)]) -> bool {
+    let listed: Vec<String> = walk(dir).into_iter().map(|(rel, _)| rel).collect();
+    if listed.len() != files.len() {
+        return false;
+    }
+    files.iter().all(|(remote, data)| std::fs::read(local_path(dir, remote)).map_or(false, |b| &b == data))
+}
+
+/// Files of a snapshot as (console path, local path).
+pub fn walk(dir: &Path) -> Vec<(String, PathBuf)> {
+    fn go(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    go(base, &p, out);
+                } else if let Ok(rel) = p.strip_prefix(base) {
+                    let rel = rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect::<Vec<_>>().join("/");
+                    out.push((rel, p));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+pub async fn download_all(s: &Session, files: &[Remote]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut out = Vec::new();
+    for f in files {
+        if let Some(b) = s.download(&f.path).await? {
+            out.push((f.path.clone(), b));
+        }
+    }
+    Ok(out)
+}
+
+pub fn write_snapshot(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<u64, String> {
+    let mut bytes = 0;
+    for (remote, data) in files {
+        let p = local_path(dir, remote);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        std::fs::write(&p, data).map_err(|e| format!("{}: {e}", p.display()))?;
+        bytes += data.len() as u64;
+    }
+    Ok(bytes)
+}
+
+/// Group a system's console files by which library ROM they belong to.
+pub fn group_by_rom<'a>(all: &[Remote], roms: &[&'a str]) -> (HashMap<&'a str, Vec<Remote>>, Vec<Remote>) {
+    let mut by: HashMap<&str, Vec<Remote>> = HashMap::new();
+    let mut other = Vec::new();
+    'f: for r in all {
+        let name = r.path.rsplit('/').next().unwrap_or("");
+        for rom in roms {
+            let mine = if r.path.starts_with("saves/") { owns_save(name, rom) } else { owns_state(name, rom) };
+            if mine {
+                by.entry(*rom).or_default().push(r.clone());
+                continue 'f;
+            }
+        }
+        other.push(r.clone());
+    }
+    (by, other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ownership() {
+        assert!(owns_save("Sonic.srm", "Sonic.md"));
+        assert!(!owns_save("Sonic 2.srm", "Sonic.md"));
+        assert!(owns_save("Deep Fear (Disc 1).A1.bin", "Deep Fear (Disc 1).cue"));
+        assert!(!owns_save("Sonic.srm.part", "Sonic.md"));
+        assert!(owns_state("Sonic.md.auto.state", "Sonic.md"));
+        assert!(owns_state("Sonic.md.3.bmp", "Sonic.md"));
+        assert!(!owns_state("Sonic.md.cfg", "Sonic.md"));
+        assert!(!owns_state("Sonic.smd.1.state", "Sonic.md"));
+    }
+
+    #[test]
+    fn grouping() {
+        let r = |p: &str| Remote { path: p.into(), size: 1 };
+        let all = vec![r("saves/Genesis/Sonic.srm"), r("states/Genesis/Sonic.md.1.state"), r("states/Genesis/picodrive/Sonic.md.auto.state"), r("saves/Genesis/Other.srm")];
+        let (by, other) = group_by_rom(&all, &["Sonic.md"]);
+        assert_eq!(by["Sonic.md"].len(), 3);
+        assert_eq!(other.len(), 1);
+    }
+
+    #[test]
+    fn stamps_and_paths() {
+        assert_eq!(chrono_like_stamp(0), "19700101-000000");
+        assert_eq!(chrono_like_stamp(1_797_698_565), "20261219-164245");
+        let p = local_path(Path::new("/b"), "saves/../x/./Sonic.srm");
+        assert_eq!(p, Path::new("/b/saves/x/Sonic.srm"));
+    }
+
+    #[test]
+    fn snapshots_compare() {
+        let dir = std::env::temp_dir().join(format!("rl-snap-{}", std::process::id()));
+        let files = vec![("saves/Genesis/Sonic.srm".to_string(), vec![1u8, 2, 3])];
+        assert_eq!(write_snapshot(&dir, &files).unwrap(), 3);
+        assert!(same_as(&dir, &files));
+        assert!(!same_as(&dir, &[("saves/Genesis/Sonic.srm".to_string(), vec![9u8])]));
+        assert_eq!(walk(&dir)[0].0, "saves/Genesis/Sonic.srm");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

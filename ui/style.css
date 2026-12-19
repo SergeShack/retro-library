@@ -252,3 +252,16 @@ dialog::backdrop { background: repeating-linear-gradient(0deg, #0000 0 2px, #000
 ::-webkit-scrollbar { width: 12px; height: 12px; }
 ::-webkit-scrollbar-track { background: #0c0e11; box-shadow: inset 0 0 3px #000; }
 ::-webkit-scrollbar-thumb { background: linear-gradient(90deg, #6a7078, #41464d); border: 2px solid #0c0e11; border-radius: 6px; }
+
+.saves { display: flex; flex-direction: column; gap: 6px; }
+.save-tools { display: flex; gap: 6px; }
+.save-list { display: flex; flex-direction: column; gap: 4px; }
+.save-row { display: flex; align-items: center; gap: 6px; background: #0a0c0e; border: 1px solid #000; border-radius: 3px; padding: 4px 6px 4px 10px;
+  box-shadow: inset 0 2px 4px #000c, 0 1px 0 #ffffff1c; }
+.save-row .when { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.save-row .when b { font-size: 13px; color: #f4e7c4; font-weight: 600; }
+.save-row.latest .when b { color: var(--ok); text-shadow: 0 0 6px #5ee08a55; }
+.save-row .when span { font-size: 11px; color: #8f97a1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.save-row button { padding: 3px 8px; font-size: 13px; }
+.save-row .x { background: transparent; border: none; box-shadow: none; color: #8f97a1; }
+.save-row .x:hover { color: var(--err); }

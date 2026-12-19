@@ -332,6 +332,7 @@ function renderDetails() {
       stat("Last played", fmtDate(g.last_played)),
       stat("Sent", fmtDate(g.last_sent_at))),
     field("Notes", notes),
+    savesBlock(g, ids),
     g.description ? el("details", { class: "desc-box" }, el("summary", { text: "Description" }), el("div", { class: "desc", text: g.description })) : null,
   ].filter(Boolean));
 }
@@ -440,6 +441,90 @@ T.event.listen("upload-progress", ({ payload: p }) => {
   const prefix = p.count > 1 ? `[${p.index + 1}/${p.count}] ` : "";
   $("#progress .progress-text").textContent = `${prefix}${p.file} — ${fmtSize(p.sent)} of ${fmtSize(p.total)}`;
   $("#progress .fill").style.width = pct + "%";
+});
+
+// ---------- saves ----------
+function savesBlock(g, ids) {
+  const list = el("div", { class: "save-list" }, el("div", { class: "hint", text: "…" }));
+  const backup = el("button", {
+    type: "button", text: ids.length > 1 ? `⤓ Back up saves (${ids.length})` : "⤓ Back up from console",
+    disabled: !state.console,
+    title: state.console ? `Copy saves and save states from "${state.console.device.name}" to this PC` : "Connect a TortOS console first",
+    onclick: () => backupSaves(ids),
+  });
+  const box = el("div", { class: "saves" }, el("div", { class: "save-tools" }, backup), list);
+  loadBackups(g, list);
+  return el("div", { class: "field" }, el("label", { text: "Saves" }), box);
+}
+
+async function loadBackups(g, list) {
+  let rows;
+  try { rows = await call("list_save_backups", { gameId: g.id }); } catch (_) { return; }
+  if (state.focus !== g.id) return;
+  if (!rows.length) {
+    list.replaceChildren(el("div", { class: "hint", text: "No backups yet." }));
+    return;
+  }
+  list.replaceChildren(...rows.map((b, i) => {
+    const states = b.files.filter((f) => f.startsWith("states/") && f.endsWith(".state")).length;
+    const battery = b.files.filter((f) => f.startsWith("saves/")).length;
+    const what = [battery ? `${battery} save${battery > 1 ? "s" : ""}` : "", states ? `${states} state${states > 1 ? "s" : ""}` : ""].filter(Boolean).join(", ");
+    return el("div", { class: "save-row" + (i === 0 ? " latest" : "") },
+      el("div", { class: "when" },
+        el("b", { text: fmtDate(b.created_at) }),
+        el("span", { text: [b.device, what, fmtSize(b.bytes), b.note].filter(Boolean).join(" · "), title: b.files.join("\n") })),
+      el("button", { type: "button", text: "⤒", title: state.console ? `Restore to "${state.console.device.name}"` : "Connect a TortOS console first",
+        disabled: !state.console, onclick: () => restoreSaves(g, b) }),
+      el("button", { type: "button", text: "📂", title: "Show backup folder",
+        onclick: async () => T.opener.revealItemInDir(await call("save_backup_dir", { backupId: b.id })).catch((e) => toast(String(e), true)) }),
+      el("button", { type: "button", class: "x", text: "✕", title: "Delete this backup",
+        onclick: async () => {
+          if (!(await T.dialog.ask(`Delete the backup from ${fmtDate(b.created_at)}?`, { title: "Delete backup", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel" }))) return;
+          await call("delete_save_backup", { backupId: b.id });
+          loadBackups(g, list);
+        } }));
+  }));
+}
+
+async function backupSaves(ids) {
+  if (!state.console) { openConsole(); toast("Connect to a console first", true); return; }
+  $("#progress").hidden = false;
+  $("#progress .progress-text").textContent = "Reading saves on the console…";
+  $("#progress .fill").style.width = "0%";
+  try {
+    const r = await call("backup_saves", { ids });
+    let msg = r.saved ? `Backed up ${r.saved} game${r.saved > 1 ? "s" : ""}: ${r.files} files, ${fmtSize(r.bytes)}.` : "No new saves to back up.";
+    if (r.unchanged) msg += `\nUnchanged since the last backup: ${r.unchanged}.`;
+    if (ids.length && r.empty) msg += `\nNo saves on the console: ${r.empty}.`;
+    if (r.other_files) msg += `\nSaves of games not in the library: ${r.other_files} (kept in save-backups/_other).`;
+    toast(msg);
+  } finally {
+    $("#progress").hidden = true;
+    renderDetails();
+  }
+}
+
+async function restoreSaves(g, b) {
+  const ok = await T.dialog.ask(
+    `Copy the saves from ${fmtDate(b.created_at)} to "${state.console.device.name}"?\n\n` +
+    `What is on the console now for "${g.title}" is backed up first, so this can be undone.`,
+    { title: "Restore saves", kind: "warning", okLabel: "Restore", cancelLabel: "Cancel" });
+  if (!ok) return;
+  $("#progress").hidden = false;
+  $("#progress .progress-text").textContent = `Restoring saves of ${g.title}…`;
+  $("#progress .fill").style.width = "50%";
+  try {
+    const n = await call("restore_saves", { backupId: b.id });
+    toast(`Restored ${n} file${n > 1 ? "s" : ""} to "${state.console.device.name}".`);
+  } finally {
+    $("#progress").hidden = true;
+    renderDetails();
+  }
+}
+
+T.event.listen("save-progress", ({ payload: p }) => {
+  $("#progress .progress-text").textContent = `💾 [${p.done + 1}/${p.total}] ${p.title}`;
+  $("#progress .fill").style.width = Math.round((p.done / Math.max(1, p.total)) * 100) + "%";
 });
 
 // ---------- console dialog ----------
@@ -601,6 +686,7 @@ $("#c-refresh").addEventListener("click", (e) => withButton(e.target, "Checking�
   toast(`Found ${n} library games on "${state.console.device.name}"`);
   await reload();
 }));
+$("#c-saves").addEventListener("click", () => { $("#console-dlg").close(); backupSaves([]); });
 $("#c-stats").addEventListener("click", (e) => withButton(e.target, "Downloading library.db…", async () => {
   const r = await call("import_stats");
   let msg = `${r.sessions} sessions, ${r.matched} matched to the library.`;

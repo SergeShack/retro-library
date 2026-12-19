@@ -38,6 +38,13 @@ into a single portable `.exe`.
   `metadat/`. PlayStation also has descriptions. No keys or accounts needed.
   Catalogs are cached for a week in `RetroLibraryData/scrape-cache`.
 
+- **Saves** (the Saves section in the game panel and "💾 Back up all saves" in the console window):
+  battery saves from `Saves/<system>/` and save states from `.tortos/<system>/` are copied
+  to `RetroLibraryData/save-backups/<system>/<rom>/<date-time>/` with the same paths as on the console.
+  A new copy is made only if something has changed. Restoring puts the files back,
+  after saving what is on the console at that moment. Saves of games that are not in the library
+  go to `save-backups/_other/` during a full backup.
+
 ## Where the data lives
 
 Next to the exe in `RetroLibraryData/` (`library.db` and `covers/`). If that place

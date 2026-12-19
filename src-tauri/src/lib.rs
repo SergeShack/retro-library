@@ -1,5 +1,6 @@
 mod db;
 mod hare;
+mod saves;
 mod scan;
 mod scrape;
 mod stats;
@@ -495,6 +496,200 @@ async fn scrape_games(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>,
     Ok(res)
 }
 
+// ---------- save sync ----------
+
+#[derive(Serialize, Clone)]
+struct SaveProgress {
+    done: usize,
+    total: usize,
+    title: String,
+}
+
+#[derive(Serialize, Default)]
+struct BackupResult {
+    /// Games that got a new snapshot.
+    saved: usize,
+    /// Games whose saves had not changed since the last snapshot.
+    unchanged: usize,
+    /// Games with no saves on the console.
+    empty: usize,
+    files: usize,
+    bytes: u64,
+    /// Save files that belong to no library game (backed up under _other/ by "all").
+    other_files: usize,
+}
+
+#[derive(Serialize)]
+struct SaveBackup {
+    id: i64,
+    created_at: i64,
+    device: String,
+    files: Vec<String>,
+    bytes: i64,
+    note: String,
+}
+
+fn latest_backup_dir(conn: &rusqlite::Connection, game_id: i64) -> Option<PathBuf> {
+    conn.query_row("SELECT dir FROM save_backups WHERE game_id=?1 ORDER BY created_at DESC, id DESC LIMIT 1", [game_id], |r| r.get::<_, String>(0))
+        .ok()
+        .map(PathBuf::from)
+}
+
+/// Pull one game's saves into a new snapshot (unless nothing changed). Returns (files, bytes) or None.
+async fn backup_game(state: &State<'_, AppState>, s: &hare::Session, device: i64, g: &db::Game, files: &[saves::Remote], note: &str) -> Res<Option<(usize, u64)>> {
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let data = saves::download_all(s, files).await?;
+    if data.is_empty() {
+        return Ok(None);
+    }
+    let latest = latest_backup_dir(&state.db.lock().unwrap(), g.id);
+    if latest.as_deref().map_or(false, |d| saves::same_as(d, &data)) {
+        return Ok(Some((0, 0)));
+    }
+    let system = g.system.clone().unwrap_or_default();
+    let dir = saves::snapshot_dir(&state.data_dir.join("save-backups"), &system, &g.file_name);
+    let bytes = saves::write_snapshot(&dir, &data)?;
+    let names: Vec<&str> = data.iter().map(|(p, _)| p.as_str()).collect();
+    state
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO save_backups(game_id, device_id, created_at, dir, files, bytes, note) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            rusqlite::params![g.id, device, db::now(), dir.to_string_lossy(), names.join("\n"), bytes as i64, note],
+        )
+        .map_err(err)?;
+    Ok(Some((data.len(), bytes)))
+}
+
+/// Back up saves and states from the connected console: for the given games, or for every
+/// library game (plus anything unmatched) when `ids` is empty.
+#[tauri::command]
+async fn backup_saves(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>) -> Res<BackupResult> {
+    let (device, s) = session(&state).await?;
+    let games: Vec<db::Game> = {
+        let conn = state.db.lock().unwrap();
+        db::list_games(&conn).map_err(err)?.into_iter().filter(|g| g.system.is_some() && (ids.is_empty() || ids.contains(&g.id))).collect()
+    };
+    let mut by_system: std::collections::BTreeMap<String, Vec<&db::Game>> = Default::default();
+    for g in &games {
+        by_system.entry(g.system.clone().unwrap()).or_default().push(g);
+    }
+    let mut res = BackupResult::default();
+    let mut other: Vec<saves::Remote> = Vec::new();
+    let total = games.len();
+    let mut done = 0;
+    for (system, gs) in &by_system {
+        let all = saves::console_files(&s, system).await?;
+        let roms: Vec<&str> = gs.iter().map(|g| g.file_name.as_str()).collect();
+        let (by_rom, rest) = saves::group_by_rom(&all, &roms);
+        if ids.is_empty() {
+            other.extend(rest);
+        }
+        for g in gs {
+            let _ = app.emit("save-progress", SaveProgress { done, total, title: g.title.clone() });
+            done += 1;
+            let files = by_rom.get(g.file_name.as_str()).cloned().unwrap_or_default();
+            match backup_game(&state, &s, device, g, &files, "").await? {
+                None => res.empty += 1,
+                Some((0, _)) => res.unchanged += 1,
+                Some((n, b)) => {
+                    res.saved += 1;
+                    res.files += n;
+                    res.bytes += b;
+                }
+            }
+        }
+    }
+    other.retain(|r| !r.path.ends_with(".cfg") && !r.path.ends_with(".part"));
+    if !other.is_empty() {
+        // Saves of games that are not in the library: keep them too, in one snapshot (if anything changed).
+        let data = saves::download_all(&s, &other).await?;
+        let root = state.data_dir.join("save-backups").join("_other");
+        let latest = std::fs::read_dir(&root).ok().and_then(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).max());
+        if !latest.as_deref().map_or(false, |d| saves::same_as(d, &data)) {
+            res.bytes += saves::write_snapshot(&root.join(saves::chrono_like_stamp(db::now())), &data)?;
+            res.other_files = data.len();
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn list_save_backups(state: State<AppState>, game_id: i64) -> Res<Vec<SaveBackup>> {
+    let conn = state.db.lock().unwrap();
+    let mut st = conn
+        .prepare(
+            "SELECT b.id, b.created_at, COALESCE(d.name, ''), b.files, b.bytes, b.note FROM save_backups b
+             LEFT JOIN devices d ON d.id = b.device_id WHERE b.game_id=?1 ORDER BY b.created_at DESC, b.id DESC",
+        )
+        .map_err(err)?;
+    let rows = st
+        .query_map([game_id], |r| {
+            let files: String = r.get(3)?;
+            Ok(SaveBackup { id: r.get(0)?, created_at: r.get(1)?, device: r.get(2)?, files: files.lines().map(String::from).collect(), bytes: r.get(4)?, note: r.get(5)? })
+        })
+        .map_err(err)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(err)?;
+    Ok(rows)
+}
+
+/// Put a snapshot back on the connected console. What is there now is backed up first.
+#[tauri::command]
+async fn restore_saves(state: State<'_, AppState>, backup_id: i64) -> Res<usize> {
+    let (device, s) = session(&state).await?;
+    let (game_id, dir): (i64, String) = state
+        .db
+        .lock()
+        .unwrap()
+        .query_row("SELECT game_id, dir FROM save_backups WHERE id=?1", [backup_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(err)?;
+    let g = db::get_game(&state.db.lock().unwrap(), game_id).map_err(err)?;
+    let system = g.system.clone().ok_or("No system set: pick one in the game panel")?;
+    let files = saves::walk(Path::new(&dir));
+    if files.is_empty() {
+        return Err(format!("The backup folder is empty or gone: {dir}"));
+    }
+    // Safety copy of the console's current saves for this game.
+    let all = saves::console_files(&s, &system).await?;
+    let current = saves::files_for(&all, &g.file_name);
+    backup_game(&state, &s, device, &g, &current, "before restore").await?;
+    let mut made = std::collections::HashSet::new();
+    for (remote, local) in &files {
+        let parent = remote.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default();
+        let mut acc = String::new();
+        for part in parent.split('/') {
+            acc = if acc.is_empty() { part.to_string() } else { format!("{acc}/{part}") };
+            if acc.contains('/') && made.insert(acc.clone()) {
+                s.mkdir(&acc).await?;
+            }
+        }
+        let data = std::fs::read(local).map_err(|e| format!("{}: {e}", local.display()))?;
+        s.put_bytes(remote, data).await?;
+    }
+    Ok(files.len())
+}
+
+#[tauri::command]
+fn delete_save_backup(state: State<AppState>, backup_id: i64) -> Res<()> {
+    let conn = state.db.lock().unwrap();
+    let dir: String = conn.query_row("SELECT dir FROM save_backups WHERE id=?1", [backup_id], |r| r.get(0)).map_err(err)?;
+    let root = state.data_dir.join("save-backups");
+    if Path::new(&dir).starts_with(&root) {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    conn.execute("DELETE FROM save_backups WHERE id=?1", [backup_id]).map_err(err)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn save_backup_dir(state: State<AppState>, backup_id: i64) -> Res<String> {
+    state.db.lock().unwrap().query_row("SELECT dir FROM save_backups WHERE id=?1", [backup_id], |r| r.get(0)).map_err(err)
+}
+
 /// Search the libretro catalogs of a system, for picking a cover by hand.
 #[tauri::command]
 async fn catalog_search(state: State<'_, AppState>, system: String, query: String) -> Res<Vec<scrape::CatalogHit>> {
@@ -635,6 +830,11 @@ pub fn run() {
             scrape_games,
             catalog_search,
             apply_catalog_cover,
+            backup_saves,
+            list_save_backups,
+            restore_saves,
+            delete_save_backup,
+            save_backup_dir,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
