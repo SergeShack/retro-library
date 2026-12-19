@@ -277,7 +277,7 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
                 continue;
             }
             let Some(sys) = detect_system(root, path, &ext) else {
-                // Folder isn't a TortOS system (DOS, NDS, PSP, Xbox…) and the
+                // Folder isn't a TortOS system (DOS, PSP, Xbox…) and the
                 // extension alone can't tell: leave it out.
                 res.skipped_unknown += 1;
                 continue;
@@ -403,8 +403,8 @@ mod tests {
         fs::create_dir_all(tmp.join("xbox/KOTOR")).unwrap();
         fs::write(tmp.join("xbox/Jade Empire.iso"), b"x").unwrap();
         fs::write(tmp.join("xbox/KOTOR/kotor.mds"), b"x").unwrap();
-        fs::create_dir_all(tmp.join("NDS")).unwrap();
-        fs::write(tmp.join("NDS/Moon.zip"), b"x").unwrap();
+        fs::create_dir_all(tmp.join("PSP")).unwrap();
+        fs::write(tmp.join("PSP/Moon.iso"), b"x").unwrap();
         let mut c = crate::db::open(Path::new(":memory:")).unwrap();
         let r = scan(&mut c, &[tmp.clone()]).unwrap();
         assert_eq!(r.found, 6, "{r:?}");

@@ -46,6 +46,8 @@ pub const SYSTEMS: &[System] = &[
     sys!("Neo Geo Pocket Color", "Neo Geo Pocket Color", "NGPC", "#00AA4F", ["ngp", "ngc", "ngpc", "npc", "zip"], ["ngpc", "neogeopocketcolor"]),
     sys!("Dreamcast", "Dreamcast", "DC", "#F2906C", ["chd", "cdi", "gdi", "cue", "m3u"], ["dreamcast", "dc"]),
     sys!("Game Boy Advance", "Game Boy Advance", "GBA", "#6B5BD6", ["gba", "agb", "zip"], ["gba", "gameboyadvance"]),
+    // Not a TortOS system; Android handhelds (companion) run it.
+    sys!("Nintendo DS", "NDS", "NDS", "#A7A9AC", ["nds", "dsi"], ["ds", "nintendods", "ndsi"]),
     // Android games installed on a handheld; imported from the companion app, never scanned.
     sys!("Android", "Android", "ANDROID", "#3DDC84", [], []),
 ];

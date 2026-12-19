@@ -15,7 +15,11 @@ import java.io.File
  */
 class VirtualFs(private val cfg: Config) {
 
-    data class Config(val romsRoot: File, val savesDir: File, val statesDir: File, val biosDir: File)
+    data class Config(
+        val romsRoot: File, val savesDir: File, val statesDir: File, val biosDir: File,
+        /** DraStic's folder (Nintendo DS saves live there instead of RetroArch). */
+        val drasticDir: File? = null,
+    )
 
     data class Entry(val name: String, val path: String, val dir: Boolean, val size: Long)
 
@@ -44,6 +48,7 @@ class VirtualFs(private val cfg: Config) {
             "Neo Geo Pocket Color" to listOf("ngpc"),
             "Dreamcast" to listOf("dreamcast", "dc"),
             "Game Boy Advance" to listOf("gba", "gameboyadvance"),
+            "NDS" to listOf("nds", "ds", "nintendods"),
         )
 
         fun stem(name: String): String = name.substringBeforeLast('.', name)
@@ -92,9 +97,10 @@ class VirtualFs(private val cfg: Config) {
         return out
     }
 
-    private fun owns(kind: String, file: String, stems: Set<String>): Boolean {
+    private fun owns(kind: String, file: String, stems: Set<String>, ds: Boolean = false): Boolean {
         if (file.endsWith(".part")) return false
-        val marker = if (kind == "states") ".state" else "."
+        // DraStic: backup/<stem>.dsv, savestates/<stem>_<n>.dss
+        val marker = if (kind == "states") (if (ds) "_" else ".state") else "."
         // Longest stem first is not needed: any ROM that owns it is enough for the filter.
         var i = file.indexOf(marker)
         while (i > 0) {
@@ -104,7 +110,12 @@ class VirtualFs(private val cfg: Config) {
         return false
     }
 
-    private fun raRoot(kind: String) = if (kind == "saves") cfg.savesDir else cfg.statesDir
+    private fun usesDrastic(system: String?) = system == "NDS" && cfg.drasticDir?.isDirectory == true
+
+    /** Where saves or states of a system live: DraStic for DS when it is installed, else RetroArch. */
+    private fun raRoot(kind: String, system: String? = null): File =
+        if (usesDrastic(system)) File(cfg.drasticDir, if (kind == "saves") "backup" else "savestates")
+        else if (kind == "saves") cfg.savesDir else cfg.statesDir
 
     /** Real file for a path. Null when the path is virtual (a listing only). */
     fun real(path: String, forWrite: Boolean = false): File? {
@@ -122,7 +133,7 @@ class VirtualFs(private val cfg: Config) {
             }
             "bios" -> s.drop(1).fold(cfg.biosDir) { f, p -> File(f, p) }
             "saves", "states" -> {
-                val root = raRoot(s[0])
+                val root = raRoot(s[0], if (s.size >= 3) systemOf(s[1]) else null)
                 when {
                     s.size == 1 -> root
                     s.size == 2 && systemOf(s[1]) != null -> null // virtual system folder
@@ -147,7 +158,8 @@ class VirtualFs(private val cfg: Config) {
             if (s.size == 2) {
                 val sys = systemOf(s[1]) ?: return null
                 val stems = romStems(sys)
-                return raFiles(raRoot(kind)).filter { owns(kind, it.name, stems) }
+                val ds = usesDrastic(sys)
+                return raFiles(raRoot(kind, sys)).filter { owns(kind, it.name, stems, ds) }
                     .distinctBy { it.name }
                     .map { Entry(it.name, "$kind/$sys/${it.name}", false, it.length()) }
                     .sortedBy { it.name.lowercase() }
@@ -168,7 +180,7 @@ class VirtualFs(private val cfg: Config) {
         if (s.isEmpty()) return true
         if (s[0] in listOf("saves", "states")) {
             if (s.size <= 2) return true // virtual
-            raRoot(s[0]).mkdirs(); return true
+            raRoot(s[0], systemOf(s[1])).mkdirs(); return true
         }
         val d = real(path, forWrite = true) ?: return false
         return d.isDirectory || d.mkdirs()

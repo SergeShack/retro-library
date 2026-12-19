@@ -52,6 +52,7 @@ object Paths {
             savesDir = raDir(ra, cfg, "savefile_directory", "saves"),
             statesDir = raDir(ra, cfg, "savestate_directory", "states"),
             biosDir = raDir(ra, cfg, "system_directory", "system"),
+            drasticDir = File(Environment.getExternalStorageDirectory(), "DraStic"),
         )
     }
 
@@ -59,7 +60,8 @@ object Paths {
         val d = detect(ctx)
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         fun f(key: String, def: File) = p.getString(key, null)?.takeIf { it.isNotBlank() }?.let { File(it) } ?: def
-        return VirtualFs.Config(f("roms", d.romsRoot), f("saves", d.savesDir), f("states", d.statesDir), f("bios", d.biosDir))
+        return VirtualFs.Config(f("roms", d.romsRoot), f("saves", d.savesDir), f("states", d.statesDir), f("bios", d.biosDir),
+            f("drastic", d.drasticDir!!))
     }
 
     fun save(ctx: Context, c: VirtualFs.Config) {
@@ -68,6 +70,7 @@ object Paths {
             .putString("saves", c.savesDir.absolutePath)
             .putString("states", c.statesDir.absolutePath)
             .putString("bios", c.biosDir.absolutePath)
+            .putString("drastic", c.drasticDir?.absolutePath)
             .apply()
     }
 

@@ -29,6 +29,7 @@ pub fn catalogs(folder: &str) -> &'static [&'static str] {
         "Game Boy" => &["Nintendo - Game Boy"],
         "Game Boy Color" => &["Nintendo - Game Boy Color"],
         "Game Boy Advance" => &["Nintendo - Game Boy Advance"],
+        "NDS" => &["Nintendo - Nintendo DS"],
         "Genesis" => &["Sega - Mega Drive - Genesis", "Sega - Mega-CD - Sega CD", "Sega - 32X"],
         "Sega CD" => &["Sega - Mega-CD - Sega CD"],
         "32X" => &["Sega - 32X"],

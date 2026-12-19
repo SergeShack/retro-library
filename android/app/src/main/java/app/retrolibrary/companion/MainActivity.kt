@@ -3,8 +3,8 @@ package app.retrolibrary.companion
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -13,80 +13,125 @@ import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
 
 class MainActivity : Activity() {
+    private lateinit var columns: LinearLayout
+    private lateinit var led: LedBar
+    private lateinit var state: TextView
     private lateinit var addr: TextView
     private lateinit var pin: TextView
     private lateinit var toggle: Button
     private lateinit var access: Button
     private lateinit var logView: TextView
     private val fields = LinkedHashMap<String, EditText>()
-
-    private val bg = Color.rgb(0x16, 0x19, 0x1d)
-    private val steel = Color.rgb(0xb8, 0xc0, 0xc8)
-    private val amber = Color.rgb(0xe8, 0xa3, 0x3d)
+    private val fieldLabels = HashMap<String, Pair<TextView, String>>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val pad = dp(16)
-        val col = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-            setBackgroundColor(bg)
-        }
-        col.addView(label("RETRO LIBRARY COMPANION", 13f, steel).apply { letterSpacing = 0.15f })
-        col.addView(label("In Retro Library, open the console pill, pick a TortOS-type console and enter:", 14f, steel).apply {
-            setPadding(0, dp(8), 0, dp(8))
+
+        val link = panel()
+        state = title("", 12f, Ui.HINT)
+        link.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(title("Link", 17f, Ui.ACCENT), LinearLayout.LayoutParams(0, WRAP, 1f))
+            addView(state)
         })
-        addr = label("—", 30f, Color.WHITE).apply { typeface = Typeface.MONOSPACE }
-        pin = label("", 30f, amber).apply { typeface = Typeface.MONOSPACE }
-        col.addView(addr); col.addView(pin)
+        link.addView(text("In Retro Library open Console, pick this handheld and enter:", 14f, Ui.HINT), gap(6))
+        addr = lcdText(20f, Ui.LCD_TEXT).apply { isSingleLine = true }
+        pin = lcdText(20f, Ui.ACCENT).apply { isSingleLine = true }
+        link.addView(LinearLayout(this).apply {
+            addView(readout("Address", addr), LinearLayout.LayoutParams(0, WRAP, 2.4f).apply { marginEnd = dp(8) })
+            addView(readout("PIN", pin), LinearLayout.LayoutParams(0, WRAP, 1f))
+        }, gap(10))
+        led = LedBar(this)
+        link.addView(led, gap(12))
+        toggle = KeyButton(this, "Start", true) { toggleServer() }
+        access = KeyButton(this, "Allow file access", false) { askAccess() }
+        link.addView(buttonRow(toggle, access), gap(12))
 
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(12), 0, dp(12)) }
-        toggle = Button(this).apply { setOnClickListener { toggleServer() } }
-        access = Button(this).apply { text = "Allow file access"; setOnClickListener { askAccess() } }
-        row.addView(toggle); row.addView(access)
-        col.addView(row)
-
-        col.addView(label("FOLDERS", 13f, steel).apply { setPadding(0, dp(8), 0, dp(4)) })
+        val folders = panel()
+        folders.addView(title("Folders", 17f, Ui.ACCENT))
         val cfg = Paths.load(this)
-        for ((key, title, value) in listOf(
+        for ((key, name, value) in listOf(
             Triple("roms", "ROMs (one folder per system)", cfg.romsRoot),
             Triple("saves", "RetroArch saves", cfg.savesDir),
             Triple("states", "RetroArch states", cfg.statesDir),
             Triple("bios", "RetroArch system / BIOS", cfg.biosDir),
+            Triple("drastic", "DraStic (Nintendo DS saves)", cfg.drasticDir ?: File("")),
         )) {
-            col.addView(label(title, 12f, steel))
+            val l = caption(name)
+            fieldLabels[key] = l to name
+            folders.addView(l, gap(10))
             val e = EditText(this).apply {
-                setText(value.absolutePath)
-                setTextColor(Color.WHITE)
+                setText(value.path)
+                typeface = Ui.body(this@MainActivity)
+                setTextColor(Ui.LCD_TEXT)
                 textSize = 14f
                 isSingleLine = true
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                background = LcdDrawable(resources.displayMetrics.density)
+                includeFontPadding = false
+                setPadding(dp(10), dp(9), dp(10), dp(9))
             }
             fields[key] = e
-            col.addView(e)
+            folders.addView(e, gap(4))
         }
-        val prow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        prow.addView(Button(this).apply { text = "Save folders"; setOnClickListener { saveFolders() } })
-        prow.addView(Button(this).apply { text = "Detect again"; setOnClickListener { redetect() } })
-        col.addView(prow)
+        folders.addView(buttonRow(
+            KeyButton(this, "Save folders", true) { saveFolders() },
+            KeyButton(this, "Detect again", false) { redetect() }), gap(12))
 
-        col.addView(label("LOG", 13f, steel).apply { setPadding(0, dp(12), 0, dp(4)) })
-        logView = label("", 12f, steel).apply { typeface = Typeface.MONOSPACE }
-        col.addView(logView)
+        val log = panel()
+        log.addView(title("Log", 17f, Ui.ACCENT))
+        logView = lcdText(12f, Ui.OK).apply { minLines = 4 }
+        log.addView(logView, gap(8))
 
-        setContentView(ScrollView(this).apply { setBackgroundColor(bg); addView(col) })
+        columns = LinearLayout(this)
+        val first = column(link, log)
+        val second = column(folders)
+        columns.addView(first); columns.addView(second)
+        arrange(resources.configuration)
+
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(title("▶ Retro Library Companion", 20f, Ui.ACCENT).apply {
+                background = SteelDrawable(resources.displayMetrics.density, 0f)
+                setPadding(dp(22), dp(14), dp(22), dp(14))
+            })
+            addView(columns.apply { setPadding(dp(6), dp(6), dp(6), dp(6)) })
+        }
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Ui.BG)
+            addView(ScrollView(this@MainActivity).apply { isFillViewport = true; addView(page) })
+        }
+        if (savedInstanceState == null) root.addView(BootDoors(this).apply { open() })
+        setContentView(root)
+        toggle.requestFocus()
 
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         if (Build.VERSION.SDK_INT < 30) requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE,
             Manifest.permission.WRITE_EXTERNAL_STORAGE), 2)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        arrange(newConfig)
+    }
+
+    /** Two columns when there is room (landscape handhelds), one otherwise. */
+    private fun arrange(c: Configuration) {
+        val wide = c.screenWidthDp >= 600
+        columns.orientation = if (wide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        for (i in 0 until columns.childCount) columns.getChildAt(i).layoutParams =
+            if (wide) LinearLayout.LayoutParams(0, WRAP, 1f) else LinearLayout.LayoutParams(MATCH, WRAP)
     }
 
     override fun onResume() {
@@ -145,6 +190,7 @@ class MainActivity : Activity() {
             File(fields["saves"]!!.text.toString().trim()),
             File(fields["states"]!!.text.toString().trim()),
             File(fields["bios"]!!.text.toString().trim()),
+            fields["drastic"]!!.text.toString().trim().takeIf { it.isNotEmpty() }?.let { File(it) },
         ))
         ServerService.addLog("Folders saved")
         restartIfRunning()
@@ -157,30 +203,75 @@ class MainActivity : Activity() {
         fields["saves"]!!.setText(c.savesDir.absolutePath)
         fields["states"]!!.setText(c.statesDir.absolutePath)
         fields["bios"]!!.setText(c.biosDir.absolutePath)
+        fields["drastic"]!!.setText(c.drasticDir?.absolutePath ?: "")
         ServerService.addLog("Folders detected again")
         restartIfRunning()
     }
 
     private fun refresh() {
         val s = ServerService.server
-        if (s == null) {
-            addr.text = "Server is off"
-            pin.text = ""
-            toggle.text = "Start"
-        } else {
-            addr.text = ServerService.address() ?: "No Wi-Fi"
-            pin.text = "PIN  ${s.pin}"
-            toggle.text = "Stop"
-        }
+        led.on = s != null
+        state.text = if (s == null) "● OFF" else "● ON"
+        state.setTextColor(if (s == null) Ui.HINT else Ui.OK)
+        addr.text = if (s == null) "Server is off" else ServerService.address() ?: "No Wi-Fi"
+        pin.text = s?.pin ?: "----"
+        toggle.text = if (s == null) "Start" else "Stop"
         access.visibility = if (hasAccess()) View.GONE else View.VISIBLE
-        val missing = fields.filter { (_, e) -> !File(e.text.toString().trim()).isDirectory }.keys
-        val warn = if (missing.isEmpty()) "" else "Folder not found: ${missing.joinToString()}\n\n"
-        logView.text = warn + synchronized(ServerService.log) { ServerService.log.joinToString("\n") }
+        for ((key, e) in fields) {
+            val (l, name) = fieldLabels[key]!!
+            // DraStic is optional: no warning without it.
+            val found = key == "drastic" || File(e.text.toString().trim()).isDirectory
+            l.text = if (found) name else "$name: not found"
+            l.setTextColor(if (found) Ui.LABEL else Ui.ERR)
+        }
+        logView.text = synchronized(ServerService.log) { ServerService.log.joinToString("\n") }
     }
 
-    private fun label(t: String, size: Float, color: Int) = TextView(this).apply {
-        text = t; textSize = size; setTextColor(color); gravity = Gravity.START
+    private fun panel() = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = SteelDrawable(resources.displayMetrics.density, dp(6).toFloat())
+        setPadding(dp(20), dp(16), dp(20), dp(18))
+    }
+
+    private fun column(vararg panels: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        for (v in panels) addView(v, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(6), dp(6), dp(6), dp(6)) })
+    }
+
+    private fun buttonRow(vararg buttons: View) = LinearLayout(this).apply {
+        for (b in buttons) addView(b, LinearLayout.LayoutParams(0, WRAP, 1f))
+    }
+
+    private fun gap(top: Int) = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(top) }
+
+    private fun text(t: String, size: Float, color: Int) = TextView(this).apply {
+        text = t; textSize = size; setTextColor(color); typeface = Ui.body(this@MainActivity)
+        setShadowLayer(1f, 0f, dp(1).toFloat(), Color.BLACK)
+    }
+
+    private fun title(t: String, size: Float, color: Int) = text(t, size, color).apply {
+        typeface = Ui.title(this@MainActivity); letterSpacing = .08f; isAllCaps = true
+    }
+
+    private fun caption(t: String) = title(t, 11f, Ui.LABEL)
+
+    private fun readout(name: String, value: TextView) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        addView(caption(name)); addView(value, gap(4))
+    }
+
+    private fun lcdText(size: Float, color: Int) = text("", size, color).apply {
+        typeface = Ui.bold(this@MainActivity)
+        background = LcdDrawable(resources.displayMetrics.density)
+        includeFontPadding = false
+        setPadding(dp(12), dp(9), dp(12), dp(9))
+        setShadowLayer(dp(5).toFloat(), 0f, 0f, color and 0x66FFFFFF)
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private companion object {
+        const val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
+        const val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
+    }
 }

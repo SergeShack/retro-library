@@ -35,6 +35,14 @@ pub fn owns_save(name: &str, rom_file: &str) -> bool {
 
 /// Does a file in `states/<system>/` belong to this ROM?
 pub fn owns_state(name: &str, rom_file: &str) -> bool {
+    // DraStic (Nintendo DS on Android): <stem>_<n>.dss, plus its screenshot
+    let ds = format!("{}_", stem(rom_file));
+    if let Some(rest) = name.strip_prefix(&ds) {
+        let num = rest.split('.').next().unwrap_or("");
+        if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) && rest.contains(".dss") {
+            return true;
+        }
+    }
     // RetroArch (Android companion): <stem>.state, .state1, .state.auto, .state1.png
     let ra = format!("{}.state", stem(rom_file));
     if name.starts_with(&ra) && !name.ends_with(".part") {
@@ -223,6 +231,9 @@ mod tests {
 
     #[test]
     fn ownership() {
+        assert!(owns_state("Pokemon Black (USA)_0.dss", "Pokemon Black (USA).nds"));
+        assert!(owns_state("Pokemon Black (USA)_3.dss.bmp", "Pokemon Black (USA).nds"));
+        assert!(!owns_state("Pokemon Black (USA)_x.dss", "Pokemon Black (USA).nds"));
         // RetroArch names (Android companion)
         assert!(owns_state("Super Metroid (USA).state", "Super Metroid (USA).sfc"));
         assert!(owns_state("Super Metroid (USA).state1", "Super Metroid (USA).sfc"));
