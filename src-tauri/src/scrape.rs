@@ -77,9 +77,10 @@ pub fn norm(s: &str) -> String {
 fn name_tags(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = s;
-    while let Some(a) = rest.find('(') {
+    while let Some(a) = rest.find(['(', '[']) {
+        let close = if rest[a..].starts_with('(') { ')' } else { ']' };
         let after = &rest[a + 1..];
-        let Some(b) = after.find(')') else { break };
+        let Some(b) = after.find(close) else { break };
         for part in after[..b].split(',') {
             let t: String = part
                 .chars()
@@ -91,12 +92,19 @@ fn name_tags(s: &str) -> Vec<String> {
             if t.is_empty() {
                 continue;
             }
+            // TOSEC writes "Disc 1 of 2"; Redump writes "Disc 1".
+            let t = match t.split_once(" of ") {
+                Some((d, _)) if d.starts_with("disc ") => d.to_string(),
+                _ => t,
+            };
             out.push(
                 match t.as_str() {
-                    "us" => "usa",
-                    "eu" => "europe",
-                    "jp" => "japan",
+                    "us" | "u" => "usa",
+                    "eu" | "e" | "gb" | "uk" => "europe",
+                    "jp" | "j" => "japan",
                     "world" => "usa",
+                    "gdi disc" => "gdi",
+                    "nod disc" => "nod",
                     x => x,
                 }
                 .to_string(),
@@ -132,22 +140,54 @@ pub fn tag_score(want: &str, cand: &str) -> i32 {
     score
 }
 
-/// Exact name wins; otherwise the best-scoring candidate whose normalized title matches.
+/// Looser keys, tried in order only when the stricter ones found nothing:
+/// 1. TortOS's own rule (parenthesized tags dropped),
+/// 2. also [bracketed] dump flags and a TOSEC " - (Disc 1 of 2)" tail,
+/// 3. the same without spaces ("Sim City 2000" = "SimCity 2000"),
+/// 4. only the title before " - " ("Vampire Savior - The Lord of Vampire").
+fn match_keys(s: &str) -> [String; 4] {
+    let k1 = norm(s);
+    let no_brackets: String = {
+        let mut out = String::new();
+        let mut depth = 0;
+        for c in s.chars() {
+            match c {
+                '[' => depth += 1,
+                ']' if depth > 0 => depth -= 1,
+                _ if depth == 0 => out.push(c),
+                _ => {}
+            }
+        }
+        out
+    };
+    let k2 = norm(&no_brackets);
+    let k3: String = k2.chars().filter(|c| *c != ' ').collect();
+    let head = no_brackets.split(" - ").next().unwrap_or(&no_brackets);
+    let k4: String = norm(head).chars().filter(|c| *c != ' ').collect();
+    [k1, k2, k3, k4]
+}
+
+/// Exact name wins; otherwise the best-scoring candidate whose title matches
+/// under the strictest key that finds anything.
 pub fn best_match<'a, I: IntoIterator<Item = &'a String>>(base: &str, names: I) -> Option<&'a String> {
-    let nb = norm(base);
-    let mut best: Option<(&String, i32)> = None;
+    let want = match_keys(base);
+    let mut best: [Option<(&String, i32)>; 4] = [None; 4];
     for cand in names {
         if cand == base {
             return Some(cand);
         }
-        if !nb.is_empty() && norm(cand) == nb {
-            let sc = tag_score(base, cand);
-            if best.map(|(_, b)| sc > b).unwrap_or(true) {
-                best = Some((cand, sc));
+        let keys = match_keys(cand);
+        for t in 0..4 {
+            if !want[t].is_empty() && keys[t] == want[t] {
+                let sc = tag_score(base, cand);
+                if best[t].map(|(_, b)| sc > b).unwrap_or(true) {
+                    best[t] = Some((cand, sc));
+                }
+                break; // the strictest tier this candidate reaches
             }
         }
     }
-    best.map(|(c, _)| c)
+    best.iter().flatten().next().map(|(c, _)| *c)
 }
 
 /// libretro files covers under the game name with these characters replaced.
@@ -457,6 +497,35 @@ mod tests {
         assert!(best_match("Gradius (USA)", &names).is_none());
         let w: Vec<String> = vec!["Tetris (Japan)".into(), "Tetris (World) (Rev 1)".into()];
         assert_eq!(best_match("Tetris (USA)", &w).unwrap(), "Tetris (World) (Rev 1)");
+    }
+
+    #[test]
+    fn looser_names() {
+        let names: Vec<String> = [
+            "Command _ Conquer (Disc 1) (USA)",
+            "Command _ Conquer (Europe) (En,Fr,De) (Disc 1) (GDI)",
+            "Command _ Conquer (Europe) (En,Fr,De) (Disc 2) (NOD)",
+            "Command _ Conquer (USA) (Disc 1) (GDI Disc)",
+            "SimCity 2000 (Europe)",
+            "SimCity 2000 (USA)",
+            "Vampire Savior (Japan)",
+            "Vampire Hunter (Japan)",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let m = |b: &str| best_match(b, &names).map(|s| s.as_str());
+        assert_eq!(
+            m("Command & Conquer (1996)(Virgin Interactive Europe)(GB) - (Disc 1 of 2) [GDI]"),
+            Some("Command _ Conquer (Europe) (En,Fr,De) (Disc 1) (GDI)")
+        );
+        assert_eq!(
+            m("Command & Conquer (1996)(Virgin Interactive Europe)(GB) - (Disc 2 of 2) [NOD]"),
+            Some("Command _ Conquer (Europe) (En,Fr,De) (Disc 2) (NOD)")
+        );
+        assert_eq!(m("Sim City 2000 (1995)(Sega)(EU)"), Some("SimCity 2000 (Europe)"));
+        assert_eq!(m("Vampire Savior - The Lord of Vampire (Japan)"), Some("Vampire Savior (Japan)"));
+        assert_eq!(m("Policenauts_SegaSat_D1"), None);
     }
 
     #[test]
