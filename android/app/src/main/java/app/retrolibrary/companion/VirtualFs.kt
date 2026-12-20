@@ -19,9 +19,14 @@ class VirtualFs(private val cfg: Config) {
         val romsRoot: File, val savesDir: File, val statesDir: File, val biosDir: File,
         /** DraStic's folder (Nintendo DS saves live there instead of RetroArch). */
         val drasticDir: File? = null,
+        /** The GBA DS emulator is installed: it reads <rom>.sav next to the ROM. */
+        val gbaDs: Boolean = false,
     )
 
-    data class Entry(val name: String, val path: String, val dir: Boolean, val size: Long)
+    data class Entry(val name: String, val path: String, val dir: Boolean, val size: Long, val mtime: Long = 0)
+
+    /** A file an emulator here reads its save from. */
+    data class Place(val name: String, val app: String, val file: File)
 
     class BadPath(msg: String) : Exception(msg)
 
@@ -117,6 +122,50 @@ class VirtualFs(private val cfg: Config) {
         if (usesDrastic(system)) File(cfg.drasticDir, if (kind == "saves") "backup" else "savestates")
         else if (kind == "saves") cfg.savesDir else cfg.statesDir
 
+    /** Saves emulators keep next to the ROM (GBA DS, melonDS): <stem>.sav. */
+    private fun sideSaves(sys: String, stems: Set<String>): List<File> =
+        romDir(sys)?.listFiles()?.filter { it.isFile && it.name.endsWith(".sav", true) && owns("saves", it.name, stems) } ?: emptyList()
+
+    /**
+     * Folder RetroArch uses for a system. It usually sorts saves by core ("saves/VBA Next/"), and a file
+     * anywhere else is ignored, so go by where this system's files already are. Null when unknown.
+     */
+    private fun coreDir(kind: String, sys: String): File? {
+        val root = raRoot(kind, sys)
+        if (usesDrastic(sys)) return root
+        val stems = romStems(sys)
+        fun used(k: String): File? = raRoot(k).listFiles()?.filter { it.isDirectory }?.mapNotNull { d ->
+            d.listFiles()?.filter { it.isFile && owns(k, it.name, stems) }?.maxOfOrNull { it.lastModified() }?.let { d to it }
+        }?.maxByOrNull { it.second }?.first
+        used(kind)?.let { return it }
+        // Saves and states are sorted the same way.
+        used(if (kind == "saves") "states" else "saves")?.let { return File(root, it.name) }
+        val files = root.listFiles() ?: return root
+        return if (files.none { it.isDirectory } || files.any { it.isFile && owns(kind, it.name, stems) }) root else null
+    }
+
+    private fun existing(root: File, name: String) = raFiles(root).filter { it.name == name }.maxByOrNull { it.lastModified() }
+
+    /** Where a save (or state) of this game has to go to be picked up, and why a place is missing. */
+    fun places(kind: String, system: String, stem: String): Pair<List<Place>, String?> {
+        val sys = systemOf(system) ?: return emptyList<Place>() to "unknown system"
+        segments(stem).let { if (it.size != 1) throw BadPath("bad name") }
+        val out = ArrayList<Place>()
+        var note: String? = null
+        val drastic = usesDrastic(sys)
+        val name = if (kind == "states") "$stem.state" else if (drastic) "$stem.dsv" else "$stem.srm"
+        val f = existing(raRoot(kind, sys), name) ?: coreDir(kind, sys)?.let { File(it, name) }
+        if (f != null) out += Place(name, if (drastic) "DraStic" else "RetroArch", f)
+        else note = "RetroArch keeps saves in a folder per core and has none for this system yet. " +
+            "Start any game of this system in RetroArch once, quit it, and try again."
+        if (kind == "saves" && !drastic) {
+            val side = romDir(sys)?.let { File(it, "$stem.sav") }
+            if (side != null && (side.isFile || (cfg.gbaDs && sys == "Game Boy Advance")))
+                out += Place(side.name, if (cfg.gbaDs && sys == "Game Boy Advance") "GBA DS" else "next to the ROM", side)
+        }
+        return out to note
+    }
+
     /** Real file for a path. Null when the path is virtual (a listing only). */
     fun real(path: String, forWrite: Boolean = false): File? {
         val s = segments(path)
@@ -139,7 +188,10 @@ class VirtualFs(private val cfg: Config) {
                     s.size == 2 && systemOf(s[1]) != null -> null // virtual system folder
                     else -> {
                         val name = s.last()
-                        raFiles(root).firstOrNull { it.name == name } ?: File(root, name)
+                        val sys = if (s.size >= 3) systemOf(s[1]) else null
+                        existing(root, name)
+                            ?: if (sys != null && s[0] == "saves" && name.endsWith(".sav", true) && romDir(sys) != null) File(romDir(sys), name)
+                            else File((if (sys != null && forWrite) coreDir(s[0], sys) else null) ?: root, name)
                     }
                 }
             }
@@ -159,9 +211,10 @@ class VirtualFs(private val cfg: Config) {
                 val sys = systemOf(s[1]) ?: return null
                 val stems = romStems(sys)
                 val ds = usesDrastic(sys)
-                return raFiles(raRoot(kind, sys)).filter { owns(kind, it.name, stems, ds) }
+                val side = if (kind == "saves") sideSaves(sys, stems) else emptyList()
+                return (raFiles(raRoot(kind, sys)).filter { owns(kind, it.name, stems, ds) }.sortedByDescending { it.lastModified() } + side)
                     .distinctBy { it.name }
-                    .map { Entry(it.name, "$kind/$sys/${it.name}", false, it.length()) }
+                    .map { Entry(it.name, "$kind/$sys/${it.name}", false, it.length(), it.lastModified() / 1000) }
                     .sortedBy { it.name.lowercase() }
             }
             return null
@@ -172,7 +225,7 @@ class VirtualFs(private val cfg: Config) {
         val prefix = s.joinToString("/")
         return (d.listFiles() ?: return emptyList()).filter { !it.name.endsWith(".part") }
             .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
-            .map { Entry(it.name, "$prefix/${it.name}", it.isDirectory, if (it.isFile) it.length() else 0) }
+            .map { Entry(it.name, "$prefix/${it.name}", it.isDirectory, if (it.isFile) it.length() else 0, it.lastModified() / 1000) }
     }
 
     fun mkdir(path: String): Boolean {

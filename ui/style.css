@@ -401,3 +401,12 @@ button.danger:hover:not(:disabled) { color: #ffb4a3; }
 .app-row.have { opacity: .5; }
 .app-pkg { font-size: 11px; opacity: .6; }
 .dlg label.check { display: flex; gap: 8px; align-items: center; text-transform: none; letter-spacing: 0; font: 500 13px "Chakra Petch", sans-serif; }
+
+/* ---------- putting saves on a console ---------- */
+.xfer-list { max-height: 46vh; overflow-y: auto; display: grid; gap: 8px; }
+.xfer-item { background: #0005; border: 1px solid #000; border-radius: 4px; padding: 8px 10px; }
+.xfer-item p { margin: 6px 0 0; }
+.xfer-from { opacity: .65; font-size: 12px; }
+.xfer-file { display: flex; gap: 8px; margin-top: 6px; font-size: 12px; overflow-wrap: anywhere; user-select: text; }
+.xfer-tag { flex: none; width: 54px; text-align: center; border-radius: 3px; background: #ffffff1a; align-self: flex-start; }
+.xfer-tag.del, .xfer-err { color: #ff8a6a; }

@@ -27,6 +27,9 @@ pub struct Entry {
     pub dir: bool,
     #[serde(default)]
     pub size: u64,
+    /// Unix seconds; only the companion sends it.
+    #[serde(default)]
+    pub mtime: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -199,6 +202,23 @@ impl Session {
     }
 
     /// Installed Android apps, from the Retro Library companion. None on a TortOS console.
+    /// Is this the Android companion? TortOS has no /api/info and answers with an error status.
+    pub async fn is_companion(&self) -> Result<bool, String> {
+        let resp = self
+            .client
+            .get(self.url("info", ""))
+            .header(COOKIE, &self.cookie)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Ok(false);
+        }
+        let body = resp.text().await.map_err(|e| e.to_string())?;
+        Ok(serde_json::from_str::<serde_json::Value>(&body).map_or(false, |v| v["kind"] == "retrolibrary-companion"))
+    }
+
     pub async fn apps(&self) -> Result<Option<Vec<App>>, String> {
         match self.get_api("apps", "").await? {
             None => Ok(None),

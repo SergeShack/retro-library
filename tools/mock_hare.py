@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Tiny stand-in for TortOS "Over The Hare" for local testing.
 
-    python tools/mock_hare.py [port] [sdcard_dir]   (PIN is 1234)
+    python tools/mock_hare.py [port] [sdcard_dir] [--companion | --old-companion]   (PIN is 1234)
+
+With --companion it answers like the Android app: /api/info and /api/saveplace
+(a handheld with RetroArch's VBA Next and GBA DS); --old-companion lacks saveplace.
 
 Mirrors the bits the app uses: /api/auth, list, file (GET/PUT, Content-Length
 only, no chunked), mkdir. roms/ -> <dir>/Roms, states/ -> <dir>/.userdata/shared/.tortos
@@ -11,6 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
 ROOT = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "mock-sdcard")
+COMPANION = any(a.endswith("companion") for a in sys.argv)
+SAVEPLACE = "--companion" in sys.argv
 ROOTS = {"roms": "Roms", "saves": "Saves", "bios": "Bios", "states": ".userdata/shared/.tortos"}
 TOKEN = "t0ken"
 
@@ -83,6 +88,24 @@ class H(BaseHTTPRequestHandler):
         path, p, _ = self.parse()
         if not self.authed():
             return
+        if path == "/api/info" and COMPANION:
+            return self.reply(200, b'{"kind":"retrolibrary-companion","version":"mock","apps":false}', "application/json")
+        if path == "/api/saveplace" and SAVEPLACE:
+            kind, system, stem = p.split("/")
+            def place(name, app, dest):
+                f = resolve(f"{kind}/{system}/{name}")
+                there = os.path.isfile(f)
+                return {"name": name, "app": app, "dest": f"/storage/emulated/0/{dest}/{name}", "exists": there,
+                        "size": os.path.getsize(f) if there else 0, "mtime": 0}
+            if kind == "states":
+                places = [place(stem + ".state", "RetroArch", "RetroArch/states/VBA Next")]
+            else:
+                places = [place(stem + ".srm", "RetroArch", "RetroArch/saves/VBA Next")]
+                if system == "Game Boy Advance":
+                    places.append(place(stem + ".sav", "GBA DS", "Games/gba"))
+            return self.reply(200, json.dumps({"places": places, "note": None}).encode(), "application/json")
+        if path in ("/api/info", "/api/saveplace"):
+            return self.reply(404)
         d = resolve(p)
         if d is None:
             return self.reply(400)

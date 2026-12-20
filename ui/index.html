@@ -158,6 +158,20 @@
     </form>
   </dialog>
 
+  <dialog id="xfer-dlg">
+    <form method="dialog" class="dlg wide">
+      <h3 id="xfer-title">Put saves on the console</h3>
+      <p class="hint" id="xfer-sub"></p>
+      <label class="check" id="xfer-states-wrap"><input id="xfer-states" type="checkbox" /> Save states too</label>
+      <div id="xfer-list" class="xfer-list"></div>
+      <p class="hint">What is on the console now is backed up to this PC first, so this can be undone.</p>
+      <div class="row">
+        <button value="cancel">Cancel</button>
+        <button id="xfer-go" class="primary" type="button"><span class="lbl">Copy</span></button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="shot-dlg" title="Click to close">
     <img id="shot-img" alt="" />
     <p id="shot-cap"></p>

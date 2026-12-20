@@ -16,7 +16,7 @@ import java.util.concurrent.Executors
 /**
  * A small HTTP server speaking the Over The Hare API that Retro Library already uses for TortOS:
  * POST /api/auth (body = PIN) sets cookie `hare`; then /api/list, /api/file (GET/PUT),
- * /api/mkdir, /api/delete, all with ?p=<path>. Plus GET /api/info.
+ * /api/mkdir, /api/delete, all with ?p=<path>. Plus GET /api/info and /api/saveplace.
  *
  * Pure JVM (no Android classes), so it runs in desktop tests too.
  */
@@ -40,7 +40,7 @@ class HareServer(
     @Volatile var port: Int = 0; private set
 
     companion object {
-        const val VERSION = "0.1.0"
+        const val VERSION = "0.2.0"
         fun newPin(): String = (SecureRandom().nextInt(9000) + 1000).toString()
     }
 
@@ -194,7 +194,7 @@ class HareServer(
                     drain(r)
                     val list = fs.list(p) ?: return text(out, 404, "not found")
                     val entries = list.joinToString(",") {
-                        "{\"name\":${q(it.name)},\"path\":${q(it.path)},\"dir\":${it.dir},\"size\":${it.size}}"
+                        "{\"name\":${q(it.name)},\"path\":${q(it.path)},\"dir\":${it.dir},\"size\":${it.size},\"mtime\":${it.mtime}}"
                     }
                     json(out, "{\"path\":${q(VirtualFs.segments(p).joinToString("/"))},\"entries\":[$entries]}")
                 }
@@ -202,6 +202,17 @@ class HareServer(
                     "GET" -> { drain(r); getFile(p, out) }
                     "PUT" -> putFile(r, p, out)
                     else -> { drain(r); text(out, 405, "method") }
+                }
+                "/api/saveplace" -> { // p = saves/<system>/<rom stem> or states/...
+                    drain(r)
+                    val seg = VirtualFs.segments(p)
+                    if (seg.size != 3 || seg[0] !in listOf("saves", "states")) return text(out, 400, "bad path")
+                    val (places, note) = fs.places(seg[0], seg[1], seg[2])
+                    val items = places.joinToString(",") {
+                        "{\"name\":${q(it.name)},\"app\":${q(it.app)},\"dest\":${q(it.file.path)},\"exists\":${it.file.isFile}," +
+                            "\"size\":${it.file.length()},\"mtime\":${it.file.lastModified() / 1000}}"
+                    }
+                    json(out, "{\"places\":[$items],\"note\":${note?.let { q(it) } ?: "null"}}")
                 }
                 "/api/apps" -> {
                     drain(r)

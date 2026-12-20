@@ -615,6 +615,8 @@ function onCardMenu(e, g) {
       hint: con ? "" : "not connected" }),
     onCon && !apps ? mi(`Delete from ${con.device.name}${n}`, { icon: "trash", danger: true, onclick: () => removeFromConsole(ids) }) : null,
     apps ? null : mi(`Back up saves${n}`, { icon: "download", disabled: !con, onclick: () => backupSaves(ids) }),
+    apps ? null : mi(con ? `Put latest saves on ${con.device.name}${n}` : "Put latest saves on console", { icon: "upload", disabled: !con,
+      onclick: () => putLatestSaves(games) }),
     sep(),
     mi("Status", { icon: "chart", sub: state.info.statuses.map((s) =>
       mi(`${STATUS_ICONS[s]}  ${STATUS_LABELS[s]}`, { checked: status === s, onclick: () => patchGames(ids, { status: s }) })) }),
@@ -743,8 +745,8 @@ async function loadBackups(g, list) {
       el("div", { class: "when" },
         el("b", { text: fmtDate(b.created_at) }),
         el("span", { text: [b.device, what, fmtSize(b.bytes), b.note].filter(Boolean).join(" · "), title: b.files.join("\n") })),
-      ibtn("upload", { title: state.console ? `Restore to "${state.console.device.name}"` : "Connect a console first",
-        disabled: !state.console, onclick: () => restoreSaves(g, b) }),
+      ibtn("upload", { title: state.console ? `Put on "${state.console.device.name}"` : "Connect a console first",
+        disabled: !state.console, onclick: () => putSaves([{ g, b }]) }),
       ibtn("folder", { title: "Show backup folder",
         onclick: async () => T.opener.revealItemInDir(await call("save_backup_dir", { backupId: b.id })).catch((e) => toast(String(e), true)) }),
       ibtn("x", { class: "x", title: "Delete this backup",
@@ -772,20 +774,74 @@ async function backupSaves(ids) {
   }
 }
 
-async function restoreSaves(g, b) {
-  const ok = await T.dialog.ask(
-    `Copy the saves from ${fmtDate(b.created_at)} to "${state.console.device.name}"?\n\n` +
-    `What is on the console now for "${g.title}" is backed up first, so this can be undone.`,
-    { title: "Restore saves", kind: "warning", okLabel: "Restore", cancelLabel: "Cancel" });
-  if (!ok) return;
-  hud.show("Restoring saves", { text: g.title });
-  try {
-    const n = await call("restore_saves", { backupId: b.id });
-    toast(`Restored ${n} file${n > 1 ? "s" : ""} to "${state.console.device.name}".`);
-  } finally {
-    hud.hide();
-    renderDetails();
+// The newest backup of each game made on another console.
+async function putLatestSaves(games) {
+  const con = state.console.device, items = [], none = [];
+  for (const g of games) {
+    const rows = (await call("list_save_backups", { gameId: g.id })).filter((b) => b.note !== "before restore");
+    const b = rows.find((x) => x.device_id !== con.id);
+    if (b) items.push({ g, b, newer: rows[0] !== b }); else none.push(g.title);
   }
+  if (!items.length) { toast("No backups from another console. Connect that console and back up its saves first.", true); return; }
+  await putSaves(items, none);
+}
+
+// Shows exactly what will be written where, then copies after a confirmation.
+async function putSaves(items, none = []) {
+  const con = state.console.device.name, dlg = $("#xfer-dlg"), go = $("#xfer-go"), box = $("#xfer-states");
+  let plans = [], run = 0;
+  const load = async () => {
+    const mine = ++run;
+    go.disabled = true;
+    $("#xfer-list").replaceChildren(el("div", { class: "hint", text: "Looking at the console…" }));
+    const next = [];
+    for (const it of items) {
+      try { next.push({ ...it, p: await T.core.invoke("plan_transfer", { backupId: it.b.id, withStates: box.checked }) }); }
+      catch (e) { next.push({ ...it, error: String(e) }); }
+      if (mine !== run || !dlg.open) return;
+    }
+    plans = next;
+    $("#xfer-states-wrap").hidden = !plans.some((x) => x.p && x.p.states_possible);
+    $("#xfer-list").replaceChildren(...plans.map(xferItem), ...(none.length
+      ? [el("div", { class: "xfer-item" }, el("p", { class: "hint", text: `No backup from another console: ${none.join(", ")}.` }))] : []));
+    go.disabled = !plans.some((x) => x.p && x.p.writes.length);
+  };
+  $("#xfer-title").textContent = `Put saves on ${con}`;
+  $("#xfer-sub").textContent = items.length > 1 ? `${items.length} games` : "";
+  box.checked = false;
+  $("#xfer-states-wrap").hidden = true;
+  box.onchange = load;
+  go.onclick = async () => {
+    const good = plans.filter((x) => x.p && x.p.writes.length), withStates = box.checked;
+    dlg.close();
+    hud.show("Copying saves", { text: "" });
+    let files = 0;
+    const failed = [];
+    for (const [i, x] of good.entries()) {
+      hud.set({ done: i + 1, total: good.length, text: x.g.title });
+      try {
+        files += await T.core.invoke("apply_transfer", { backupId: x.b.id, withStates, writes: x.p.writes.map((w) => w.shown), remove: x.p.remove });
+      } catch (e) { failed.push(`${x.g.title}: ${e}`); }
+    }
+    hud.hide();
+    toast([files ? `Copied ${files} file${files > 1 ? "s" : ""} to "${con}".` : "", ...failed].filter(Boolean).join("\n"), !!failed.length);
+    renderDetails();
+  };
+  dlg.showModal();
+  await load();
+}
+
+function xferItem({ g, b, p, error, newer }) {
+  const notes = [...(newer ? [`"${state.console.device.name}" has a newer backup of its own for this game.`] : []), ...(p ? p.notes : [])];
+  if (p && !p.writes.length) notes.push("Nothing to copy.");
+  return el("div", { class: "xfer-item" },
+    el("b", { text: g.title }), el("span", { class: "xfer-from", text: ` ${b.device || "?"} · ${fmtDate(b.created_at)}` }),
+    error ? el("p", { class: "xfer-err", text: error }) : null,
+    p ? p.writes.map((w) => el("div", { class: "xfer-file" }, el("span", { class: "xfer-tag", text: w.replaces ? "replace" : "new" }),
+      el("span", { text: w.shown + (w.app ? `  (${w.app})` : "") }))) : null,
+    p ? p.remove.map((r) => el("div", { class: "xfer-file" }, el("span", { class: "xfer-tag del", text: "remove" }),
+      el("span", { text: `${r}  (automatic state: the console would resume it instead of the copied save)` }))) : null,
+    notes.map((t) => el("p", { class: "hint", text: t })));
 }
 
 T.event.listen("save-progress", ({ payload: p }) => {

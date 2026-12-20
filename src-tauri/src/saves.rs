@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 pub struct Remote {
     pub path: String,
     pub size: u64,
+    /// Unix seconds, 0 when the console does not say.
+    pub mtime: u64,
 }
 
 pub fn stem(file_name: &str) -> &str {
@@ -86,7 +88,7 @@ async fn list_files(s: &Session, dir: &str) -> Result<(Vec<Remote>, Vec<String>)
                 if e.dir {
                     dirs.push(p);
                 } else {
-                    files.push(Remote { path: p, size: e.size });
+                    files.push(Remote { path: p, size: e.size, mtime: e.mtime });
                 }
             }
             Ok((files, dirs))
@@ -207,6 +209,15 @@ pub fn write_snapshot(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<u64, St
     Ok(bytes)
 }
 
+/// Keep the console's file times on the copies: they tell which emulator's save is newer.
+pub fn set_times(dir: &Path, files: &[Remote]) {
+    for f in files.iter().filter(|f| f.mtime > 0) {
+        if let Ok(h) = std::fs::OpenOptions::new().write(true).open(local_path(dir, &f.path)) {
+            let _ = h.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(f.mtime));
+        }
+    }
+}
+
 /// Group a system's console files by which library ROM they belong to.
 pub fn group_by_rom<'a>(all: &[Remote], roms: &[&'a str]) -> (HashMap<&'a str, Vec<Remote>>, Vec<Remote>) {
     let mut by: HashMap<&str, Vec<Remote>> = HashMap::new();
@@ -253,7 +264,7 @@ mod tests {
 
     #[test]
     fn grouping() {
-        let r = |p: &str| Remote { path: p.into(), size: 1 };
+        let r = |p: &str| Remote { path: p.into(), size: 1, mtime: 0 };
         let all = vec![r("saves/Genesis/Sonic.srm"), r("states/Genesis/Sonic.md.1.state"), r("states/Genesis/picodrive/Sonic.md.auto.state"), r("saves/Genesis/Other.srm"),
                        r("saves/Road Rash (USA)_mixed.srm")];
         let (by, other) = group_by_rom(&all, &["Sonic.md", "Road Rash (USA)_mixed.cue"]);

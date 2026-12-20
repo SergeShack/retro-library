@@ -4,6 +4,7 @@ mod saves;
 mod scan;
 mod scrape;
 mod stats;
+mod transfer;
 mod systems;
 
 use serde::Serialize;
@@ -677,6 +678,7 @@ struct SaveBackup {
     id: i64,
     created_at: i64,
     device: String,
+    device_id: Option<i64>,
     files: Vec<String>,
     bytes: i64,
     note: String,
@@ -704,6 +706,7 @@ async fn backup_game(state: &State<'_, AppState>, s: &hare::Session, device: i64
     let system = g.system.clone().unwrap_or_default();
     let dir = saves::snapshot_dir(&state.data_dir.join("save-backups"), &system, &g.file_name);
     let bytes = saves::write_snapshot(&dir, &data)?;
+    saves::set_times(&dir, files);
     let names: Vec<&str> = data.iter().map(|(p, _)| p.as_str()).collect();
     state
         .db
@@ -785,14 +788,14 @@ fn list_save_backups(state: State<AppState>, game_id: i64) -> Res<Vec<SaveBackup
     let conn = state.db.lock().unwrap();
     let mut st = conn
         .prepare(
-            "SELECT b.id, b.created_at, COALESCE(d.name, ''), b.files, b.bytes, b.note FROM save_backups b
+            "SELECT b.id, b.created_at, COALESCE(d.name, ''), b.files, b.bytes, b.note, b.device_id FROM save_backups b
              LEFT JOIN devices d ON d.id = b.device_id WHERE b.game_id=?1 ORDER BY b.created_at DESC, b.id DESC",
         )
         .map_err(err)?;
     let rows = st
         .query_map([game_id], |r| {
             let files: String = r.get(3)?;
-            Ok(SaveBackup { id: r.get(0)?, created_at: r.get(1)?, device: r.get(2)?, files: files.lines().map(String::from).collect(), bytes: r.get(4)?, note: r.get(5)? })
+            Ok(SaveBackup { id: r.get(0)?, created_at: r.get(1)?, device: r.get(2)?, files: files.lines().map(String::from).collect(), bytes: r.get(4)?, note: r.get(5)?, device_id: r.get(6)? })
         })
         .map_err(err)?
         .collect::<Result<Vec<_>, _>>()
@@ -800,30 +803,125 @@ fn list_save_backups(state: State<AppState>, game_id: i64) -> Res<Vec<SaveBackup
     Ok(rows)
 }
 
-/// Put a snapshot back on the connected console. What is there now is backed up first.
-#[tauri::command]
-async fn restore_saves(state: State<'_, AppState>, backup_id: i64) -> Res<usize> {
-    let (device, s) = session(&state).await?;
-    let (game_id, dir): (i64, String) = state
+/// What putting a snapshot on the connected console would do.
+#[derive(Serialize)]
+struct TransferView {
+    #[serde(flatten)]
+    plan: transfer::Plan,
+    title: String,
+    same_console: bool,
+}
+
+struct Transfer {
+    plan: transfer::Plan,
+    game: db::Game,
+    same_console: bool,
+    current: Vec<saves::Remote>,
+}
+
+async fn save_places(s: &hare::Session, kind: &str, system: &str, rom: &str) -> Res<transfer::Places> {
+    let b = s
+        .get_api("saveplace", &format!("{kind}/{system}/{}", saves::stem(rom)))
+        .await?
+        .ok_or("Update the Retro Library Companion app on the handheld: this version cannot receive saves from other consoles.")?;
+    serde_json::from_slice(&b).map_err(err)
+}
+
+async fn prepare_transfer(state: &State<'_, AppState>, s: &hare::Session, device: i64, backup_id: i64, with_states: bool) -> Res<Transfer> {
+    let (game_id, from, dir): (i64, Option<i64>, String) = state
         .db
         .lock()
         .unwrap()
-        .query_row("SELECT game_id, dir FROM save_backups WHERE id=?1", [backup_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row("SELECT game_id, device_id, dir FROM save_backups WHERE id=?1", [backup_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .map_err(err)?;
     let g = db::get_game(&state.db.lock().unwrap(), game_id).map_err(err)?;
     let system = g.system.clone().ok_or("No system set: pick one in the game panel")?;
-    let files = saves::walk(Path::new(&dir));
+    let mut files = Vec::new();
+    for (path, local) in saves::walk(Path::new(&dir)) {
+        let data = std::fs::read(&local).map_err(|e| format!("{}: {e}", local.display()))?;
+        let mtime = std::fs::metadata(&local)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        files.push(transfer::Src { path, data, mtime });
+    }
     if files.is_empty() {
         return Err(format!("The backup folder is empty or gone: {dir}"));
     }
-    // Safety copy of the console's current saves for this game.
-    let mut all = saves::console_files(&s, &system).await?;
-    all.extend(saves::root_saves(&s).await?);
-    let current = saves::files_for(&all, &g.file_name);
-    backup_game(&state, &s, device, &g, &current, "before restore").await?;
+    let same_console = from == Some(device);
+
+    let roms: Vec<String> = match s.list(&format!("roms/{system}")).await {
+        Ok(l) => l.into_iter().filter(|e| !e.dir).map(|e| e.name).collect(),
+        Err(e) if e.contains("not found") => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let found = transfer::find_rom(&roms, &g.file_name).map(String::from);
+    let rom = found.clone().unwrap_or_else(|| g.file_name.clone());
+
+    let root = saves::root_saves(s).await?;
+    let mut all = saves::console_files(s, &system).await?;
+    let in_folder = all.iter().any(|f| f.path.starts_with("saves/"));
+    all.extend(root.iter().cloned());
+    let current = saves::files_for(&all, &rom);
+
+    let target = if !same_console && s.is_companion().await? {
+        transfer::Target::Companion {
+            saves: save_places(s, "saves", &system, &rom).await?,
+            states: save_places(s, "states", &system, &rom).await?,
+        }
+    } else {
+        let per_system = match current.iter().find(|f| f.path.starts_with("saves/")) {
+            Some(f) => !saves::is_root_save(&f.path),
+            None if root.iter().any(|f| f.path.ends_with(".srm")) => false,
+            None if in_folder => true,
+            None => match s.list("saves").await {
+                Ok(l) => l.iter().any(|e| e.dir),
+                Err(e) if e.contains("not found") => false,
+                Err(e) => return Err(e),
+            },
+        };
+        transfer::Target::TortOs { per_system }
+    };
+    let gba = if system == transfer::GBA && !same_console {
+        std::fs::read(&g.path).map_or(transfer::GbaKind::Unknown, |b| transfer::gba_kind(&b))
+    } else {
+        transfer::GbaKind::Unknown
+    };
+    let paths: Vec<String> = current.iter().map(|f| f.path.clone()).collect();
+    let input = transfer::Input { system: &system, files: &files, rom: &rom, target: &target, current: &paths, same_console, with_states, gba };
+    let mut plan = transfer::plan(&input)?;
+    if found.is_none() {
+        plan.notes.insert(0, "This game is not on the console yet. The save will work once the game is there under the same file name.".into());
+    } else if rom != g.file_name && !same_console {
+        plan.notes.insert(0, format!("On the console this game is called {rom}."));
+    }
+    Ok(Transfer { plan, game: g, same_console, current })
+}
+
+#[tauri::command]
+async fn plan_transfer(state: State<'_, AppState>, backup_id: i64, with_states: bool) -> Res<TransferView> {
+    let (device, s) = session(&state).await?;
+    let t = prepare_transfer(&state, &s, device, backup_id, with_states).await?;
+    Ok(TransferView { plan: t.plan, title: t.game.title, same_console: t.same_console })
+}
+
+/// Put a snapshot on the connected console as shown by `plan_transfer`: `writes` and `remove`
+/// are what the user agreed to. What is there now is backed up first.
+#[tauri::command]
+async fn apply_transfer(state: State<'_, AppState>, backup_id: i64, with_states: bool, writes: Vec<String>, remove: Vec<String>) -> Res<usize> {
+    let (device, s) = session(&state).await?;
+    let t = prepare_transfer(&state, &s, device, backup_id, with_states).await?;
+    if t.plan.writes.iter().map(|w| &w.shown).ne(writes.iter()) || t.plan.remove != remove {
+        return Err("The saves on the console have changed since the list was shown. Try again.".into());
+    }
+    let kept = backup_game(&state, &s, device, &t.game, &t.current, "before restore").await?;
+    if kept.is_none() && !t.current.is_empty() {
+        return Err("Could not back up what is on the console now, so nothing was changed.".into());
+    }
     let mut made = std::collections::HashSet::new();
-    for (remote, local) in &files {
-        let parent = remote.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default();
+    for w in &t.plan.writes {
+        let parent = w.to.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default();
         let mut acc = String::new();
         for part in parent.split('/') {
             acc = if acc.is_empty() { part.to_string() } else { format!("{acc}/{part}") };
@@ -831,10 +929,12 @@ async fn restore_saves(state: State<'_, AppState>, backup_id: i64) -> Res<usize>
                 s.mkdir(&acc).await?;
             }
         }
-        let data = std::fs::read(local).map_err(|e| format!("{}: {e}", local.display()))?;
-        s.put_bytes(remote, data).await?;
+        s.put_bytes(&w.to, w.data.clone()).await?;
     }
-    Ok(files.len())
+    for r in &t.plan.remove {
+        s.delete(r).await?;
+    }
+    Ok(t.plan.writes.len())
 }
 
 #[tauri::command]
@@ -1132,7 +1232,8 @@ pub fn run() {
             backup_saves,
             remove_from_console,
             list_save_backups,
-            restore_saves,
+            plan_transfer,
+            apply_transfer,
             delete_save_backup,
             save_backup_dir,
         ])
