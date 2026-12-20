@@ -968,6 +968,8 @@ struct BackupResult {
     saved: usize,
     /// Games whose saves had not changed since the last snapshot.
     unchanged: usize,
+    /// When the latest of those snapshots was made.
+    unchanged_since: Option<i64>,
     /// Games with no saves on the console.
     empty: usize,
     files: usize,
@@ -987,42 +989,70 @@ struct SaveBackup {
     files: Vec<String>,
     bytes: i64,
     note: String,
+    /// Positions in `files` of what is the same in the next newer backup of this console.
+    same: Vec<usize>,
+    /// Positions of what is new or different since the backup of this console before this one.
+    changed: Option<Vec<usize>>,
+    /// Nothing at all differs from the backup before this one.
+    identical: bool,
 }
 
-fn latest_backup_dir(conn: &rusqlite::Connection, game_id: i64) -> Option<PathBuf> {
-    conn.query_row("SELECT dir FROM save_backups WHERE game_id=?1 ORDER BY created_at DESC, id DESC LIMIT 1", [game_id], |r| r.get::<_, String>(0))
-        .ok()
-        .map(PathBuf::from)
+/// The library can have a game twice (two sets, two folders). On the console both are one game with the
+/// same saves, so they share their backups. ?1 is the id of either.
+const TWINS: &str = "SELECT t.id FROM games g JOIN games t
+    ON t.id=g.id OR (t.system=g.system AND (t.file_name=g.file_name OR t.title_id=g.title_id)) WHERE g.id=?1";
+
+enum Kept {
+    /// There are no saves.
+    Nothing,
+    /// They are what this earlier backup has.
+    Same(i64),
+    New(usize, u64),
 }
 
-/// Pull one game's saves into a new snapshot (unless nothing changed). Returns (files, bytes) or None.
-async fn backup_game(state: &State<'_, AppState>, s: &hare::Session, device: i64, g: &db::Game, files: &[saves::Remote], note: &str) -> Res<Option<(usize, u64)>> {
+/// The newest backup of a game, and the newest one from this console: when and where.
+fn latest_backups(conn: &rusqlite::Connection, game_id: i64, device: i64) -> Vec<(i64, PathBuf)> {
+    ["", "AND device_id=?2"]
+        .iter()
+        .filter_map(|of| {
+            let sql = format!("SELECT created_at, dir FROM save_backups WHERE game_id IN ({TWINS}) AND ?2=?2 {of} ORDER BY created_at DESC, id DESC LIMIT 1");
+            conn.query_row(&sql, [game_id, device], |r| Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)))).ok()
+        })
+        .collect()
+}
+
+/// Pull one game's saves into a new snapshot (unless nothing changed).
+async fn backup_game(state: &State<'_, AppState>, s: &hare::Session, device: i64, g: &db::Game, files: &[saves::Remote], note: &str) -> Res<Kept> {
     if files.is_empty() {
-        return Ok(None);
+        return Ok(Kept::Nothing);
     }
     let data = saves::download_all(s, files).await?;
     if data.is_empty() {
-        return Ok(None);
+        return Ok(Kept::Nothing);
     }
-    let latest = latest_backup_dir(&state.db.lock().unwrap(), g.id);
-    if latest.as_deref().map_or(false, |d| saves::same_as(d, &data)) {
-        return Ok(Some((0, 0)));
+    let latest = latest_backups(&state.db.lock().unwrap(), g.id, device);
+    if let Some((when, _)) = latest.iter().find(|(_, d)| saves::same_as(d, &data)) {
+        return Ok(Kept::Same(*when));
     }
     let system = g.system.clone().unwrap_or_default();
     let dir = saves::snapshot_dir(&state.data_dir.join("save-backups"), &system, &g.file_name);
-    let bytes = saves::write_snapshot(&dir, &data)?;
+    let bytes = match latest.last() {
+        Some((_, before)) => saves::write_snapshot_after(&dir, &data, before, files)?,
+        None => saves::write_snapshot(&dir, &data)?,
+    };
     saves::set_times(&dir, files);
     let names: Vec<&str> = data.iter().map(|(p, _)| p.as_str()).collect();
+    let hashes: Vec<String> = data.iter().map(|(_, d)| saves::hash(d)).collect();
     state
         .db
         .lock()
         .unwrap()
         .execute(
-            "INSERT INTO save_backups(game_id, device_id, created_at, dir, files, bytes, note) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            rusqlite::params![g.id, device, db::now(), dir.to_string_lossy(), names.join("\n"), bytes as i64, note],
+            "INSERT INTO save_backups(game_id, device_id, created_at, dir, files, bytes, note, hashes) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            rusqlite::params![g.id, device, db::now(), dir.to_string_lossy(), names.join("\n"), bytes as i64, note, hashes.join("\n")],
         )
         .map_err(err)?;
-    Ok(Some((data.len(), bytes)))
+    Ok(Kept::New(data.len(), bytes))
 }
 
 /// Back up saves and states from the connected console: for the given games, or for every
@@ -1032,7 +1062,14 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     let (device, s) = session(&state).await?;
     let games: Vec<db::Game> = {
         let conn = state.db.lock().unwrap();
-        db::list_games(&conn).map_err(err)?.into_iter().filter(|g| g.system.is_some() && (ids.is_empty() || ids.contains(&g.id))).collect()
+        let mut seen = std::collections::HashSet::new();
+        db::list_games(&conn)
+            .map_err(err)?
+            .into_iter()
+            .filter(|g| g.system.is_some() && (ids.is_empty() || ids.contains(&g.id)))
+            // See TWINS: the same saves once.
+            .filter(|g| seen.insert((g.system.clone(), g.title_id.clone().unwrap_or_else(|| g.file_name.clone()))))
+            .collect()
     };
     let mut by_system: std::collections::BTreeMap<String, Vec<&db::Game>> = Default::default();
     for g in &games {
@@ -1071,9 +1108,12 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
             done += 1;
             let files = by_rom.get(g.file_name.as_str()).cloned().unwrap_or_default();
             match backup_game(&state, &s, device, g, &files, "").await? {
-                None => res.empty += 1,
-                Some((0, _)) => res.unchanged += 1,
-                Some((n, b)) => {
+                Kept::Nothing => res.empty += 1,
+                Kept::Same(when) => {
+                    res.unchanged += 1;
+                    res.unchanged_since = res.unchanged_since.max(Some(when));
+                }
+                Kept::New(n, b) => {
                     res.saved += 1;
                     res.files += n;
                     res.bytes += b;
@@ -1098,24 +1138,110 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     Ok(res)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_save_backups(state: State<AppState>, game_id: i64) -> Res<Vec<SaveBackup>> {
-    let conn = state.db.lock().unwrap();
-    let mut st = conn
-        .prepare(
-            "SELECT b.id, b.created_at, COALESCE(d.name, ''), b.files, b.bytes, b.note, b.device_id FROM save_backups b
-             LEFT JOIN devices d ON d.id = b.device_id WHERE b.game_id=?1 ORDER BY b.created_at DESC, b.id DESC",
-        )
-        .map_err(err)?;
-    let rows = st
-        .query_map([game_id], |r| {
-            let files: String = r.get(3)?;
-            Ok(SaveBackup { id: r.get(0)?, created_at: r.get(1)?, device: r.get(2)?, files: files.lines().map(String::from).collect(), bytes: r.get(4)?, note: r.get(5)?, device_id: r.get(6)? })
-        })
-        .map_err(err)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(err)?;
-    Ok(rows)
+    let mut rows: Vec<(SaveBackup, String, Vec<String>)> = {
+        let conn = state.db.lock().unwrap();
+        let mut st = conn
+            .prepare(&format!(
+                "SELECT b.id, b.created_at, COALESCE(d.name, ''), b.files, b.bytes, b.note, b.device_id, b.dir, b.hashes FROM save_backups b
+                 LEFT JOIN devices d ON d.id = b.device_id WHERE b.game_id IN ({TWINS}) ORDER BY b.created_at DESC, b.id DESC"
+            ))
+            .map_err(err)?;
+        let rows = st
+            .query_map([game_id], |r| {
+                let lines = |i: usize| -> rusqlite::Result<Vec<String>> { Ok(r.get::<_, String>(i)?.lines().map(String::from).collect()) };
+                let b = SaveBackup {
+                    id: r.get(0)?, created_at: r.get(1)?, device: r.get(2)?, files: lines(3)?, bytes: r.get(4)?, note: r.get(5)?, device_id: r.get(6)?,
+                    same: vec![], changed: None, identical: false,
+                };
+                Ok((b, r.get(7)?, lines(8)?))
+            })
+            .map_err(err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)?;
+        rows
+    };
+    // Backups made before hashes were kept: read them once. A file that cannot be read is like no other.
+    for (b, dir, hashes) in rows.iter_mut().filter(|(b, _, h)| h.len() != b.files.len()) {
+        *hashes = b.files.iter().map(|f| std::fs::read(saves::local_path(Path::new(dir), f)).map_or("-".into(), |d| saves::hash(&d))).collect();
+        if !hashes.iter().any(|h| h == "-") {
+            let conn = state.db.lock().unwrap();
+            conn.execute("UPDATE save_backups SET hashes=?1 WHERE id=?2", rusqlite::params![hashes.join("\n"), b.id]).map_err(err)?;
+        }
+    }
+    let equal = |a: usize, b: usize| -> Vec<usize> {
+        let other: HashMap<&String, &String> = rows[b].0.files.iter().zip(&rows[b].2).collect();
+        let (b, _, hashes) = &rows[a];
+        (0..b.files.len()).filter(|&i| hashes[i] != "-" && other.get(&b.files[i]) == Some(&&hashes[i])).collect()
+    };
+    let mut marks = Vec::new();
+    for i in 0..rows.len() {
+        let of = |j: &usize| rows[*j].0.device_id == rows[i].0.device_id;
+        let n = rows[i].0.files.len();
+        let same = (0..i).rev().find(of).map(|j| equal(i, j)).unwrap_or_default();
+        let older = (i + 1..rows.len()).find(of).map(|j| (equal(i, j), rows[j].0.files.len()));
+        let identical = older.as_ref().is_some_and(|(eq, m)| eq.len() == n && *m == n);
+        marks.push((same, older.map(|(eq, _)| (0..n).filter(|k| !eq.contains(k)).collect()), identical));
+    }
+    Ok(rows
+        .into_iter()
+        .zip(marks)
+        .map(|((b, _, _), (same, changed, identical))| SaveBackup { same, changed, identical, ..b })
+        .collect())
+}
+
+/// Move backups that hold exactly what the one before them (from the same console) holds to the Recycle Bin.
+#[tauri::command(async)]
+fn remove_identical_backups(state: State<AppState>, game_id: i64) -> Res<usize> {
+    let rows: Vec<(i64, Option<i64>, PathBuf, String)> = {
+        let conn = state.db.lock().unwrap();
+        let mut st = conn
+            .prepare(&format!("SELECT id, device_id, dir, note FROM save_backups WHERE game_id IN ({TWINS}) ORDER BY created_at, id"))
+            .map_err(err)?;
+        let rows = st
+            .query_map([game_id], |r| Ok((r.get(0)?, r.get(1)?, PathBuf::from(r.get::<_, String>(2)?), r.get(3)?)))
+            .map_err(err)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(err)?;
+        rows
+    };
+    let root = state.data_dir.join("save-backups");
+    let mut last: HashMap<Option<i64>, &(i64, Option<i64>, PathBuf, String)> = HashMap::new();
+    let mut removed = 0;
+    for row in &rows {
+        let Some(before) = last.get(&row.1).copied() else {
+            last.insert(row.1, row);
+            continue;
+        };
+        if before.2 == row.2 || !saves::same_dirs(&before.2, &row.2) {
+            last.insert(row.1, row);
+            continue;
+        }
+        // The earlier one stays, unless it was only a safety copy and this one is not.
+        let (keep, drop) = if !before.3.is_empty() && row.3.is_empty() { (row, before) } else { (before, row) };
+        last.insert(row.1, keep);
+        if !drop.2.starts_with(&root) {
+            continue;
+        }
+        let files: Vec<PathBuf> = saves::walk(&drop.2).into_iter().map(|(_, p)| p).collect();
+        recycle::recycle(&files)?;
+        remove_empty_dirs(&drop.2);
+        state.db.lock().unwrap().execute("DELETE FROM save_backups WHERE id=?1", [drop.0]).map_err(err)?;
+        removed += 1;
+    }
+    log!("{removed} identical save backups of game {game_id} moved to the Recycle Bin");
+    Ok(removed)
+}
+
+/// Only folders with nothing in them go.
+fn remove_empty_dirs(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.path().is_dir() {
+            remove_empty_dirs(&e.path());
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
 }
 
 /// What putting a snapshot on the connected console would do.
@@ -1256,7 +1382,7 @@ async fn apply_transfer(state: State<'_, AppState>, backup_id: i64, with_states:
         return Err("The saves on the console have changed since the list was shown. Try again.".into());
     }
     let kept = backup_game(&state, &s, device, &t.game, &t.current, "before restore").await?;
-    if kept.is_none() && !t.current.is_empty() {
+    if matches!(kept, Kept::Nothing) && !t.current.is_empty() {
         return Err("Could not back up what is on the console now, so nothing was changed.".into());
     }
     let mut made = std::collections::HashSet::new();
@@ -1585,6 +1711,7 @@ pub fn run() {
             plan_transfer,
             apply_transfer,
             delete_save_backup,
+            remove_identical_backups,
             save_backup_dir,
             log_shown,
             log_path,

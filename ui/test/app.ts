@@ -33,8 +33,15 @@ export interface App {
 }
 
 /** Starts the page. `answers` add to or replace the default backend, which keeps `games` in memory. */
+let running: ReturnType<typeof setInterval>[] = [];
+
 export async function startApp(games: Game[], answers: Backend = {}, answerDialog = "Cancel"): Promise<App> {
   vi.resetModules();
+  // The page of the test before must not go on asking the backend of this one.
+  running.forEach((t) => clearInterval(t));
+  running = [];
+  const start = globalThis.setInterval;
+  globalThis.setInterval = ((f: () => void, ms: number) => { const t = start(f, ms); running.push(t); return t; }) as typeof setInterval;
   document.documentElement.innerHTML = html.replace(/<script[^>]*><\/script>/, "");
   const calls: Call[] = [];
   const find = (id: number) => games.find((g) => g.id === id)!;
@@ -71,7 +78,7 @@ export async function startApp(games: Game[], answers: Backend = {}, answerDialo
     return handler(args);
   }, { shouldMockEvents: true });
   mockConvertFileSrc("windows");
-  await import("../src/main");
+  try { await import("../src/main"); } finally { globalThis.setInterval = start; }
   await vi.waitFor(() => { if (!calls.some((c) => c.cmd === "show_main")) throw new Error("not started"); });
   await settle();
   return { calls, games, sent: <C extends keyof Commands>(cmd: C) => calls.filter((c) => c.cmd === cmd).map((c) => c.args as Commands[C][0]) };

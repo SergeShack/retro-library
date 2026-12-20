@@ -155,6 +155,8 @@ export interface CatalogHit {
 export interface BackupResult {
   saved: number;
   unchanged: number;
+  /** When the latest of those backups was made. */
+  unchanged_since: number | null;
   empty: number;
   files: number;
   bytes: number;
@@ -172,6 +174,12 @@ export interface SaveBackup {
   files: string[];
   bytes: number;
   note: string;
+  /** Positions in `files` of what is the same in the next newer backup of this console. */
+  same: number[];
+  /** Positions of what is new or different since the backup of this console before this one; null for the first. */
+  changed: number[] | null;
+  /** Nothing at all differs from the backup before this one. */
+  identical: boolean;
 }
 
 /** transfer.rs: Write */

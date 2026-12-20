@@ -618,3 +618,65 @@ async fn finds_games_in_their_own_folders_on_the_console() {
     assert_eq!(c.card.files(), ["roms/Saturn/Carpet.chd", "roms/Saturn/Other/keep.chd"]);
     assert!(!c.card.path().join("roms/Saturn/Road").exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_game_twice_in_the_library_is_backed_up_once() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
+    lib.put("a/Saturn/Road/Road.chd", "x");
+    lib.put("b/Saturn/Road/Road.chd", "x");
+    scan(&t, &lib).await;
+    let dev = connect(&t, &c, "Brick").await;
+    let ids: Vec<i64> = db::list_games(&t.state().db.lock().unwrap()).unwrap().iter().map(|g| g.id).collect();
+    assert_eq!(ids.len(), 2);
+    for f in ["saves/Road.srm", "states/Saturn/Road.chd.1.bmp", "states/Saturn/Road.chd.1.state", "states/Saturn/Road.chd.auto.bmp", "states/Saturn/Road.chd.auto.state"] {
+        c.put(f, format!("first {f}"));
+    }
+    let r = backup_saves(t.handle(), t.state(), ids.clone()).await.unwrap();
+    assert_eq!((r.saved, r.unchanged, r.files), (1, 0, 5));
+    let list = |id: i64| list_save_backups(t.state(), id).unwrap();
+    assert_eq!((list(ids[0]).len(), list(ids[1]).len(), list(ids[0])[0].id), (1, 1, list(ids[1])[0].id));
+    for id in &ids {
+        let r = backup_saves(t.handle(), t.state(), vec![*id]).await.unwrap();
+        assert_eq!((r.saved, r.unchanged, r.unchanged_since), (0, 1, Some(list(*id)[0].created_at)));
+    }
+
+    // Only the automatic state changed.
+    c.put("states/Saturn/Road.chd.auto.bmp", "second");
+    c.put("states/Saturn/Road.chd.auto.state", "second");
+    assert_eq!(backup_saves(t.handle(), t.state(), vec![]).await.unwrap().saved, 1);
+    let rows = list(ids[1]);
+    let names = |b: &SaveBackup, at: &[usize]| { let mut v: Vec<String> = at.iter().map(|i| b.files[*i].rsplit('/').next().unwrap().to_string()).collect(); v.sort(); v };
+    assert_eq!(names(&rows[0], rows[0].changed.as_ref().unwrap()), ["Road.chd.auto.bmp", "Road.chd.auto.state"]);
+    assert_eq!(names(&rows[1], &rows[1].same), ["Road.chd.1.bmp", "Road.chd.1.state", "Road.srm"]);
+    assert!(rows[1].changed.is_none() && !rows[0].identical && rows[0].same.is_empty());
+
+    // What did not change is stored once: a change to one name shows under the other.
+    let dirs: Vec<PathBuf> = rows.iter().map(|b| PathBuf::from(save_backup_dir(t.state(), b.id).unwrap())).collect();
+    let file = |i: usize, f: &str| dirs[i].join(f);
+    std::fs::write(file(0, "states/Saturn/Road.chd.1.bmp"), "poked").unwrap();
+    assert_eq!(std::fs::read(file(1, "states/Saturn/Road.chd.1.bmp")).unwrap(), b"poked");
+    std::fs::write(file(0, "states/Saturn/Road.chd.1.bmp"), "first states/Saturn/Road.chd.1.bmp").unwrap();
+    assert_eq!(std::fs::read(file(1, "states/Saturn/Road.chd.auto.state")).unwrap(), b"first states/Saturn/Road.chd.auto.state");
+    // Deleting the older one leaves the newer one whole.
+    delete_save_backup(t.state(), rows[1].id).unwrap();
+    assert_eq!(saves::walk(&dirs[0]).len(), 5);
+    assert_eq!(std::fs::read(file(0, "saves/Road.srm")).unwrap(), b"first saves/Road.srm");
+
+    // Copies made by earlier versions, one per library entry and without hashes.
+    let twin = dirs[0].with_file_name("20200101-000000");
+    for (rel, p) in saves::walk(&dirs[0]) {
+        let to = saves::local_path(&twin, &rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(p, to).unwrap();
+    }
+    let files = list(ids[0])[0].files.join("\n");
+    t.state().db.lock().unwrap()
+        .execute("INSERT INTO save_backups(game_id, device_id, created_at, dir, files, bytes, note) VALUES(?1,?2,5,?3,?4,1,'')",
+            rusqlite::params![ids[1], dev, twin.to_string_lossy(), files])
+        .unwrap();
+    let rows = list(ids[0]);
+    assert_eq!((rows.len(), rows[0].identical, rows[1].identical), (2, true, false));
+    assert_eq!(remove_identical_backups(t.state(), ids[0]).unwrap(), 1);
+    assert_eq!((list(ids[0]).len(), list(ids[0])[0].created_at, dirs[0].exists(), twin.exists()), (1, 5, false, true), "the earlier one stays");
+    assert_eq!(remove_identical_backups(t.state(), ids[0]).unwrap(), 0);
+}

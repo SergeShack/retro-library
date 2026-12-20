@@ -207,6 +207,20 @@ pub fn same_as(dir: &Path, files: &[(String, Vec<u8>)]) -> bool {
     files.iter().all(|(remote, data)| std::fs::read(local_path(dir, remote)).map_or(false, |b| &b == data))
 }
 
+/// FNV-1a, to tell versions of a file apart. Nothing is deleted on its word.
+pub fn hash(data: &[u8]) -> String {
+    let h = data.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
+    format!("{h:016x}")
+}
+
+/// Whether two snapshots hold the same files, byte for byte.
+pub fn same_dirs(a: &Path, b: &Path) -> bool {
+    let (x, y) = (walk(a), walk(b));
+    !x.is_empty()
+        && x.len() == y.len()
+        && x.iter().zip(&y).all(|((m, p), (n, q))| m == n && matches!((std::fs::read(p), std::fs::read(q)), (Ok(s), Ok(t)) if s == t))
+}
+
 /// Files of a snapshot as (console path, local path).
 pub fn walk(dir: &Path) -> Vec<(String, PathBuf)> {
     fn go(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
@@ -236,6 +250,29 @@ pub async fn download_all(s: &Session, files: &[Remote]) -> Result<Vec<(String, 
         }
     }
     Ok(out)
+}
+
+/// Files that are the same in the snapshot `before` become hard links to it, so they take no more space.
+/// `times` are the console's (0: unknown): a link shares its time, so that has to be the same too.
+pub fn write_snapshot_after(dir: &Path, files: &[(String, Vec<u8>)], before: &Path, times: &[Remote]) -> Result<u64, String> {
+    let mut changed = Vec::new();
+    for (remote, data) in files {
+        let (old, new) = (local_path(before, remote), local_path(dir, remote));
+        let time = times.iter().find(|t| t.path == *remote).map_or(0, |t| t.mtime);
+        let same_time = || {
+            let m = old.metadata().ok()?.modified().ok()?;
+            Some(m.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() == time)
+        };
+        let linked = (time == 0 || same_time() == Some(true))
+            && std::fs::read(&old).is_ok_and(|b| b == *data)
+            && new.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok())
+            && std::fs::hard_link(&old, &new).is_ok();
+        if !linked {
+            changed.push((remote.clone(), data.clone()));
+        }
+    }
+    write_snapshot(dir, &changed)?;
+    Ok(files.iter().map(|f| f.1.len() as u64).sum())
 }
 
 pub fn write_snapshot(dir: &Path, files: &[(String, Vec<u8>)]) -> Result<u64, String> {

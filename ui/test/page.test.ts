@@ -11,7 +11,7 @@ const library = () => [
 ];
 
 const backup = (id: number, device: typeof BRICK, more: Partial<SaveBackup> = {}): SaveBackup =>
-  ({ id, created_at: 1_766_000_000 + id, device: device.name, device_id: device.id, files: ["saves/Zelda.srm"], bytes: 8192, note: "", ...more });
+  ({ id, created_at: 1_766_000_000 + id, device: device.name, device_id: device.id, files: ["saves/Zelda.srm"], bytes: 8192, note: "", same: [], changed: null, identical: false, ...more });
 
 const menuRow = (label: string): HTMLElement => {
   const row = [...document.querySelectorAll<HTMLElement>("#ctx .mi")].find((m) => m.querySelector(".mi-l")?.textContent === label);
@@ -105,13 +105,41 @@ describe("details", () => {
     await click('#details button[title="Delete this backup"]');
     expect(yes.sent("delete_save_backup")).toEqual([{ backupId: 1 }]);
   });
+
+  it("shows only what differs between backups", async () => {
+    const files = ["saves/Zelda.srm", "states/SNES/Zelda.sfc.2.bmp", "states/SNES/Zelda.sfc.2.state", "states/SNES/Zelda.sfc.auto.bmp", "states/SNES/Zelda.sfc.auto.state"];
+    const rows = [
+      backup(3, BRICK, { files, changed: [], identical: true }),
+      backup(2, BRICK, { files, changed: [4, 3], same: [0, 1, 2, 3, 4] }),
+      backup(1, BRICK, { files, same: [0, 1, 2] }),
+    ];
+    const app = await startApp(library(), { list_save_backups: () => rows, remove_identical_backups: () => { rows.shift(); rows[0]!.same = []; return 1; } }, "Move to Recycle Bin");
+    await click(cardOf("Zelda"));
+    const items = () => [...document.querySelectorAll("#details .save-item")].map((x) => [...x.querySelectorAll(".shot span")].map((s) => s.textContent).join());
+    expect(items()).toEqual(["Auto,Slot 2", "", "Auto"]);
+    expect(texts("#details .changes")).toEqual(["nothing changed since the backup before", "changed: Auto"]);
+    await click([...document.querySelectorAll("#details .shots-same")].at(-1)!);
+    expect(items()[2]).toBe("Auto,Slot 2");
+    await click("#details .save-tidy");
+    expect(app.sent("remove_identical_backups")).toEqual([{ gameId: 1 }]);
+    expect(items()).toEqual(["Auto,Slot 2", "Auto"]);
+    expect(document.querySelector("#details .save-tidy")).toBeNull();
+  });
+
+  it("says since when nothing has changed", async () => {
+    await startApp(library(), { backup_saves: () => ({ saved: 0, unchanged: 1, unchanged_since: 1_766_000_000, empty: 0, files: 0, bytes: 0, other_files: 0, notes: [] }) });
+    await connect();
+    await click(cardOf("Zelda"));
+    await click("#details .save-tools button");
+    expect($("#toasts").textContent).toContain("Nothing changed since the backup from");
+  });
 });
 
 describe("Nintendo 3DS", () => {
   it("warns about an encrypted file and counts a save folder as one save", async () => {
     const files = ["saves/3DS/00040000001BFB00/00000001.metadata", "saves/3DS/00040000001BFB00/00000001/a/b.sav", "states/3DS/00040000001BFB00.01.cst"];
     await startApp([game(1, "Metroid", { system: "3DS", title_id: "00040000001BFB00", encrypted: true })], {
-      list_save_backups: () => [{ id: 5, created_at: 1_790_000_000, device: "Duo", device_id: 2, files, bytes: 100, note: "" }],
+      list_save_backups: () => [{ id: 5, created_at: 1_790_000_000, device: "Duo", device_id: 2, files, bytes: 100, note: "", same: [], changed: null, identical: false }],
     });
     await click(cardOf("Metroid"));
     await settle();

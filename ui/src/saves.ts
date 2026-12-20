@@ -36,21 +36,52 @@ export function shotLabel(path: string): string | null {
   return !m ? "State" : m[1] === "auto" ? "Auto" : `Slot ${m[1] || 0}`;
 }
 
+/** A slot's files: the picture, and the state it belongs to ("Game.1.bmp" and "Game.1.state"). */
+const slotFiles = (b: SaveBackup, picture: string): number[] => {
+  const stem = picture.replace(/\.[^.]+$/, "");
+  return b.files.flatMap((f, i) => (f.startsWith(stem) ? [i] : []));
+};
+
+/** What is different from the backup before this one: "Auto, Slot 2, save". */
+export function changesOf(b: SaveBackup): string {
+  if (!b.changed) return "";
+  if (b.identical) return "nothing changed since the backup before";
+  const left = new Set(b.changed), what: string[] = [];
+  for (const f of b.files) {
+    const label = shotLabel(f), mine = label ? slotFiles(b, f).filter((i) => left.has(i)) : [];
+    if (label && mine.length) { what.push(label); mine.forEach((i) => left.delete(i)); }
+  }
+  what.sort((x, y) => x.localeCompare(y, "en", { numeric: true }));
+  const rest = [...left].map((i) => b.files[i]!);
+  if (rest.some((f) => f.startsWith("saves/"))) what.push("save");
+  if (rest.some((f) => f.startsWith("states/"))) what.push("states");
+  return what.length ? `changed: ${what.join(", ")}` : "";
+}
+
+/** Pictures of the save states. Those that are the same in the newer backup above only come out on a click. */
 function shotsRow(g: Game, b: SaveBackup): HTMLElement | null {
+  const same = new Set(b.same);
   const shots = b.files
-    .flatMap((f, i) => { const label = shotLabel(f); return label ? [{ label, url: saveShotSrc(b.id, i) }] : []; })
+    .flatMap((f, i) => {
+      const label = shotLabel(f);
+      return label ? [{ label, url: saveShotSrc(b.id, i), same: slotFiles(b, f).every((j) => same.has(j)) }] : [];
+    })
     .sort((x, y) => x.label.localeCompare(y.label, "en", { numeric: true })); // Auto, Slot 1, Slot 2…
   if (!shots.length) return null;
-  return el("div", { class: "shots" }, shots.map((s) => {
+  const draw = (s: (typeof shots)[number]) => {
     const img = el("img", { src: s.url, loading: "lazy", alt: s.label });
-    const btn = el("button", { class: "shot", type: "button", title: "Click to enlarge", onclick: () => {
+    const btn = el("button", { class: "shot" + (s.same ? " same" : ""), type: "button", title: "Click to enlarge", onclick: () => {
       $<HTMLImageElement>("#shot-img").src = s.url;
       $("#shot-cap").textContent = `${g.title} · ${s.label} · ${fmtDate(b.created_at)}`;
       $<HTMLDialogElement>("#shot-dlg").showModal();
     } }, img, el("span", { text: s.label }));
     img.addEventListener("error", () => btn.remove());
     return btn;
-  }));
+  };
+  const old = shots.filter((s) => s.same);
+  const more: HTMLElement = el("button", { class: "shots-same", type: "button", title: "Show them",
+    text: `${old.length} picture${old.length > 1 ? "s" : ""} same as in the newer backup`, onclick: () => more.replaceWith(...old.map(draw)) });
+  return el("div", { class: "shots" }, shots.filter((s) => !s.same).map(draw), old.length ? more : null);
 }
 
 async function loadBackups(g: Game, list: HTMLElement): Promise<void> {
@@ -62,7 +93,15 @@ async function loadBackups(g: Game, list: HTMLElement): Promise<void> {
     return;
   }
   const count = (n: number, what: string) => n ? `${n} ${what}${n > 1 ? "s" : ""}` : "";
-  list.replaceChildren(...rows.map((b, i) => {
+  const extra = rows.filter((b) => b.identical).length;
+  const tidy = el("button", { class: "save-tidy", type: "button", text: `Remove identical backups (${extra})`,
+    title: "Moves backups that hold exactly the same as the one before them to the Recycle Bin", onclick: async () => {
+      const text = `${extra} backup${extra > 1 ? "s hold" : " holds"} exactly the same files as the one before. Move ${extra > 1 ? "them" : "it"} to the Recycle Bin? The earlier one stays.`;
+      if (!(await ask(text, { title: "Identical backups", kind: "warning", okLabel: "Move to Recycle Bin", cancelLabel: "Cancel" }))) return;
+      await call("remove_identical_backups", { gameId: g.id });
+      await loadBackups(g, list);
+    } });
+  list.replaceChildren(...(extra ? [tidy] : []), ...rows.map((b, i) => {
     const what = [
       // A Nintendo 3DS or PSP save is a folder of files.
       count(new Set(b.files.filter((f) => f.startsWith("saves/")).map((f) => f.replace(/^(saves\/(?:3DS|PSP)\/[^/]+)\/.*/, "$1"))).size, "save"),
@@ -71,7 +110,8 @@ async function loadBackups(g: Game, list: HTMLElement): Promise<void> {
     return el("div", { class: "save-item" }, el("div", { class: "save-row" + (i === 0 ? " latest" : "") },
       el("div", { class: "when" },
         el("b", { text: fmtDate(b.created_at) }),
-        el("span", { text: [b.device, what, fmtSize(b.bytes), b.note].filter(Boolean).join(" · "), title: b.files.join("\n") })),
+        el("span", { text: [b.device, what, fmtSize(b.bytes), b.note].filter(Boolean).join(" · "), title: b.files.join("\n") }),
+        changesOf(b) ? el("span", { class: "changes", text: changesOf(b), title: changesOf(b) }) : null),
       ibtn("upload", { title: state.console ? `Put on "${state.console.device.name}"` : "Connect a console first",
         disabled: !state.console, onclick: () => putSaves([{ g, b }]) }),
       ibtn("folder", { title: "Show backup folder",
@@ -92,7 +132,8 @@ export async function backupSaves(ids: number[]): Promise<void> {
   try {
     const r = await call("backup_saves", { ids });
     let msg = r.saved ? `Backed up ${r.saved} game${r.saved > 1 ? "s" : ""}: ${r.files} files, ${fmtSize(r.bytes)}.` : "No new saves to back up.";
-    if (r.unchanged) msg += `\nUnchanged since the last backup: ${r.unchanged}.`;
+    if (!r.saved && r.unchanged === 1 && r.unchanged_since) msg = `Nothing changed since the backup from ${fmtDate(r.unchanged_since)}, so there is no new one.`;
+    else if (r.unchanged) msg += `\nUnchanged since the last backup: ${r.unchanged}.`;
     if (ids.length && r.empty) msg += `\nNo saves on the console: ${r.empty}.`;
     if (r.other_files) msg += `\nSaves of games not in the library: ${r.other_files} (kept in save-backups/_other).`;
     toast([msg, ...r.notes].join("\n"), r.notes.length > 0);

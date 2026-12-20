@@ -52,6 +52,7 @@ export interface Commands {
   plan_transfer: [{ backupId: number; withStates: boolean }, TransferPlan];
   apply_transfer: [{ backupId: number; withStates: boolean; writes: string[]; remove: string[] }, number];
   delete_save_backup: [{ backupId: number }, null];
+  remove_identical_backups: [{ gameId: number }, number];
   save_backup_dir: [{ backupId: number }, string];
 
   /** No ids means the whole library. */
