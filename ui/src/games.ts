@@ -1,0 +1,157 @@
+// Things done to games: scanning folders, covers, scraping, sending to and deleting from the console.
+import { ask, open } from "@tauri-apps/plugin-dialog";
+import { call, coverSrc, on } from "./api";
+import { openConsole } from "./console";
+import { renderDetails } from "./details";
+import { $, present } from "./dom";
+import { fmtSize } from "./format";
+import { hud } from "./hud";
+import { setLabel } from "./icons";
+import { reload, render } from "./render";
+import { renderSettings } from "./settings";
+import { gameById, isApp, replaceGame, state } from "./state";
+import { toast } from "./toast";
+import type { Game, GamePatch } from "./types";
+
+// ---------- folders and scanning ----------
+export async function addRoot(): Promise<boolean> {
+  const dir = await open({ directory: true, title: "Games folder" });
+  if (!dir) return false;
+  state.roots = await call("add_root", { path: dir });
+  renderSettings();
+  return true;
+}
+export async function addRootAndScan(): Promise<void> { if (await addRoot()) await scan(); }
+
+export async function scan(): Promise<void> {
+  const btn = $<HTMLButtonElement>("#btn-scan");
+  btn.disabled = true; setLabel(btn, "Scanning…");
+  hud.show("Scanning", { text: "Looking through your game folders…" });
+  let ok = false;
+  try {
+    const r = await call("scan_library");
+    ok = true;
+    hud.done(`${r.found} games, ${r.added} new`, r.covers ? `${r.covers} covers found next to the ROMs` : "");
+    let msg = `Found ${r.found} games, ${r.added} new, ${r.covers} covers.`;
+    if (r.missing) msg += `\nMissing from disk: ${r.missing}.`;
+    if (r.removed) msg += `\nRemoved duplicates and extra files: ${r.removed}.`;
+    if (r.offline.length) msg += `\nUnavailable (drive disconnected?): ${r.offline.join(", ")}.`;
+    if (r.skipped_unknown) msg += `\nSkipped files outside TortOS system folders: ${r.skipped_unknown}.`;
+    toast(msg);
+    await reload();
+  } finally {
+    btn.disabled = false; setLabel(btn, "Scan");
+    if (!ok) hud.hide();
+  }
+}
+
+on("scan-progress", (p) => {
+  if (p.phase === "walk") hud.set({ done: 0, total: 0, text: p.label || "…", sub: `${p.done} files checked · ${p.found} games so far` });
+  else hud.set({ done: p.done, total: p.total, text: p.label, sub: "Adding to the library" });
+});
+
+// ---------- edits ----------
+export async function pickCover(g: Game): Promise<void> {
+  const file = await open({
+    title: "Cover for " + g.title,
+    filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp"] }],
+  });
+  if (file) await setCover(g, file);
+}
+
+/** An empty `src` removes the cover. */
+export async function setCover(g: Game, src: string): Promise<void> {
+  replaceGame(await call("set_cover", { id: g.id, src }));
+  render();
+}
+
+export async function patchGames(ids: number[], patch: GamePatch): Promise<void> {
+  for (const id of ids) replaceGame(await call("update_game", { id, patch }));
+  render();
+}
+
+// ---------- scraping ----------
+let tally = { covers: 0, meta: 0, miss: 0 };
+
+/** No ids means every game that was not scraped yet. */
+export async function scrapeGames(ids: number[], force: boolean): Promise<void> {
+  if (state.scraping) return;
+  state.scraping = true; renderDetails();
+  const btn = $<HTMLButtonElement>("#btn-scrape");
+  btn.disabled = true;
+  tally = { covers: 0, meta: 0, miss: 0 };
+  hud.show("Scraping", { thumb: true, text: "Loading libretro catalogs…" });
+  let finished = false;
+  try {
+    const r = await call("scrape_games", { ids, force });
+    finished = true;
+    if (r.total) hud.done(`${r.covers} covers, ${r.meta} with info`); else hud.hide();
+    if (!r.total) toast("All games are already scraped. Use the button in the game panel to redo one.");
+    else {
+      let msg = `Processed ${r.total} games: ${r.covers} covers, ${r.meta} with info.`;
+      if (r.not_found.length) msg += `\nNothing found: ${r.not_found.length}` +
+        (r.not_found.length <= 5 ? ` (${r.not_found.join(", ")})` : "");
+      toast(msg);
+    }
+    if (r.errors.length) toast("Network errors: " + r.errors.slice(0, 3).join("\n"), true);
+    await reload();
+  } finally {
+    state.scraping = false;
+    btn.disabled = false;
+    if (!finished) hud.hide();
+    renderDetails();
+  }
+}
+
+on("scrape-progress", (p) => {
+  if (p.game_id == null) { hud.set({ done: p.done, total: p.total, text: p.title }); return; }
+  if (p.cover) { tally.covers++; hud.thumb(coverSrc(p.game_id) + "?v=" + Date.now()); }
+  if (p.meta) tally.meta++;
+  if (!p.cover && !p.meta) tally.miss++;
+  hud.set({ done: p.done, total: p.total, sub: `Covers ${tally.covers} · Info ${tally.meta} · Not found ${tally.miss}` });
+});
+
+// ---------- console ----------
+export async function sendGames(selected: number[]): Promise<void> {
+  const ids = selected.filter((id) => { const g = gameById(id); return !(g && isApp(g)); });
+  if (!ids.length) { toast("Android games are installed on the handheld itself", true); return; }
+  if (!state.console) { openConsole(); toast("Connect to a console first", true); return; }
+  state.sending = true; renderDetails();
+  hud.show("Uploading", { text: "Preparing…" });
+  try {
+    const res = await call("send_to_console", { ids });
+    const ok = res.filter((r) => r.ok);
+    if (ok.length) toast(ok.length === 1 ? `"${ok[0]!.title}" is on the console` : `Sent ${ok.length} games`);
+    for (const b of res.filter((r) => !r.ok)) toast(`«${b.title}»: ${b.error}`, true);
+    await reload();
+  } finally {
+    state.sending = false;
+    hud.hide();
+    renderDetails();
+  }
+}
+
+on("upload-progress", (p) => {
+  const pct = p.total ? Math.round((p.sent / p.total) * 100) : 100;
+  const prefix = p.count > 1 ? `[${p.index + 1}/${p.count}] ` : "";
+  hud.set({ done: pct, total: 100, text: `${prefix}${p.title}`, sub: `${p.file} — ${fmtSize(p.sent)} of ${fmtSize(p.total)}` });
+  hud.count(pct + "%");
+});
+
+export async function removeFromConsole(ids: number[]): Promise<void> {
+  const dev = state.console?.device;
+  if (!dev) return;
+  const games = ids.map(gameById).filter(present).filter((g) => g.devices.includes(dev.id));
+  const [first] = games;
+  if (!first) return;
+  const what = games.length === 1 ? `"${first.title}"` : `${games.length} games`;
+  const ok = await ask(
+    `Delete ${what} from "${dev.name}"?\n\nThe ROM files and the cover are removed from the console. ` +
+    `Saves and save states stay there, and the game stays in this library.`,
+    { title: "Delete from console", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel" });
+  if (!ok) return;
+  const r = await call("remove_from_console", { ids: games.map((g) => g.id) });
+  if (r.removed) toast(r.removed === 1 ? `"${first.title}" deleted from "${dev.name}".` : `Deleted ${r.removed} games from "${dev.name}".`);
+  if (r.errors.length) toast(r.errors.slice(0, 3).join("\n"), true);
+  await reload();
+}

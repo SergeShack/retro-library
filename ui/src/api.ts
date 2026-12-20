@@ -1,0 +1,85 @@
+// The only place that talks to the Rust side. A command or event missing here does not compile.
+import { convertFileSrc, invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { toast } from "./toast";
+import type {
+  AppInfo, BackupResult, CatalogHit, ConsoleApp, ConsoleInfo, Device, Game, GamePatch, RemoveResult, SaveBackup,
+  SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
+  TransferPlan, UploadProgress,
+} from "./types";
+
+/** Command name -> [arguments, result]. Tauri turns camelCase arguments into snake_case. */
+interface Commands {
+  app_info: [void, AppInfo];
+  show_main: [void, null];
+  get_settings: [void, Settings];
+  set_setting: [{ key: keyof Settings; value: string }, null];
+
+  scan_library: [void, ScanResult];
+  list_roots: [void, string[]];
+  add_root: [{ path: string }, string[]];
+  remove_root: [{ path: string }, string[]];
+
+  list_devices: [void, Device[]];
+  save_device: [{ device: Device }, Device];
+  delete_device: [{ id: number }, null];
+  set_on_device: [{ ids: number[]; device: number; on: boolean }, null];
+
+  list_games: [void, Game[]];
+  update_game: [{ id: number; patch: GamePatch }, Game];
+  set_game_tags: [{ id: number; tags: string[] }, Game];
+  list_tags: [void, TagCount[]];
+  /** An empty `src` removes the cover. */
+  set_cover: [{ id: number; src: string }, Game];
+
+  console_connect: [{ deviceId: number; name: string; host: string; pin: string }, ConsoleInfo];
+  console_disconnect: [void, null];
+  console_refresh: [void, number];
+  console_apps: [void, ConsoleApp[]];
+  console_app_icon: [{ package: string }, number[] | null];
+  import_console_apps: [{ packages: string[] }, number];
+  send_to_console: [{ ids: number[] }, SendResult[]];
+  remove_from_console: [{ ids: number[] }, RemoveResult];
+  import_stats: [void, StatsResult];
+
+  scrape_games: [{ ids: number[]; force: boolean }, ScrapeResult];
+  catalog_search: [{ system: string; query: string }, CatalogHit[]];
+  apply_catalog_cover: [{ ids: number[]; remote: string; name: string }, null];
+
+  backup_saves: [{ ids: number[] }, BackupResult];
+  list_save_backups: [{ gameId: number }, SaveBackup[]];
+  plan_transfer: [{ backupId: number; withStates: boolean }, TransferPlan];
+  apply_transfer: [{ backupId: number; withStates: boolean; writes: string[]; remove: string[] }, number];
+  delete_save_backup: [{ backupId: number }, null];
+  save_backup_dir: [{ backupId: number }, string];
+}
+
+interface Events {
+  "scan-progress": ScanProgress;
+  "scrape-progress": ScrapeProgress;
+  "upload-progress": UploadProgress;
+  "save-progress": SaveProgress;
+}
+
+type Command = keyof Commands;
+type Args<C extends Command> = Commands[C][0] extends void ? [] : [args: Commands[C][0]];
+
+/** Runs a command; the caller deals with the error. */
+export function invoke<C extends Command>(cmd: C, ...args: Args<C>): Promise<Commands[C][1]> {
+  return tauriInvoke<Commands[C][1]>(cmd, args[0] as InvokeArgs | undefined);
+}
+
+/** Runs a command and shows its error, then passes the error on. */
+export async function call<C extends Command>(cmd: C, ...args: Args<C>): Promise<Commands[C][1]> {
+  try { return await invoke(cmd, ...args); }
+  catch (e) { toast(String(e), true); throw e; }
+}
+
+export function on<E extends keyof Events>(event: E, fn: (payload: Events[E]) => void): void {
+  void listen<Events[E]>(event, (e) => fn(e.payload));
+}
+
+/** Pictures served by the app itself (see the URI schemes in lib.rs). */
+export const coverSrc = (gameId: number): string => convertFileSrc(String(gameId), "cover");
+export const saveShotSrc = (backupId: number, file: number): string =>
+  convertFileSrc(`${backupId}/${file}`, "saveshot").replace(/%2F/i, "/");

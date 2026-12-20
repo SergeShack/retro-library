@@ -1,0 +1,226 @@
+// Data the Rust side sends and takes. Keep in step with the structs in src-tauri/src.
+
+/** lib.rs: AppInfo */
+export interface AppInfo {
+  version: string;
+  data_dir: string;
+  systems: System[];
+  statuses: Status[];
+}
+
+/** systems.rs: System */
+export interface System {
+  name: string;
+  /** Folder under Roms/ on the console; also the system key in the database. */
+  folder: string;
+  tag: string;
+  color: string;
+}
+
+export type Status = "not_played" | "wishlist" | "playing" | "beaten" | "completed" | "dropped";
+
+/** Key-value settings kept in the database. */
+export interface Settings {
+  sort?: SortKey;
+  last_device?: string;
+  /** "0" turns off the correction of faded covers. */
+  enhance_covers?: string;
+}
+
+export type SortKey = "title" | "rating" | "played" | "recent" | "added";
+
+/** db.rs: Device */
+export interface Device {
+  /** 0 for a console that is not saved yet. */
+  id: number;
+  name: string;
+  /** "tortos" speaks Over The Hare, so it can be connected to. */
+  kind: DeviceKind;
+  host: string;
+}
+
+export type DeviceKind = "tortos" | "other";
+
+/** db.rs: Game. Times are Unix seconds. */
+export interface Game {
+  id: number;
+  path: string;
+  file_name: string;
+  title: string;
+  system: string | null;
+  size: number;
+  rating: number;
+  status: Status;
+  notes: string;
+  cover: string | null;
+  missing: boolean;
+  devices: number[];
+  last_sent_at: number | null;
+  added_at: number;
+  tags: string[];
+  play_seconds: number;
+  play_sessions: number;
+  last_played: number | null;
+  genre: string | null;
+  developer: string | null;
+  publisher: string | null;
+  year: string | null;
+  players: string | null;
+  description: string | null;
+  scraped_at: number | null;
+}
+
+/** db.rs: GamePatch */
+export type GamePatch = Partial<Pick<Game, "title" | "rating" | "status" | "notes"> & { system: string }>;
+
+/** Tag and how many games have it. */
+export type TagCount = [tag: string, games: number];
+
+/** scan.rs: ScanResult */
+export interface ScanResult {
+  found: number;
+  added: number;
+  missing: number;
+  covers: number;
+  skipped_unknown: number;
+  removed: number;
+  /** Library folders that are not reachable right now. */
+  offline: string[];
+}
+
+/** lib.rs: ConsoleInfo */
+export interface ConsoleInfo {
+  device: Device;
+  base: string;
+  rom_folders: string[];
+}
+
+/** lib.rs: ConsoleApp */
+export interface ConsoleApp {
+  package: string;
+  label: string;
+  /** Android marks it as a game. */
+  game: boolean;
+  version: string;
+  in_library: boolean;
+}
+
+/** lib.rs: SendResult */
+export interface SendResult {
+  id: number;
+  title: string;
+  ok: boolean;
+  error: string | null;
+}
+
+/** lib.rs: RemoveResult */
+export interface RemoveResult {
+  removed: number;
+  files: number;
+  errors: string[];
+}
+
+/** stats.rs: StatsResult */
+export interface StatsResult {
+  sessions: number;
+  matched: number;
+  unmatched_roms: string[];
+}
+
+/** lib.rs: ScrapeResult */
+export interface ScrapeResult {
+  total: number;
+  covers: number;
+  meta: number;
+  not_found: string[];
+  errors: string[];
+}
+
+/** scrape.rs: CatalogHit */
+export interface CatalogHit {
+  remote: string;
+  name: string;
+  url: string;
+  mirror_url: string;
+}
+
+/** lib.rs: BackupResult */
+export interface BackupResult {
+  saved: number;
+  unchanged: number;
+  empty: number;
+  files: number;
+  bytes: number;
+  other_files: number;
+}
+
+/** lib.rs: SaveBackup */
+export interface SaveBackup {
+  id: number;
+  created_at: number;
+  device: string;
+  device_id: number | null;
+  /** Console paths, e.g. "saves/Game.srm". */
+  files: string[];
+  bytes: number;
+  note: string;
+}
+
+/** transfer.rs: Write */
+export interface TransferWrite {
+  from: string;
+  to: string;
+  shown: string;
+  app: string;
+  replaces: boolean;
+}
+
+/** lib.rs: TransferView */
+export interface TransferPlan {
+  writes: TransferWrite[];
+  remove: string[];
+  notes: string[];
+  states_possible: boolean;
+  title: string;
+  same_console: boolean;
+}
+
+// ---------- events ----------
+
+/** scan.rs: ScanProgress */
+export interface ScanProgress {
+  phase: "walk" | "index";
+  done: number;
+  total: number;
+  label: string;
+  found: number;
+}
+
+/** lib.rs: ScrapeProgress */
+export interface ScrapeProgress {
+  done: number;
+  total: number;
+  title: string;
+  /** Set once a game is finished. */
+  game_id: number | null;
+  cover: boolean;
+  meta: boolean;
+}
+
+/** lib.rs: Progress */
+export interface UploadProgress {
+  game_id: number;
+  title: string;
+  file: string;
+  sent: number;
+  total: number;
+  index: number;
+  count: number;
+}
+
+/** lib.rs: SaveProgress */
+export interface SaveProgress {
+  done: number;
+  total: number;
+  title: string;
+}

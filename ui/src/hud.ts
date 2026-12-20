@@ -1,0 +1,65 @@
+// The LED progress panel in the corner. It never blocks clicks.
+import { $, el } from "./dom";
+
+const LEDS = 36;
+
+interface HudUpdate {
+  done?: number;
+  /** 0 = unknown: the LEDs sweep. */
+  total?: number;
+  text?: string;
+  sub?: string;
+}
+
+class Hud {
+  private readonly box = $("#progress");
+  private readonly leds = Array.from({ length: LEDS }, () => el("i"));
+  private timer: number | undefined;
+
+  constructor() { this.part("leds").append(...this.leds); }
+
+  private part(cls: string): HTMLElement { return $("." + cls, this.box); }
+
+  show(title: string, opts: { text?: string; thumb?: boolean } = {}): void {
+    clearTimeout(this.timer);
+    this.box.className = "hud" + (opts.thumb ? " with-thumb" : "");
+    this.box.hidden = false;
+    this.part("hud-title").textContent = title;
+    this.part("hud-thumb").hidden = !opts.thumb;
+    this.part("hud-thumb").replaceChildren();
+    this.set({ text: opts.text ?? "", sub: "", done: 0, total: 0 });
+  }
+
+  set({ done, total = 0, text, sub }: HudUpdate): void {
+    if (text !== undefined) this.part("hud-text").textContent = text;
+    if (sub !== undefined) this.part("hud-sub").textContent = sub;
+    if (done === undefined) return;
+    const pad = (n: number) => String(n).padStart(String(total || n).length, "0");
+    this.count(total ? `${pad(done)}/${total}` : done ? String(done) : "");
+    this.box.classList.toggle("sweep", !total);
+    const lit = total ? Math.round((Math.min(done, total) / total) * LEDS) : 0;
+    this.leds.forEach((led, i) => led.classList.toggle("on", i < lit));
+  }
+
+  count(text: string): void { this.part("hud-count").textContent = text; }
+
+  thumb(url: string): void {
+    const img = el("img", { src: url, alt: "" });
+    img.addEventListener("load", () => this.part("hud-thumb").replaceChildren(img));
+  }
+
+  /** Light the whole bar green for a moment, then slide away. */
+  done(text?: string, sub?: string): void {
+    this.box.classList.remove("sweep");
+    this.box.classList.add("complete");
+    this.part("hud-title").textContent = "Complete";
+    if (text) this.part("hud-text").textContent = text;
+    if (sub !== undefined) this.part("hud-sub").textContent = sub;
+    for (const led of this.leds) led.classList.add("on");
+    this.timer = setTimeout(() => this.hide(), 1100);
+  }
+
+  hide(): void { clearTimeout(this.timer); this.box.hidden = true; }
+}
+
+export const hud = new Hud();

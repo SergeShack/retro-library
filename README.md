@@ -2,7 +2,7 @@
 
 A desktop app for a retro game library: tags, ratings, statuses, covers
 and sending games to a [TortOS](https://github.com/thwonp/TortOS) console through its
-built-in "Over The Hare" server. Made with Tauri 2 (Rust + HTML/JS), builds
+built-in "Over The Hare" server. Made with Tauri 2 (Rust + TypeScript), builds
 into a single portable `.exe`.
 
 ## Features (prototype)
@@ -52,13 +52,16 @@ is not writable (for example, the exe is in Program Files), in `%APPDATA%\app.re
 
 ## Building
 
-You need [Rust](https://rustup.rs) and Node.js 18+. Windows needs WebView2 (Windows 10/11 already has it).
+You need [Rust](https://rustup.rs) and Node.js 22+. Windows needs WebView2 (Windows 10/11 already has it).
 
 ```
 npm install
 npm run dev        # run in development mode
 npm run build      # src-tauri/target/release/retro-library.exe
+npm run typecheck  # check the interface code without building
 ```
+
+`npm run build` type-checks and bundles the interface into `ui/dist` first (Vite) and stops on a type error.
 
 Tests: `cd src-tauri && cargo test`.
 
@@ -78,4 +81,7 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/hare.rs` — Over The Hare client (`/api/auth`, `list`, `file`, `mkdir`)
 - `src-tauri/src/stats.rs` — reads sessions from the TortOS `library.db`
 - `src-tauri/src/scrape.rs` — libretro scraping (a port of the TortOS `artscrape.c` rules)
-- `ui/` — interface (plain HTML/CSS/JS, no bundler)
+- `ui/index.html`, `ui/style.css`, `ui/fonts/` — page, styles, fonts
+- `ui/src/` — interface code in TypeScript, no framework. `api.ts` lists every Rust command and
+  event with its types, `types.ts` mirrors the Rust structs, `state.ts` holds the app state,
+  `render.ts` redraws from it; the rest is one file per part of the window

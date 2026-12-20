@@ -4,10 +4,12 @@
   "version": "0.1.0",
   "identifier": "app.retrolibrary.desktop",
   "build": {
-    "frontendDist": "../ui"
+    "beforeDevCommand": "npm run ui:dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run ui:build",
+    "frontendDist": "../ui/dist"
   },
   "app": {
-    "withGlobalTauri": true,
     "windows": [
       {
         "title": "Retro Library",

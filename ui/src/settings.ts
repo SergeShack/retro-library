@@ -1,0 +1,77 @@
+// The Setup dialog: game folders, consoles, covers.
+import { call } from "./api";
+import { setConsole } from "./console";
+import { enhanceOn } from "./covers";
+import { renderDetails } from "./details";
+import { $, el, onEnter } from "./dom";
+import { addRoot, scan } from "./games";
+import { renderGrid } from "./grid";
+import { reload } from "./render";
+import { devColor, state } from "./state";
+import type { Device, DeviceKind } from "./types";
+
+/** Folders were added or removed: scan when the dialog closes. */
+let rootsChanged = false;
+
+function deviceRow(d: Device): HTMLElement {
+  const name = el("input", { value: d.name, title: "Name" });
+  const kind = el("select", {}, el("option", { value: "other", text: "Other", selected: d.kind !== "tortos" }),
+    el("option", { value: "tortos", text: "TortOS / Android companion", selected: d.kind === "tortos" }));
+  const host = el("input", { value: d.host, placeholder: "address", title: "Over The Hare address", style: "max-width:130px" });
+  host.hidden = d.kind !== "tortos";
+  const save = async () => {
+    await call("save_device", { device: { id: d.id, name: name.value, kind: kind.value as DeviceKind, host: host.value } });
+    await reload(); renderSettings();
+  };
+  for (const x of [name, kind, host]) x.addEventListener("change", save);
+  const n = state.games.filter((g) => g.devices.includes(d.id)).length;
+  return el("div", { class: "item" },
+    el("span", { class: "dot", style: `background:${devColor(d)}` }), name, kind, host,
+    el("button", { class: "x", type: "button", title: `Delete console (marks on ${n} games will be lost)`, text: "✕",
+      onclick: async () => {
+        await call("delete_device", { id: d.id });
+        if (state.console?.device.id === d.id) setConsole(null);
+        await reload(); renderSettings();
+      } }));
+}
+
+export function renderSettings(): void {
+  $("#roots").replaceChildren(...(state.roots.length ? state.roots.map((p) =>
+    el("div", { class: "item" }, el("span", { class: "path", text: p }),
+      el("button", { class: "x", type: "button", title: "Remove folder from the library", text: "✕",
+        onclick: async () => { state.roots = await call("remove_root", { path: p }); renderSettings(); rootsChanged = true; } })))
+    : [el("div", { class: "empty-row", text: "No folders yet" })]));
+  $("#devices").replaceChildren(...(state.devices.length ? state.devices.map(deviceRow)
+    : [el("div", { class: "empty-row", text: "No consoles yet" })]));
+}
+
+export function openSettings(): void {
+  $<HTMLInputElement>("#s-enhance").checked = enhanceOn();
+  rootsChanged = false;
+  renderSettings();
+  $<HTMLDialogElement>("#settings-dlg").showModal();
+}
+
+async function addDevice(): Promise<void> {
+  const name = $<HTMLInputElement>("#d-name");
+  const value = name.value.trim();
+  if (!value) { name.focus(); return; }
+  await call("save_device", { device: { id: 0, name: value, kind: $<HTMLSelectElement>("#d-kind").value as DeviceKind, host: "" } });
+  name.value = "";
+  await reload(); renderSettings();
+}
+
+export function initSettings(): void {
+  $("#btn-settings").addEventListener("click", openSettings);
+  const enhance = $<HTMLInputElement>("#s-enhance");
+  enhance.addEventListener("change", async () => {
+    const value = enhance.checked ? "1" : "0";
+    state.settings.enhance_covers = value;
+    renderGrid(); renderDetails();
+    await call("set_setting", { key: "enhance_covers", value });
+  });
+  $("#s-add-root").addEventListener("click", async () => { if (await addRoot()) rootsChanged = true; });
+  $("#d-add").addEventListener("click", addDevice);
+  onEnter($<HTMLInputElement>("#d-name"), addDevice);
+  $("#settings-dlg").addEventListener("close", () => { if (rootsChanged) void scan(); });
+}

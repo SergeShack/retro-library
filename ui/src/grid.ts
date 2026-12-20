@@ -1,0 +1,78 @@
+import { coverNode } from "./covers";
+import { renderDetails } from "./details";
+import { $, el, present } from "./dom";
+import { STATUS_ICONS, STATUS_LABELS } from "./format";
+import { openGameMenu } from "./menu";
+import { devById, devColor, state, sysByFolder } from "./state";
+import type { Game, SortKey } from "./types";
+
+function matchesFilter(g: Game): boolean {
+  const f = state.filter;
+  switch (f.kind) {
+    case "device": if (!g.devices.includes(f.value)) return false; break;
+    case "nowhere": if (g.devices.length) return false; break;
+    case "missing": if (!g.missing) return false; break;
+    case "status": if (g.status !== f.value) return false; break;
+    case "system": if ((g.system || "") !== f.value) return false; break;
+    case "tag": if (!g.tags.includes(f.value)) return false; break;
+  }
+  if (f.kind !== "missing" && g.missing) return false;
+  const q = state.search.trim().toLowerCase();
+  return !q || [g.title, g.file_name, ...g.tags, g.genre, g.developer, g.publisher, g.year]
+    .some((x) => x?.toLowerCase().includes(q));
+}
+
+const byTitle = (a: Game, b: Game) => a.title.localeCompare(b.title, "en");
+const SORTS: Record<SortKey, (a: Game, b: Game) => number> = {
+  title: byTitle,
+  rating: (a, b) => b.rating - a.rating || byTitle(a, b),
+  played: (a, b) => b.play_seconds - a.play_seconds || byTitle(a, b),
+  recent: (a, b) => (b.last_played ?? 0) - (a.last_played ?? 0),
+  added: (a, b) => b.added_at - a.added_at || b.id - a.id,
+};
+export const isSortKey = (s: string): s is SortKey => s in SORTS;
+
+function card(g: Game, games: Game[]): HTMLElement {
+  const sys = sysByFolder(g.system);
+  return el("div", {
+    class: "card" + (state.selected.has(g.id) ? " sel" : "") + (g.missing ? " missing" : ""),
+    onclick: (e) => onCardClick(e, g, games),
+    oncontextmenu: (e) => openGameMenu(e, g),
+    title: g.file_name,
+  },
+    el("div", { class: "art" },
+      coverNode(g, "cover"),
+      g.status !== "not_played" ? el("div", { class: "badge", text: `${STATUS_ICONS[g.status]} ${STATUS_LABELS[g.status]}` }) : null,
+      g.devices.length ? el("div", { class: "devs" }, g.devices.map(devById).filter(present).map((d) =>
+        el("span", { style: `background:${devColor(d)}`, title: "Installed on " + d.name, text: d.name }))) : null),
+    el("div", { class: "meta" },
+      el("div", { class: "t", text: g.title }),
+      el("div", { class: "s" },
+        el("span", { class: "g", text: [sys ? sys.name : "?", g.year].filter(Boolean).join(" · ") }),
+        g.rating ? el("span", { class: "stars", text: "★".repeat(g.rating) }) : null)));
+}
+
+export function renderGrid(): void {
+  const games = state.games.filter(matchesFilter).sort(SORTS[state.sort]);
+  $("#empty").hidden = state.games.length > 0;
+  $("#grid").hidden = state.games.length === 0;
+  $("#count").textContent = state.games.length ? `${games.length} games` : "";
+  const nsel = state.selected.size;
+  $("#sel-info").textContent = nsel > 1 ? `${nsel} selected` : "";
+  $("#btn-send-selected").hidden = nsel < 2;
+  $("#grid").replaceChildren(...games.map((g) => card(g, games)));
+}
+
+function onCardClick(e: MouseEvent, g: Game, list: Game[]): void {
+  if (e.shiftKey && state.lastClicked != null) {
+    const a = list.findIndex((x) => x.id === state.lastClicked), b = list.findIndex((x) => x.id === g.id);
+    if (a >= 0 && b >= 0) for (const x of list.slice(Math.min(a, b), Math.max(a, b) + 1)) state.selected.add(x.id);
+  } else if (e.ctrlKey || e.metaKey) {
+    if (!state.selected.delete(g.id)) state.selected.add(g.id);
+  } else {
+    state.selected = new Set([g.id]);
+  }
+  state.lastClicked = g.id;
+  state.focus = g.id;
+  renderGrid(); renderDetails();
+}
