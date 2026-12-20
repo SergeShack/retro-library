@@ -1191,59 +1191,6 @@ fn list_save_backups(state: State<AppState>, game_id: i64) -> Res<Vec<SaveBackup
         .collect())
 }
 
-/// Move backups that hold exactly what the one before them (from the same console) holds to the Recycle Bin.
-#[tauri::command(async)]
-fn remove_identical_backups(state: State<AppState>, game_id: i64) -> Res<usize> {
-    let rows: Vec<(i64, Option<i64>, PathBuf, String)> = {
-        let conn = state.db.lock().unwrap();
-        let mut st = conn
-            .prepare(&format!("SELECT id, device_id, dir, note FROM save_backups WHERE game_id IN ({TWINS}) ORDER BY created_at, id"))
-            .map_err(err)?;
-        let rows = st
-            .query_map([game_id], |r| Ok((r.get(0)?, r.get(1)?, PathBuf::from(r.get::<_, String>(2)?), r.get(3)?)))
-            .map_err(err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(err)?;
-        rows
-    };
-    let root = state.data_dir.join("save-backups");
-    let mut last: HashMap<Option<i64>, &(i64, Option<i64>, PathBuf, String)> = HashMap::new();
-    let mut removed = 0;
-    for row in &rows {
-        let Some(before) = last.get(&row.1).copied() else {
-            last.insert(row.1, row);
-            continue;
-        };
-        if before.2 == row.2 || !saves::same_dirs(&before.2, &row.2) {
-            last.insert(row.1, row);
-            continue;
-        }
-        // The earlier one stays, unless it was only a safety copy and this one is not.
-        let (keep, drop) = if !before.3.is_empty() && row.3.is_empty() { (row, before) } else { (before, row) };
-        last.insert(row.1, keep);
-        if !drop.2.starts_with(&root) {
-            continue;
-        }
-        let files: Vec<PathBuf> = saves::walk(&drop.2).into_iter().map(|(_, p)| p).collect();
-        recycle::recycle(&files)?;
-        remove_empty_dirs(&drop.2);
-        state.db.lock().unwrap().execute("DELETE FROM save_backups WHERE id=?1", [drop.0]).map_err(err)?;
-        removed += 1;
-    }
-    log!("{removed} identical save backups of game {game_id} moved to the Recycle Bin");
-    Ok(removed)
-}
-
-/// Only folders with nothing in them go.
-fn remove_empty_dirs(dir: &Path) {
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if e.path().is_dir() {
-            remove_empty_dirs(&e.path());
-        }
-    }
-    let _ = std::fs::remove_dir(dir);
-}
-
 /// What putting a snapshot on the connected console would do.
 #[derive(Serialize)]
 struct TransferView {
@@ -1711,7 +1658,6 @@ pub fn run() {
             plan_transfer,
             apply_transfer,
             delete_save_backup,
-            remove_identical_backups,
             save_backup_dir,
             log_shown,
             log_path,

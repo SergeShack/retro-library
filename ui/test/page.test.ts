@@ -113,17 +113,13 @@ describe("details", () => {
       backup(2, BRICK, { files, changed: [4, 3], same: [0, 1, 2, 3, 4] }),
       backup(1, BRICK, { files, same: [0, 1, 2] }),
     ];
-    const app = await startApp(library(), { list_save_backups: () => rows, remove_identical_backups: () => { rows.shift(); rows[0]!.same = []; return 1; } }, "Move to Recycle Bin");
+    await startApp(library(), { list_save_backups: () => rows });
     await click(cardOf("Zelda"));
     const items = () => [...document.querySelectorAll("#details .save-item")].map((x) => [...x.querySelectorAll(".shot span")].map((s) => s.textContent).join());
     expect(items()).toEqual(["Auto,Slot 2", "", "Auto"]);
     expect(texts("#details .changes")).toEqual(["nothing changed since the backup before", "changed: Auto"]);
     await click([...document.querySelectorAll("#details .shots-same")].at(-1)!);
     expect(items()[2]).toBe("Auto,Slot 2");
-    await click("#details .save-tidy");
-    expect(app.sent("remove_identical_backups")).toEqual([{ gameId: 1 }]);
-    expect(items()).toEqual(["Auto,Slot 2", "Auto"]);
-    expect(document.querySelector("#details .save-tidy")).toBeNull();
   });
 
   it("says since when nothing has changed", async () => {

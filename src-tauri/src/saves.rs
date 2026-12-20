@@ -213,14 +213,6 @@ pub fn hash(data: &[u8]) -> String {
     format!("{h:016x}")
 }
 
-/// Whether two snapshots hold the same files, byte for byte.
-pub fn same_dirs(a: &Path, b: &Path) -> bool {
-    let (x, y) = (walk(a), walk(b));
-    !x.is_empty()
-        && x.len() == y.len()
-        && x.iter().zip(&y).all(|((m, p), (n, q))| m == n && matches!((std::fs::read(p), std::fs::read(q)), (Ok(s), Ok(t)) if s == t))
-}
-
 /// Files of a snapshot as (console path, local path).
 pub fn walk(dir: &Path) -> Vec<(String, PathBuf)> {
     fn go(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {

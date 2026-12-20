@@ -276,8 +276,7 @@ dialog::backdrop { background: repeating-linear-gradient(0deg, #0000 0 2px, #000
 
 .save-row .when .changes { color: #d9b45a; }
 .shot.same { opacity: .55; }
-.shots-same, .save-tidy { font-size: 11px; padding: 3px 8px; color: #aab2bc; }
-.save-tidy { align-self: flex-start; }
+.shots-same { font-size: 11px; padding: 3px 8px; color: #aab2bc; }
 .shots-same { align-self: flex-end; }
 .save-item { display: flex; flex-direction: column; gap: 4px; }
 .shots { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0 6px; }

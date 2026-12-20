@@ -93,15 +93,7 @@ async function loadBackups(g: Game, list: HTMLElement): Promise<void> {
     return;
   }
   const count = (n: number, what: string) => n ? `${n} ${what}${n > 1 ? "s" : ""}` : "";
-  const extra = rows.filter((b) => b.identical).length;
-  const tidy = el("button", { class: "save-tidy", type: "button", text: `Remove identical backups (${extra})`,
-    title: "Moves backups that hold exactly the same as the one before them to the Recycle Bin", onclick: async () => {
-      const text = `${extra} backup${extra > 1 ? "s hold" : " holds"} exactly the same files as the one before. Move ${extra > 1 ? "them" : "it"} to the Recycle Bin? The earlier one stays.`;
-      if (!(await ask(text, { title: "Identical backups", kind: "warning", okLabel: "Move to Recycle Bin", cancelLabel: "Cancel" }))) return;
-      await call("remove_identical_backups", { gameId: g.id });
-      await loadBackups(g, list);
-    } });
-  list.replaceChildren(...(extra ? [tidy] : []), ...rows.map((b, i) => {
+  list.replaceChildren(...rows.map((b, i) => {
     const what = [
       // A Nintendo 3DS or PSP save is a folder of files.
       count(new Set(b.files.filter((f) => f.startsWith("saves/")).map((f) => f.replace(/^(saves\/(?:3DS|PSP)\/[^/]+)\/.*/, "$1"))).size, "save"),

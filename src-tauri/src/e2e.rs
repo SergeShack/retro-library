@@ -662,7 +662,7 @@ async fn a_game_twice_in_the_library_is_backed_up_once() {
     assert_eq!(saves::walk(&dirs[0]).len(), 5);
     assert_eq!(std::fs::read(file(0, "saves/Road.srm")).unwrap(), b"first saves/Road.srm");
 
-    // Copies made by earlier versions, one per library entry and without hashes.
+    // A copy made by an earlier version, for the other library entry and without hashes.
     let twin = dirs[0].with_file_name("20200101-000000");
     for (rel, p) in saves::walk(&dirs[0]) {
         let to = saves::local_path(&twin, &rel);
@@ -676,7 +676,4 @@ async fn a_game_twice_in_the_library_is_backed_up_once() {
         .unwrap();
     let rows = list(ids[0]);
     assert_eq!((rows.len(), rows[0].identical, rows[1].identical), (2, true, false));
-    assert_eq!(remove_identical_backups(t.state(), ids[0]).unwrap(), 1);
-    assert_eq!((list(ids[0]).len(), list(ids[0])[0].created_at, dirs[0].exists(), twin.exists()), (1, 5, false, true), "the earlier one stays");
-    assert_eq!(remove_identical_backups(t.state(), ids[0]).unwrap(), 0);
 }
