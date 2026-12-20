@@ -63,6 +63,9 @@ npm run typecheck  # check the interface code without building
 
 `npm run build` type-checks and bundles the interface into `ui/dist` first (Vite) and stops on a type error.
 
+Only one window opens per library: a second start shows the one that is already running.
+`RETROLIBRARY_DATA_DIR` (a full path) makes the app use another data folder.
+
 Tests: `cd src-tauri && cargo test`.
 
 Without a console, sending can be tried against a mock server:
@@ -78,6 +81,8 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/systems.rs` — TortOS systems (folders, tags, extensions) and folder aliases
 - `src-tauri/src/scan.rs` — disk scanning
 - `src-tauri/src/db.rs` — SQLite: games, tags, settings, sessions
+- `src-tauri/src/saves.rs`, `transfer.rs` — save backups and moving them between consoles
+- `src-tauri/src/instance.rs` — data folder and the one-app-per-library lock
 - `src-tauri/src/hare.rs` — Over The Hare client (`/api/auth`, `list`, `file`, `mkdir`)
 - `src-tauri/src/stats.rs` — reads sessions from the TortOS `library.db`
 - `src-tauri/src/scrape.rs` — libretro scraping (a port of the TortOS `artscrape.c` rules)

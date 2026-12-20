@@ -1,5 +1,6 @@
 mod db;
 mod hare;
+mod instance;
 mod saves;
 mod scan;
 mod scrape;
@@ -11,7 +12,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 pub struct AppState {
     db: Mutex<rusqlite::Connection>,
@@ -20,27 +21,24 @@ pub struct AppState {
     console: tokio::sync::Mutex<Option<(i64, hare::Session)>>,
 }
 
+impl AppState {
+    fn open(data_dir: PathBuf) -> rusqlite::Result<Self> {
+        let db = Mutex::new(db::open(&data_dir.join("library.db"))?);
+        Ok(AppState { db, data_dir, console: tokio::sync::Mutex::new(None) })
+    }
+}
+
 type Res<T> = Result<T, String>;
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
-/// Portable mode: keep data next to the exe if that folder is writable,
-/// otherwise fall back to %APPDATA%.
-fn pick_data_dir(app: &AppHandle) -> PathBuf {
-    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("RetroLibraryData"))) {
-        if std::fs::create_dir_all(&dir).is_ok() {
-            let probe = dir.join(".write-test");
-            if std::fs::write(&probe, b"ok").is_ok() {
-                let _ = std::fs::remove_file(probe);
-                return dir;
-            }
-        }
-    }
-    let dir = app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("RetroLibraryData"));
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+fn pick_data_dir(app: &AppHandle) -> Res<PathBuf> {
+    let exe = std::env::current_exe().ok();
+    instance::data_dir(std::env::var_os(instance::DATA_DIR_VAR).map(PathBuf::from), exe.as_deref().and_then(Path::parent), || {
+        app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("RetroLibraryData"))
+    })
 }
 
 // ---------- library ----------
@@ -74,7 +72,7 @@ fn set_setting(state: State<AppState>, key: String, value: String) -> Res<()> {
 }
 
 #[tauri::command]
-async fn scan_library(app: AppHandle, state: State<'_, AppState>) -> Res<scan::ScanResult> {
+async fn scan_library<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> Res<scan::ScanResult> {
     let roots: Vec<PathBuf> =
         db::list_roots(&state.db.lock().unwrap()).map_err(err)?.into_iter().map(PathBuf::from).collect();
     if roots.is_empty() {
@@ -386,7 +384,7 @@ struct SendResult {
 }
 
 #[tauri::command]
-async fn send_to_console(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>) -> Res<Vec<SendResult>> {
+async fn send_to_console<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, ids: Vec<i64>) -> Res<Vec<SendResult>> {
     let (device, s) = session(&state).await?;
     let mut results = Vec::new();
     let count = ids.len();
@@ -404,7 +402,7 @@ async fn send_to_console(app: AppHandle, state: State<'_, AppState>, ids: Vec<i6
     Ok(results)
 }
 
-async fn send_one(app: &AppHandle, s: &hare::Session, g: &db::Game, index: usize, count: usize) -> Res<()> {
+async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Game, index: usize, count: usize) -> Res<()> {
     let folder = g.system.clone().ok_or("No system set: pick one in the game panel")?;
     let main = PathBuf::from(&g.path);
     if !main.is_file() {
@@ -531,7 +529,7 @@ struct ScrapeResult {
 /// `ids` empty = every game not scraped yet or still without a cover. `force` re-fetches the
 /// cover even when the game already has one.
 #[tauri::command]
-async fn scrape_games(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>, force: bool) -> Res<ScrapeResult> {
+async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, ids: Vec<i64>, force: bool) -> Res<ScrapeResult> {
     let games: Vec<db::Game> = {
         let conn = state.db.lock().unwrap();
         db::list_games(&conn)
@@ -694,7 +692,7 @@ async fn backup_game(state: &State<'_, AppState>, s: &hare::Session, device: i64
 /// Back up saves and states from the connected console: for the given games, or for every
 /// library game (plus anything unmatched) when `ids` is empty.
 #[tauri::command]
-async fn backup_saves(app: AppHandle, state: State<'_, AppState>, ids: Vec<i64>) -> Res<BackupResult> {
+async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, ids: Vec<i64>) -> Res<BackupResult> {
     let (device, s) = session(&state).await?;
     let games: Vec<db::Game> = {
         let conn = state.db.lock().unwrap();
@@ -1152,9 +1150,15 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            let data_dir = pick_data_dir(app.handle());
-            let conn = db::open(&data_dir.join("library.db"))?;
-            app.manage(AppState { db: Mutex::new(conn), data_dir, console: tokio::sync::Mutex::new(None) });
+            let data_dir = pick_data_dir(app.handle())?;
+            match instance::claim(&data_dir) {
+                Ok(claim) => app.manage(claim),
+                Err(pid) => {
+                    instance::show_window_of(pid);
+                    std::process::exit(0);
+                }
+            };
+            app.manage(AppState::open(data_dir)?);
             // The window starts hidden so the UI can paint before it appears; the page shows it.
             // Safety net in case the page fails to load.
             if let Some(win) = app.get_webview_window("main") {
