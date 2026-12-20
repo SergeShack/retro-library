@@ -10,7 +10,7 @@ export const STATUS_ICONS: Record<Status, string> = {
 
 export function fmtDuration(sec: number): string {
   if (!sec) return "—";
-  const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+  const min = Math.round(sec / 60), h = Math.floor(min / 60), m = min % 60;
   return h ? `${h} h ${m} min` : `${m} min`;
 }
 
