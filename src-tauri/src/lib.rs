@@ -568,16 +568,34 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     let mut res = ScrapeResult { total: games.len(), ..Default::default() };
     let mut indexes: HashMap<&'static str, Vec<String>> = HashMap::new();
     let mut metas: HashMap<&'static str, HashMap<String, scrape::Meta>> = HashMap::new();
+    let mut serials: HashMap<&'static str, HashMap<String, Vec<String>>> = HashMap::new();
 
     for (done, g) in games.iter().enumerate() {
         let _ = app.emit("scrape-progress", ScrapeProgress { done, total: res.total, title: g.title.clone(), game_id: None, cover: false, meta: false });
         let stem = Path::new(&g.file_name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         let base = scan::strip_mixed(&stem).to_string();
         let remotes = scrape::catalogs(g.system.as_deref().unwrap_or(""));
+        let serial = match g.system.as_deref() {
+            Some(saves::PSP) => g.title_id.clone(),
+            Some(saves::N3DS) => titles::read(Path::new(&g.path)).and_then(|t| t.product),
+            _ => None,
+        }
+        .map(|s| scrape::serial_key(&s));
         let want_cover = force || g.cover.is_none();
         let mut cover: Option<String> = None;
         let mut meta = scrape::Meta::default();
         for remote in remotes {
+            let mut known: &[String] = &[];
+            if let Some(s) = &serial {
+                if !serials.contains_key(remote) {
+                    let m = scrape::serial_index(&client, &cache, remote).await;
+                    serials.insert(remote, m.unwrap_or_else(|e| {
+                        res.errors.push(e);
+                        HashMap::new()
+                    }));
+                }
+                known = serials[remote].get(s).map_or(&[], |v| v);
+            }
             if want_cover && cover.is_none() {
                 if !indexes.contains_key(remote) {
                     match scrape::cover_index(&client, &cache, remote).await {
@@ -590,7 +608,7 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
                         }
                     }
                 }
-                if let Some(name) = scrape::best_match(&base, &indexes[remote]) {
+                if let Some(name) = scrape::find(known, &base, &indexes[remote]) {
                     match scrape::download_cover(&client, remote, name).await {
                         Ok(png) => {
                             let dst = covers_dir.join(format!("{}-{}.png", g.id, db::now()));
@@ -607,7 +625,7 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
                     metas.insert(remote, m);
                 }
                 let m = &metas[remote];
-                if let Some(k) = scrape::best_match(&base, m.keys()) {
+                if let Some(k) = scrape::find(known, &base, m.keys()) {
                     meta = m[k].clone();
                 }
             }

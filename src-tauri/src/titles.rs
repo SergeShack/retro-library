@@ -15,6 +15,8 @@ pub struct Title {
     pub id: String,
     /// Azahar refuses encrypted games.
     pub encrypted: bool,
+    /// "CTR-P-A9AP", as in the libretro database; not readable in some encrypted files.
+    pub product: Option<String>,
 }
 
 pub fn read(path: &Path) -> Option<Title> {
@@ -33,7 +35,7 @@ fn le32(r: &mut (impl Read + Seek), at: u64) -> Option<u64> {
 }
 
 fn title(id: u64, encrypted: bool) -> Option<Title> {
-    (id >> 48 == 4).then(|| Title { id: format!("{id:016X}"), encrypted })
+    (id >> 48 == 4).then(|| Title { id: format!("{id:016X}"), encrypted, product: None })
 }
 
 pub fn parse(r: &mut (impl Read + Seek)) -> Option<Title> {
@@ -72,7 +74,9 @@ fn ncch(r: &mut (impl Read + Seek), at: u64) -> Option<Title> {
         return None;
     }
     let [flags] = bytes(r, at + 0x18f)?;
-    title(u64::from_le_bytes(bytes(r, at + 0x118)?), flags & 4 == 0)
+    let code: [u8; 16] = bytes(r, at + 0x150)?;
+    let code = code.split(|b| *b == 0).next().and_then(|c| std::str::from_utf8(c).ok()).filter(|c| c.len() == 10);
+    title(u64::from_le_bytes(bytes(r, at + 0x118)?), flags & 4 == 0).map(|t| Title { product: code.map(str::to_string), ..t })
 }
 
 /// Header, certificates, ticket, TMD and contents, each aligned to 64 bytes. The TMD is never encrypted.
@@ -92,8 +96,9 @@ fn cia(r: &mut (impl Read + Seek)) -> Option<Title> {
         _ => return None,
     };
     let id = u64::from_be_bytes(bytes(r, tmd_at + signature + 0x4c)?);
-    let open = ncch(r, tmd_at + align(tmd)).is_some_and(|t| !t.encrypted);
-    title(id, !open)
+    let inner = ncch(r, tmd_at + align(tmd));
+    let open = inner.as_ref().is_some_and(|t| !t.encrypted);
+    title(id, !open).map(|t| Title { product: inner.and_then(|i| i.product), ..t })
 }
 
 #[cfg(test)]
@@ -106,6 +111,7 @@ pub mod tests {
         let mut v = vec![0; 0x200];
         v[0x100..0x104].copy_from_slice(b"NCCH");
         v[0x118..0x120].copy_from_slice(&id.to_le_bytes());
+        v[0x150..0x15a].copy_from_slice(b"CTR-P-A9AP");
         v[0x18f] = if encrypted { 0 } else { 4 };
         v
     }
@@ -147,7 +153,7 @@ pub mod tests {
         parse(&mut Cursor::new(v))
     }
     fn t(encrypted: bool) -> Option<Title> {
-        Some(Title { id: "00040000001BFB00".into(), encrypted })
+        Some(Title { id: "00040000001BFB00".into(), encrypted, product: Some("CTR-P-A9AP".into()) })
     }
 
     #[test]
@@ -160,7 +166,7 @@ pub mod tests {
             assert_eq!(p(make_z3ds(&make_cci(ID, enc), 0x10000)), t(enc));
         }
         // Content under the title key: not even the NCCH header can be read.
-        assert_eq!(p(make_cia(ID, &[0x5a; 0x200])), t(true));
+        assert_eq!(p(make_cia(ID, &[0x5a; 0x200])), t(true).map(|t| Title { product: None, ..t }));
     }
 
     #[test]

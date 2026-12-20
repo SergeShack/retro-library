@@ -3,6 +3,7 @@
 //! Covers: libretro-thumbnails (Named_Boxarts), the same source and matching
 //! rules TortOS's own artscrape.c uses: fetch the catalog index once per system,
 //! match exact name first, then normalized title, ranking by region tags.
+//! PSP and 3DS games are first looked up by the serial inside the file, so their file names do not matter.
 //! Metadata: libretro-database `metadat/` DAT files (genre, developer,
 //! publisher, year, players; PlayStation also has descriptions).
 
@@ -173,6 +174,22 @@ fn match_keys(s: &str) -> [String; 4] {
 /// Exact name wins; otherwise the best-scoring candidate whose title matches
 /// under the strictest key that finds anything.
 pub fn best_match<'a, I: IntoIterator<Item = &'a String>>(base: &str, names: I) -> Option<&'a String> {
+    match_up_to(4, base, names)
+}
+
+/// `known`: what the database calls the game with this serial. Other regions of the same title are
+/// fine, the last loose key is not: it would take another game of the series. Then the file name.
+pub fn find<'a, I: IntoIterator<Item = &'a String> + Clone>(known: &[String], base: &str, names: I) -> Option<&'a String> {
+    let exact = known.iter().find_map(|k| {
+        let file = thumb_file_name(k);
+        names.clone().into_iter().find(|n| *n == k || **n == file)
+    });
+    exact
+        .or_else(|| known.iter().find_map(|k| match_up_to(3, k, names.clone())))
+        .or_else(|| best_match(base, names))
+}
+
+fn match_up_to<'a, I: IntoIterator<Item = &'a String>>(tiers: usize, base: &str, names: I) -> Option<&'a String> {
     let want = match_keys(base);
     let mut best: [Option<(&String, i32)>; 4] = [None; 4];
     for cand in names {
@@ -180,7 +197,7 @@ pub fn best_match<'a, I: IntoIterator<Item = &'a String>>(base: &str, names: I) 
             return Some(cand);
         }
         let keys = match_keys(cand);
-        for t in 0..4 {
+        for t in 0..tiers {
             if !want[t].is_empty() && keys[t] == want[t] {
                 let sc = tag_score(base, cand);
                 if best[t].map(|(_, b)| sc > b).unwrap_or(true) {
@@ -356,6 +373,30 @@ pub fn parse_dat(text: &str, into: &mut HashMap<String, Meta>) {
     }
 }
 
+/// "UCES-00422", "EP1063-NPEH00121_00-..." and "CTR-P-A9AP" in one form.
+pub fn serial_key(s: &str) -> String {
+    let s: String = s.chars().filter(|c| *c != '-').collect::<String>().to_uppercase();
+    let psp = (0..s.len()).filter_map(|i| s.get(i..i + 9)).find(|w| crate::psp::is_id(w)).map(str::to_string);
+    psp.unwrap_or(s)
+}
+
+/// Serial -> names, from a DAT.
+fn parse_serials(text: &str, into: &mut HashMap<String, Vec<String>>) {
+    let mut name = "";
+    for l in text.lines().map(str::trim) {
+        if let Some(n) = l.strip_prefix("name \"").and_then(|n| n.strip_suffix('"')) {
+            name = n;
+        } else if let Some(s) = l.strip_prefix("serial \"").and_then(|s| s.strip_suffix('"')) {
+            for s in s.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                let names = into.entry(serial_key(s)).or_default();
+                if !names.iter().any(|n| n == name) {
+                    names.push(name.to_string());
+                }
+            }
+        }
+    }
+}
+
 // ---------- network ----------
 
 pub fn client() -> reqwest::Client {
@@ -416,6 +457,25 @@ pub async fn cover_index(c: &reqwest::Client, cache: &Path, remote: &str) -> Res
     }
     write_cache(&cp, &names);
     Ok(names)
+}
+
+/// Names by serial, for the systems whose files tell their serial.
+pub async fn serial_index(c: &reqwest::Client, cache: &Path, remote: &str) -> Result<HashMap<String, Vec<String>>, String> {
+    let dats: &[&str] = match remote {
+        "Sony - PlayStation Portable" => &["redump/Sony - PlayStation Portable", "no-intro/Sony - PlayStation Portable", "no-intro/Sony - PlayStation Portable (PSN)"],
+        "Nintendo - Nintendo 3DS" => &["no-intro/Nintendo - Nintendo 3DS", "no-intro/Nintendo - Nintendo 3DS (Digital)"],
+        _ => return Ok(HashMap::new()),
+    };
+    let cp = cache_path(cache, remote, "serials");
+    if let Some(v) = read_cache(&cp) {
+        return Ok(v);
+    }
+    let mut map = HashMap::new();
+    for dat in dats {
+        parse_serials(&get_text(c, &format!("{METADAT}/{}.dat", enc_path(dat))).await?, &mut map);
+    }
+    write_cache(&cp, &map);
+    Ok(map)
 }
 
 /// Metadata for a catalog, merged from every DAT libretro-database has for it.
@@ -561,6 +621,28 @@ mod tests {
         assert_eq!(m("Sim City 2000 (1995)(Sega)(EU)"), Some("SimCity 2000 (Europe)"));
         assert_eq!(m("Vampire Savior - The Lord of Vampire (Japan)"), Some("Vampire Savior (Japan)"));
         assert_eq!(m("Policenauts_SegaSat_D1"), None);
+    }
+
+    #[test]
+    fn by_serial() {
+        let mut m = HashMap::new();
+        parse_serials("game (\n\tname \"Metal Gear Ac!d (USA)\"\n\tserial \"ULUS-10006\"\n\trom ( name \"x.iso\" serial \"ULUS-10006\" )\n)\n\
+            game (\n\tname \"Cladun x2 (Europe)\"\n\tserial \"EP1063-NPEH00121_00-CLDN2GAMEX001000\"\n)\n\
+            game (\n\tname \"Metroid (Europe)\"\n\tserial \"CTR-P-A9AP, CTR-P-A9AE\"\n)\n", &mut m);
+        parse_serials("game (\n\tname \"Metal Gear Acid (USA)\"\n\tserial \"ULUS-10006\"\n)\n", &mut m);
+        assert_eq!(m["ULUS10006"], ["Metal Gear Ac!d (USA)", "Metal Gear Acid (USA)"]);
+        assert_eq!(m["NPEH00121"], ["Cladun x2 (Europe)"]);
+        assert_eq!(m[&serial_key("CTR-P-A9AE")], ["Metroid (Europe)"]);
+
+        let names: Vec<String> = ["God of War - Chains of Olympus (USA)", "God of War - Ghost of Sparta (USA)", "Metal Gear Ac!d (USA)", "Warriors, The (Europe)", "Command _ Conquer (USA)"]
+            .map(String::from).to_vec();
+        let f = |known: &str, base: &str| find(&[known.to_string()], base, &names).map(|s| s.as_str());
+        assert_eq!(f("Metal Gear Ac!d (USA)", "Metal Gear Acid"), Some("Metal Gear Ac!d (USA)"));
+        assert_eq!(f("Warriors, The (Europe)", "The Warriors"), Some("Warriors, The (Europe)"));
+        assert_eq!(f("Command & Conquer (USA)", "cnc"), Some("Command _ Conquer (USA)"));
+        assert_eq!(f("God of War - Ghost of Sparta (Europe) (En,Pl,Ru)", "GOW GoS"), Some("God of War - Ghost of Sparta (USA)"), "another region");
+        assert_eq!(f("God of War - Betrayal (USA)", "gow"), None, "not another game of the series");
+        assert_eq!(find(&[], "God of War - Ghost of Sparta (USA)", &names).unwrap(), "God of War - Ghost of Sparta (USA)");
     }
 
     #[test]

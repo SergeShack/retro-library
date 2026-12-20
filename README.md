@@ -54,6 +54,7 @@ into a single portable `.exe`.
 - **PSP (PPSSPP):** the same with PPSSPP and the companion app 0.4.0 or newer. Saves go by the disc id, read from the `.iso` or `.cso`
   (not from a `.chd`, so the saves of those are not found). Save states come with their pictures.
   `EBOOT.PBP` files are not scanned: most are PS1 games, which PPSSPP cannot run.
+  Covers and info of PSP and 3DS games are found by the serial inside the file, so file names do not matter; the name is the fallback.
 
 ## Where the data lives
 
