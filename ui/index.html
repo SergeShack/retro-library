@@ -167,7 +167,9 @@
       <p class="hint">Makes <code>Game_mixed.cue</code> with a single <code>.bin</code> next to each disc, and the library uses it from then on. Covers, ratings and save backups stay.</p>
       <div id="join-list" class="apps-list"></div>
       <p class="hint" id="join-total"></p>
-      <label class="check"><input id="join-move" type="checkbox" /> Move the separate tracks to a <code>.original</code> subfolder</label>
+      <label>Separate tracks afterwards
+        <select id="join-old"><option value="keep">Keep where they are</option><option value="move">Move to a ".original" subfolder</option><option value="delete">Delete (to the Recycle Bin)</option></select></label>
+      <p class="hint" id="join-old-hint"></p>
       <p class="hint" id="join-skipped"></p>
       <div class="row">
         <button value="cancel">Cancel</button>

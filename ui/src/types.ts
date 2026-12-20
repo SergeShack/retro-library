@@ -25,6 +25,8 @@ export interface Settings {
   last_device?: string;
   /** "0" turns off the correction of faded covers. */
   enhance_covers?: string;
+  /** OldTracks: the last choice in the dialog that joins disc tracks. */
+  join_old?: string;
 }
 
 export type SortKey = "title" | "rating" | "played" | "recent" | "added";
@@ -237,9 +239,15 @@ export interface JoinItem {
   file: string;
   tracks: number;
   bytes: number;
-  /** Only the marks of an existing one-file image are corrected. */
-  fix: boolean;
+  /** Join the tracks, fix the marks of an existing one-file image, or nothing but old tracks to clear away. */
+  kind: "join" | "fix" | "tracks";
+  /** The separate tracks and their .cue, if they are there. */
+  old_files: number;
+  old_bytes: number;
 }
+
+/** lib.rs: OldTracks */
+export type OldTracks = "keep" | "move" | "delete";
 
 /** lib.rs: JoinPlan */
 export interface JoinPlan {
@@ -250,6 +258,8 @@ export interface JoinPlan {
 
 /** lib.rs: JoinProgress */
 export interface JoinProgress {
+  /** Comparing the tracks with the joined file before they are deleted. */
+  checking: boolean;
   file: string;
   done: number;
   total: number;
@@ -260,6 +270,9 @@ export interface JoinProgress {
 /** lib.rs: JoinResult */
 export interface JoinResult {
   done: number;
+  /** Moved to the Recycle Bin. */
+  deleted_files: number;
+  deleted_bytes: number;
   cancelled: boolean;
   problems: string[];
 }

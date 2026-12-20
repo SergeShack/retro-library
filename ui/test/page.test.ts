@@ -273,13 +273,13 @@ describe("setup", () => {
 });
 
 describe("disc images", () => {
-  const item = (id: number, file: string, more = {}) => ({ id, file, tracks: 2, bytes: 1 << 20, fix: false, ...more });
+  const item = (id: number, file: string, more = {}) => ({ id, file, tracks: 2, bytes: 1 << 20, kind: "join" as const, old_files: 3, old_bytes: 1 << 20, ...more });
 
   it("converts the ticked discs, shows progress and can be stopped", async () => {
     let finish = () => {};
     const app = await startApp(library(), {
-      join_plan: () => ({ items: [item(1, "Zero (Disc 1).cue"), item(2, "Zero (Disc 2).cue"), item(3, "Doom_mixed.cue", { fix: true, bytes: 0 })], already: 4, skipped: ["Bad.cue: x.bin is missing"] }),
-      join_tracks: () => new Promise((r) => { finish = () => r({ done: 1, cancelled: true, problems: [] }); }),
+      join_plan: () => ({ items: [item(1, "Zero (Disc 1).cue"), item(2, "Zero (Disc 2).cue"), item(3, "Doom_mixed.cue", { kind: "fix", bytes: 0 })], already: 4, skipped: ["Bad.cue: x.bin is missing"] }),
+      join_tracks: () => new Promise((r) => { finish = () => r({ done: 1, deleted_files: 0, deleted_bytes: 0, cancelled: true, problems: [] }); }),
       cancel_join: () => null,
     });
     await click("#s-join");
@@ -290,14 +290,39 @@ describe("disc images", () => {
     await click(document.querySelectorAll("#join-list input")[1]!);
     expect($("#join-total").textContent).toMatch(/^2 of 3 chosen/);
     await click("#join-go");
-    expect(app.sent("join_tracks")).toEqual([{ ids: [1, 3], moveOriginals: false }]);
-    await emit("join-progress", { file: "Zero (Disc 1).cue", done: 50, total: 100, index: 0, count: 2 });
+    expect(app.sent("join_tracks")).toEqual([{ ids: [1, 3], oldTracks: "keep" }]);
+    await emit("join-progress", { checking: false, file: "Zero (Disc 1).cue", done: 50, total: 100, index: 0, count: 2 });
     expect([$(".hud-count").textContent, $(".hud-text").textContent]).toEqual(["50%", "[1/2] Zero (Disc 1).cue"]);
     await click(".hud-stop");
     expect(app.sent("cancel_join").length).toBe(1);
     finish();
     await settle();
     expect($("#toasts").textContent).toContain("Stopped. Ready: 1 of 2.");
+  });
+
+  it("deletes old tracks, also of discs joined earlier, only after a confirmation", async () => {
+    const answers = {
+      join_plan: () => ({ items: [item(1, "Zero.cue"), item(2, "Doom_mixed.cue", { kind: "tracks", bytes: 0, old_files: 20 })], already: 1, skipped: [] }),
+      join_tracks: () => ({ done: 2, cancelled: false, deleted_files: 23, deleted_bytes: 4 << 20, problems: [] }),
+      set_setting: () => null,
+    };
+    let app = await startApp(library(), answers);
+    await click("#s-join");
+    expect(texts("#join-list .app-name")).toEqual(["Zero"]);
+    expect($("#join-old-hint").textContent).toContain("1 disc was joined earlier");
+    await type("#join-old", "delete", "change");
+    expect(app.sent("set_setting")).toContainEqual({ key: "join_old", value: "delete" });
+    expect(texts("#join-list .app-name")).toEqual(["Zero", "Doom_mixed"]);
+    expect($("#join-total").textContent).toContain("23 files to delete");
+    await click("#join-go");
+    expect(app.sent("join_tracks")).toEqual([]);
+
+    app = await startApp(library(), { ...answers, get_settings: () => ({ join_old: "delete" }) }, "Delete");
+    await click("#s-join");
+    expect($<HTMLSelectElement>("#join-old").value).toBe("delete");
+    await click("#join-go");
+    expect(app.sent("join_tracks")).toEqual([{ ids: [1, 2], oldTracks: "delete" }]);
+    expect($("#toasts").textContent).toContain("Moved to the Recycle Bin: 23 files");
   });
 
   it("offers it in the menu only for .cue games", async () => {

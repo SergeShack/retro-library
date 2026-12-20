@@ -8,6 +8,7 @@ mod scrape;
 mod stats;
 mod transfer;
 mod psp;
+mod recycle;
 mod systems;
 mod titles;
 #[cfg(test)]
@@ -671,8 +672,19 @@ struct JoinItem {
     tracks: usize,
     /// Size of the new file.
     bytes: u64,
-    /// Only the marks of an existing one-file image are corrected.
-    fix: bool,
+    kind: discs::Job,
+    /// The separate tracks and their .cue, if they are there: how many files and bytes.
+    old_files: usize,
+    old_bytes: u64,
+}
+
+/// What to do with the separate tracks afterwards.
+#[derive(serde::Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum OldTracks {
+    Keep,
+    Move,
+    Delete,
 }
 
 #[derive(Serialize, Default)]
@@ -686,6 +698,8 @@ struct JoinPlan {
 
 #[derive(Serialize, Clone)]
 struct JoinProgress {
+    /// Comparing the tracks with the joined file before they are deleted.
+    checking: bool,
     file: String,
     done: u64,
     total: u64,
@@ -696,6 +710,9 @@ struct JoinProgress {
 #[derive(Serialize, Default)]
 struct JoinResult {
     done: usize,
+    /// Moved to the Recycle Bin.
+    deleted_files: usize,
+    deleted_bytes: u64,
     cancelled: bool,
     problems: Vec<String>,
 }
@@ -711,7 +728,11 @@ async fn join_plan(state: State<'_, AppState>, ids: Vec<i64>) -> Res<JoinPlan> {
         let mut r = JoinPlan::default();
         for g in games {
             match discs::plan(Path::new(&g.path)) {
-                Ok(p) => r.items.push(JoinItem { id: g.id, file: g.file_name, tracks: p.tracks, bytes: p.bytes, fix: p.job == discs::Job::Fix }),
+                Ok(p) => {
+                    let (old_files, old_bytes) = p.originals.as_ref().map_or((0, 0), |o| (o.files(), o.bytes));
+                    r.already += (p.job == discs::Job::Tracks) as usize;
+                    r.items.push(JoinItem { id: g.id, file: g.file_name, tracks: p.tracks, bytes: p.bytes, kind: p.job, old_files, old_bytes });
+                }
                 Err(discs::Skip::Already) => r.already += 1,
                 Err(discs::Skip::Cannot(why)) => r.skipped.push(format!("{}: {why}", g.file_name)),
             }
@@ -723,40 +744,57 @@ async fn join_plan(state: State<'_, AppState>, ids: Vec<i64>) -> Res<JoinPlan> {
     .map_err(err)
 }
 
+struct Joined {
+    cue: PathBuf,
+    note: Option<String>,
+    deleted: (usize, u64),
+}
+
 /// Makes one-file images next to the separate tracks, and points the library at them.
 #[tauri::command]
-async fn join_tracks<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, ids: Vec<i64>, move_originals: bool) -> Res<JoinResult> {
+async fn join_tracks<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, ids: Vec<i64>, old_tracks: OldTracks) -> Res<JoinResult> {
     let stop = state.stop_join.clone();
     stop.store(false, Ordering::Relaxed);
     let (mut res, count) = (JoinResult::default(), ids.len());
     for (index, id) in ids.into_iter().enumerate() {
         let g = db::get_game(&state.db.lock().unwrap(), id).map_err(err)?;
         let (app, stop, file) = (app.clone(), stop.clone(), g.file_name.clone());
-        let out = tauri::async_runtime::spawn_blocking(move || -> Res<Option<(PathBuf, Option<String>)>> {
+        let out = tauri::async_runtime::spawn_blocking(move || -> Res<Option<Joined>> {
             let p = match discs::plan(Path::new(&g.path)) {
                 Ok(p) => p,
                 Err(discs::Skip::Already) => return Err("it is one file already".into()),
                 Err(discs::Skip::Cannot(why)) => return Err(why),
             };
-            let mut shown = std::time::Instant::now() - std::time::Duration::from_secs(1);
-            let finished = discs::run(&p, &mut |done| {
-                if shown.elapsed().as_millis() >= 60 || done == p.bytes {
+            let mut shown = std::time::Instant::now();
+            let mut tell = |checking: bool, total: u64, done: u64| {
+                if shown.elapsed().as_millis() >= 60 || done == total {
                     shown = std::time::Instant::now();
-                    let _ = app.emit("join-progress", JoinProgress { file: g.file_name.clone(), done, total: p.bytes, index, count });
+                    let _ = app.emit("join-progress", JoinProgress { checking, file: g.file_name.clone(), done, total, index, count });
                 }
                 !stop.load(Ordering::Relaxed)
-            })?;
-            if !finished {
+            };
+            if !discs::run(&p, &mut |done| tell(false, p.bytes, done))? {
                 return Ok(None);
             }
-            let note = if move_originals && p.job == discs::Job::Join { discs::put_originals_away(&p).err() } else { None };
-            Ok(Some((p.out_cue, note)))
+            let mut j = Joined { cue: p.out_cue.clone(), note: None, deleted: (0, 0) };
+            match (old_tracks, &p.originals) {
+                (OldTracks::Move, _) => j.note = discs::put_originals_away(&p).err(),
+                (OldTracks::Delete, Some(o)) => match discs::delete_originals(&p, &recycle::recycle, &mut |done| tell(true, o.bytes, done)) {
+                    Ok(true) => j.deleted = (o.files(), o.bytes),
+                    Ok(false) => {}
+                    Err(e) => j.note = Some(e),
+                },
+                _ => {}
+            }
+            Ok(Some(j))
         })
         .await
         .map_err(err)?;
         match out {
-            Ok(Some((cue, note))) => {
+            Ok(Some(Joined { cue, note, deleted })) => {
                 res.done += 1;
+                res.deleted_files += deleted.0;
+                res.deleted_bytes += deleted.1;
                 res.problems.extend(note.map(|n| format!("{file}: {n}")));
                 let name = cue.file_name().unwrap_or_default().to_string_lossy().to_string();
                 let size = std::fs::metadata(&cue).map_or(0, |m| m.len() as i64);

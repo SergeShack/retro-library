@@ -18,22 +18,43 @@ const SUFFIX: &str = "_mixed";
 /// Where the separate tracks go if they are not to stay. The scan passes by folders with a dot.
 pub const ORIGINALS: &str = ".original";
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Job {
     Join,
     /// Only the marks in an existing _mixed.cue are wrong.
     Fix,
+    /// A good one-file image that still has its separate tracks.
+    Tracks,
+}
+
+/// The .cue with a file per track, and those files.
+#[derive(Debug)]
+pub struct Originals {
+    cue: PathBuf,
+    parts: Vec<(PathBuf, u64)>,
+    pub bytes: u64,
+}
+
+impl Originals {
+    pub fn files(&self) -> usize {
+        self.parts.len() + 1
+    }
+    /// The .cue comes last: while it is there, the tracks can still be found.
+    fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+        self.parts.iter().map(|(p, _)| p).chain([&self.cue])
+    }
 }
 
 #[derive(Debug)]
 pub struct Plan {
     pub job: Job,
-    /// The .cue with a file per track (Join).
-    source: PathBuf,
     pub out_cue: PathBuf,
     out_bin: PathBuf,
     text: String,
-    parts: Vec<(PathBuf, u64)>,
+    /// None if the separate tracks are gone.
+    pub originals: Option<Originals>,
+    /// Size of the new file.
     pub bytes: u64,
     pub tracks: usize,
 }
@@ -192,7 +213,8 @@ pub fn plan(image: &Path) -> Result<Plan, Skip> {
         return cannot(format!("{bin_name} is already there, but without its .cue"));
     }
     let s = join_sheet(image, &bin_name)?;
-    Ok(Plan { job: Job::Join, source: image.into(), out_cue, out_bin, text: s.text, parts: s.parts, bytes: s.bytes, tracks })
+    let originals = Some(Originals { cue: image.into(), parts: s.parts, bytes: s.bytes });
+    Ok(Plan { job: Job::Join, out_cue, out_bin, text: s.text, originals, bytes: s.bytes, tracks })
 }
 
 /// Checks the marks of an existing one-file .cue: against the separate tracks if they are still
@@ -204,7 +226,11 @@ fn fix(mixed: &Path, source: Option<&Path>) -> Result<Plan, Skip> {
     let Ok(size) = std::fs::metadata(&out_bin).map(|m| m.len()) else { return cannot(format!("{bin} is missing")) };
     let old = read(mixed)?;
     let Some(old_marks) = marks(&old) else { return cannot("its _mixed.cue cannot be read") };
-    let from_tracks = source.and_then(|s| join_sheet(s, bin).ok()).filter(|s| s.bytes == size).map(|s| s.text);
+    let sheet = source.and_then(|cue| Some((cue, join_sheet(cue, bin).ok()?))).filter(|(_, s)| s.bytes == size);
+    let (from_tracks, originals) = match sheet {
+        Some((cue, s)) => (Some(s.text), Some(Originals { cue: cue.into(), parts: s.parts, bytes: s.bytes })),
+        None => (None, None),
+    };
     let text = from_tracks.or_else(|| {
         let mut f = std::fs::File::open(&out_bin).ok()?;
         restore_hours(&old, &mut |at| {
@@ -215,14 +241,16 @@ fn fix(mixed: &Path, source: Option<&Path>) -> Result<Plan, Skip> {
     let Some(text) = text else { return cannot("its _mixed.cue cannot be read") };
     let new = marks(&text).unwrap_or_default();
     let kinds = |t: &str| t.lines().filter(|l| words(l).0 == "TRACK").map(|l| l.trim().to_string()).collect::<Vec<_>>();
-    if new == old_marks && kinds(&text) == kinds(&old) {
+    let good = new == old_marks && kinds(&text) == kinds(&old);
+    if good && originals.is_none() {
         return Err(Skip::Already);
     }
     if new.iter().any(|at| at * SECTOR > size) {
         return cannot("the marks in its _mixed.cue are wrong, and the separate tracks are needed to correct them");
     }
     let tracks = text.lines().filter(|l| words(l).0 == "TRACK").count();
-    Ok(Plan { job: Job::Fix, source: mixed.into(), out_cue: mixed.into(), out_bin, text, parts: vec![], bytes: 0, tracks })
+    let job = if good { Job::Tracks } else { Job::Fix };
+    Ok(Plan { job, out_cue: mixed.into(), out_bin, text, originals, bytes: 0, tracks })
 }
 
 /// Does it. `progress` gets the bytes written so far and says whether to go on; false = stopped.
@@ -233,6 +261,9 @@ pub fn run(p: &Plan, progress: &mut dyn FnMut(u64) -> bool) -> Result<bool, Stri
         let tmp = with_ext(&p.out_cue, "part");
         std::fs::write(&tmp, &p.text).and_then(|_| std::fs::rename(&tmp, &p.out_cue)).map_err(|e| e.to_string())
     };
+    if p.job == Job::Tracks {
+        return Ok(true);
+    }
     if p.job == Job::Fix {
         let old = with_ext(&p.out_cue, "old");
         if !old.exists() {
@@ -245,7 +276,8 @@ pub fn run(p: &Plan, progress: &mut dyn FnMut(u64) -> bool) -> Result<bool, Stri
         return Err(format!("not enough space on the disk: {} MB needed, {} MB free", p.bytes >> 20, free >> 20));
     }
     let tmp = with_ext(&p.out_bin, "part");
-    let copied = copy(&p.parts, &tmp, progress);
+    let parts = p.originals.as_ref().map_or(&[][..], |o| &o.parts);
+    let copied = copy(parts, &tmp, progress);
     if !matches!(copied, Ok(true)) {
         let _ = std::fs::remove_file(&tmp);
         return copied.map_err(|e| e.to_string());
@@ -290,26 +322,106 @@ fn copy(parts: &[(PathBuf, u64)], to: &Path, progress: &mut dyn FnMut(u64) -> bo
     Ok(true)
 }
 
-/// Moves the separate tracks and their .cue into a subfolder, unless another image uses them.
-pub fn put_originals_away(p: &Plan) -> Result<(), String> {
-    let dir = p.source.parent().unwrap_or(Path::new(""));
-    let names: Vec<String> = p.parts.iter().filter_map(|(f, _)| Some(f.file_name()?.to_string_lossy().to_lowercase())).collect();
-    for e in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
-        let other = e.path();
-        if other != p.source && referenced(&other).iter().any(|r| names.contains(&r.to_lowercase())) {
-            return Err(format!("the separate tracks stay where they are: {} uses them too", e.file_name().to_string_lossy()));
-        }
+/// Whether nothing but this image needs its separate tracks, and they all lie in one folder.
+fn only_ours(p: &Plan, o: &Originals) -> Result<(), String> {
+    let stay = |why: String| Err(format!("the separate tracks stay where they are: {why}"));
+    let dir = o.cue.parent().unwrap_or(Path::new(""));
+    let name = |f: &Path| f.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if o.paths().any(|f| f.parent() != Some(dir) || *f == p.out_bin || *f == p.out_cue) {
+        return stay("they are in different folders".into());
     }
-    let to = dir.join(ORIGINALS);
-    std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
-    for f in std::iter::once(&p.source).chain(p.parts.iter().map(|(f, _)| f)) {
-        let dst = to.join(f.file_name().unwrap_or_default());
-        if dst.exists() {
-            return Err(format!("{} is already there", dst.display()));
+    let ours: Vec<String> = o.paths().map(|f| name(f)).collect();
+    // A playlist may also be one folder up.
+    for (d, playlists) in [(Some(dir), false), (dir.parent(), true)] {
+        for e in d.and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+            let other = e.path();
+            if other == o.cue || (playlists && !name(&other).ends_with(".m3u")) {
+                continue;
+            }
+            if referenced(&other).iter().any(|r| ours.contains(&name(Path::new(&r.replace('\\', "/"))))) {
+                return stay(format!("{} uses them too", e.file_name().to_string_lossy()));
+            }
         }
-        std::fs::rename(f, &dst).map_err(|e| format!("{}: {e}", f.display()))?;
     }
     Ok(())
+}
+
+/// Moves the separate tracks and their .cue into a subfolder, unless another image uses them.
+pub fn put_originals_away(p: &Plan) -> Result<(), String> {
+    let Some(o) = &p.originals else { return Ok(()) };
+    let dir = o.cue.parent().unwrap_or(Path::new(""));
+    if dir.file_name().is_some_and(|n| n == ORIGINALS) {
+        return Ok(());
+    }
+    only_ours(p, o)?;
+    let to = dir.join(ORIGINALS);
+    std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
+    if let Some(there) = o.paths().map(|f| to.join(f.file_name().unwrap_or_default())).find(|f| f.exists()) {
+        return Err(format!("{} is already there", there.display()));
+    }
+    for f in o.paths() {
+        std::fs::rename(f, to.join(f.file_name().unwrap_or_default())).map_err(|e| format!("{}: {e}", f.display()))?;
+    }
+    Ok(())
+}
+
+/// Hands the separate tracks and their .cue to `recycle`, but only after comparing every byte of
+/// them with the joined file. false = stopped, nothing deleted.
+pub fn delete_originals(
+    p: &Plan,
+    recycle: &dyn Fn(&[PathBuf]) -> Result<(), String>,
+    progress: &mut dyn FnMut(u64) -> bool,
+) -> Result<bool, String> {
+    let Some(o) = &p.originals else { return Ok(true) };
+    only_ours(p, o)?;
+    let now = read(&p.out_cue).ok().and_then(|t| marks(&t));
+    let bin = referenced(&p.out_cue).first().map(|b| p.out_cue.with_file_name(b));
+    if now.is_none() || now != marks(&p.text) || bin.as_ref() != Some(&p.out_bin) {
+        return Err("the separate tracks stay: the new .cue is not as it should be".into());
+    }
+    match same(&o.parts, &p.out_bin, progress) {
+        Ok(Some(true)) => {}
+        Ok(Some(false)) => return Err("the separate tracks stay: the joined file differs from them".into()),
+        Ok(None) => return Ok(false),
+        Err(e) => return Err(format!("the separate tracks stay, they could not be compared: {e}")),
+    }
+    let files: Vec<PathBuf> = o.paths().cloned().collect();
+    recycle(&files).map_err(|e| format!("the separate tracks were not deleted: {e}"))?;
+    if let Some(left) = files.iter().find(|f| f.exists()) {
+        return Err(format!("not everything was deleted: {} is still there", left.display()));
+    }
+    let dir = o.cue.parent().unwrap_or(Path::new(""));
+    if dir.file_name().is_some_and(|n| n == ORIGINALS) {
+        let _ = std::fs::remove_dir(dir); // only goes if empty
+    }
+    Ok(true)
+}
+
+/// Whether the file is exactly the parts one after another; None = stopped.
+fn same(parts: &[(PathBuf, u64)], joined: &Path, progress: &mut dyn FnMut(u64) -> bool) -> std::io::Result<Option<bool>> {
+    let mut all = std::fs::File::open(joined)?;
+    let (mut a, mut b) = (vec![0; 4 << 20], vec![0; 4 << 20]);
+    let mut done = 0;
+    for (path, size) in parts {
+        let mut f = std::fs::File::open(path)?;
+        if f.metadata()?.len() != *size {
+            return Ok(Some(false));
+        }
+        let mut left = *size;
+        while left > 0 {
+            let n = left.min(a.len() as u64) as usize;
+            f.read_exact(&mut a[..n])?;
+            if all.read_exact(&mut b[..n]).is_err() || a[..n] != b[..n] {
+                return Ok(Some(false));
+            }
+            left -= n as u64;
+            done += n as u64;
+            if !progress(done) {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(all.read(&mut b)? == 0))
 }
 
 #[cfg(windows)]
@@ -366,13 +478,68 @@ mod tests {
              \x20 TRACK 03 AUDIO\r\n    FLAGS DCP\r\n    PREGAP 00:02:00\r\n    INDEX 01 00:01:15\r\n");
         assert!(t.read("G_mixed.bin") == [sectors(80, 1), sectors(10, 2), sectors(5, 3)].concat());
         assert_eq!(t.files(), ["G (Track 1).bin", "G (Track 2).bin", "G (Track 3).bin", "G.cue", "G_mixed.bin", "G_mixed.cue"]);
-        assert_eq!(plan(&cue).unwrap_err(), Skip::Already);
-        assert_eq!(plan(&p.out_cue).unwrap_err(), Skip::Already);
+        for f in [&cue, &p.out_cue] {
+            let again = plan(f).unwrap();
+            assert_eq!((again.job, again.bytes, again.originals.unwrap().bytes), (Job::Tracks, 0, p.bytes));
+        }
 
         put_originals_away(&p).unwrap();
         assert_eq!(t.files().iter().filter(|f| !f.starts_with(ORIGINALS)).collect::<Vec<_>>(), ["G_mixed.bin", "G_mixed.cue"]);
         assert!(t.read(".original/G.cue") == CUE.as_bytes());
+
+        // Deleted from there too, and the empty folder goes.
+        let again = plan(&p.out_cue).unwrap();
+        assert_eq!(again.job, Job::Tracks);
+        put_originals_away(&again).unwrap();
+        assert_eq!(delete_originals(&again, &remove, &mut |_| true), Ok(true));
+        assert_eq!(t.files(), ["G_mixed.bin", "G_mixed.cue"]);
+        assert!(!t.path().join(ORIGINALS).exists());
         assert_eq!(plan(&p.out_cue).unwrap_err(), Skip::Already);
+    }
+
+    fn remove(files: &[PathBuf]) -> Result<(), String> {
+        files.iter().try_for_each(std::fs::remove_file).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn deletes_only_what_is_in_the_joined_file() {
+        // In a subfolder, so that the playlist one folder up is out of the way of other tests.
+        let (from, _) = disc();
+        let t = TempDir::new();
+        for f in from.files() {
+            t.put(&format!("d/{f}"), from.read(&f));
+        }
+        t.put("d/G.srm", "save");
+        let p = plan(&t.path().join("d").join("G.cue")).unwrap();
+        let never = |_: &[PathBuf]| -> Result<(), String> { panic!("must not delete") };
+        let refused = |p: &Plan| delete_originals(p, &never, &mut |_| true).unwrap_err();
+        assert!(refused(&p).contains("new .cue"), "not joined yet");
+        run(&p, &mut |_| true).unwrap();
+        let before = t.files();
+
+        let good = t.read("d/G_mixed.bin");
+        let mut changed = good.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        for bad in [changed, [&good[..], b"x"].concat(), good[..good.len() - 1].to_vec()] {
+            t.put("d/G_mixed.bin", &bad);
+            assert!(refused(&p).contains("differs"));
+        }
+        t.put("d/G_mixed.bin", &good);
+        let sheet = t.read("d/G_mixed.cue");
+        t.put("d/G_mixed.cue", "broken");
+        assert!(refused(&p).contains("new .cue"));
+        t.put("d/G_mixed.cue", &sheet);
+        for list in ["d/Both.m3u", "All.m3u"] {
+            let f = t.put(list, "d/G.cue\n");
+            assert!(refused(&p).contains("uses them too"), "{list}");
+            std::fs::remove_file(f).unwrap();
+        }
+        assert_eq!(delete_originals(&p, &never, &mut |_| false), Ok(false));
+        assert!(delete_originals(&p, &|_| Err("no bin here".into()), &mut |_| true).unwrap_err().contains("no bin here"));
+        assert_eq!(t.files(), before);
+
+        assert_eq!(delete_originals(&p, &remove, &mut |_| true), Ok(true));
+        assert_eq!(t.files(), ["d/G.srm", "d/G_mixed.bin", "d/G_mixed.cue"]);
     }
 
     #[test]

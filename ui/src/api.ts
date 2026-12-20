@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { toast } from "./toast";
 import type {
   AppInfo, BackupResult, CatalogHit, ConsoleApp, ConsoleInfo, Device, Game, GamePatch, RemoveResult, SaveBackup,
-  JoinPlan, JoinProgress, JoinResult, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
+  JoinPlan, JoinProgress, JoinResult, OldTracks, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
   TransferPlan, UploadProgress,
 } from "./types";
 
@@ -55,7 +55,7 @@ export interface Commands {
 
   /** No ids means the whole library. */
   join_plan: [{ ids: number[] }, JoinPlan];
-  join_tracks: [{ ids: number[]; moveOriginals: boolean }, JoinResult];
+  join_tracks: [{ ids: number[]; oldTracks: OldTracks }, JoinResult];
   cancel_join: [void, null];
 }
 
