@@ -24,7 +24,7 @@ pub enum Job {
     Join,
     /// Only the marks in an existing _mixed.cue are wrong.
     Fix,
-    /// A good one-file image that still has its separate tracks.
+    /// A good one-file image that still has its separate tracks or its wrong .cue.
     Tracks,
 }
 
@@ -37,9 +37,6 @@ pub struct Originals {
 }
 
 impl Originals {
-    pub fn files(&self) -> usize {
-        self.parts.len() + 1
-    }
     /// The .cue comes last: while it is there, the tracks can still be found.
     fn paths(&self) -> impl Iterator<Item = &PathBuf> {
         self.parts.iter().map(|(p, _)| p).chain([&self.cue])
@@ -54,9 +51,19 @@ pub struct Plan {
     text: String,
     /// None if the separate tracks are gone.
     pub originals: Option<Originals>,
+    /// "Game_mixed.cue.old", the sheet from before a correction. A correction makes one.
+    wrong_sheet: Option<PathBuf>,
     /// Size of the new file.
     pub bytes: u64,
     pub tracks: usize,
+}
+
+impl Plan {
+    /// What can be deleted once the image is good: how many files, and the size of the tracks.
+    pub fn old_files(&self) -> (usize, u64) {
+        let (n, bytes) = self.originals.as_ref().map_or((0, 0), |o| (o.paths().count(), o.bytes));
+        (n + self.wrong_sheet.is_some() as usize, bytes)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -214,7 +221,7 @@ pub fn plan(image: &Path) -> Result<Plan, Skip> {
     }
     let s = join_sheet(image, &bin_name)?;
     let originals = Some(Originals { cue: image.into(), parts: s.parts, bytes: s.bytes });
-    Ok(Plan { job: Job::Join, out_cue, out_bin, text: s.text, originals, bytes: s.bytes, tracks })
+    Ok(Plan { job: Job::Join, out_cue, out_bin, text: s.text, originals, wrong_sheet: None, bytes: s.bytes, tracks })
 }
 
 /// Checks the marks of an existing one-file .cue: against the separate tracks if they are still
@@ -242,7 +249,8 @@ fn fix(mixed: &Path, source: Option<&Path>) -> Result<Plan, Skip> {
     let new = marks(&text).unwrap_or_default();
     let kinds = |t: &str| t.lines().filter(|l| words(l).0 == "TRACK").map(|l| l.trim().to_string()).collect::<Vec<_>>();
     let good = new == old_marks && kinds(&text) == kinds(&old);
-    if good && originals.is_none() {
+    let wrong_sheet = Some(with_ext(mixed, "old")).filter(|f| !good || f.is_file());
+    if good && originals.is_none() && wrong_sheet.is_none() {
         return Err(Skip::Already);
     }
     if new.iter().any(|at| at * SECTOR > size) {
@@ -250,7 +258,7 @@ fn fix(mixed: &Path, source: Option<&Path>) -> Result<Plan, Skip> {
     }
     let tracks = text.lines().filter(|l| words(l).0 == "TRACK").count();
     let job = if good { Job::Tracks } else { Job::Fix };
-    Ok(Plan { job, out_cue: mixed.into(), out_bin, text, originals, bytes: 0, tracks })
+    Ok(Plan { job, out_cue: mixed.into(), out_bin, text, originals, wrong_sheet, bytes: 0, tracks })
 }
 
 /// Does it. `progress` gets the bytes written so far and says whether to go on; false = stopped.
@@ -365,33 +373,36 @@ pub fn put_originals_away(p: &Plan) -> Result<(), String> {
     Ok(())
 }
 
-/// Hands the separate tracks and their .cue to `recycle`, but only after comparing every byte of
-/// them with the joined file. false = stopped, nothing deleted.
-pub fn delete_originals(
+/// Hands the separate tracks, their .cue and the wrong sheet to `recycle`, but only if the joined
+/// image is good, and after comparing every byte of the tracks with it. false = stopped, nothing deleted.
+pub fn delete_old_files(
     p: &Plan,
     recycle: &dyn Fn(&[PathBuf]) -> Result<(), String>,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> Result<bool, String> {
-    let Some(o) = &p.originals else { return Ok(true) };
-    only_ours(p, o)?;
+    if let Some(o) = &p.originals {
+        only_ours(p, o)?;
+    }
     let now = read(&p.out_cue).ok().and_then(|t| marks(&t));
     let bin = referenced(&p.out_cue).first().map(|b| p.out_cue.with_file_name(b));
     if now.is_none() || now != marks(&p.text) || bin.as_ref() != Some(&p.out_bin) {
-        return Err("the separate tracks stay: the new .cue is not as it should be".into());
+        return Err("the old files stay: the new .cue is not as it should be".into());
     }
-    match same(&o.parts, &p.out_bin, progress) {
+    match p.originals.as_ref().map_or(Ok(Some(true)), |o| same(&o.parts, &p.out_bin, progress)) {
         Ok(Some(true)) => {}
         Ok(Some(false)) => return Err("the separate tracks stay: the joined file differs from them".into()),
         Ok(None) => return Ok(false),
         Err(e) => return Err(format!("the separate tracks stay, they could not be compared: {e}")),
     }
-    let files: Vec<PathBuf> = o.paths().cloned().collect();
-    recycle(&files).map_err(|e| format!("the separate tracks were not deleted: {e}"))?;
+    let files: Vec<PathBuf> = p.originals.iter().flat_map(|o| o.paths()).chain(&p.wrong_sheet).cloned().collect();
+    if files.is_empty() {
+        return Ok(true);
+    }
+    recycle(&files).map_err(|e| format!("the old files were not deleted: {e}"))?;
     if let Some(left) = files.iter().find(|f| f.exists()) {
         return Err(format!("not everything was deleted: {} is still there", left.display()));
     }
-    let dir = o.cue.parent().unwrap_or(Path::new(""));
-    if dir.file_name().is_some_and(|n| n == ORIGINALS) {
+    if let Some(dir) = p.originals.as_ref().and_then(|o| o.cue.parent()).filter(|d| d.file_name().is_some_and(|n| n == ORIGINALS)) {
         let _ = std::fs::remove_dir(dir); // only goes if empty
     }
     Ok(true)
@@ -491,7 +502,7 @@ mod tests {
         let again = plan(&p.out_cue).unwrap();
         assert_eq!(again.job, Job::Tracks);
         put_originals_away(&again).unwrap();
-        assert_eq!(delete_originals(&again, &remove, &mut |_| true), Ok(true));
+        assert_eq!(delete_old_files(&again, &remove, &mut |_| true), Ok(true));
         assert_eq!(t.files(), ["G_mixed.bin", "G_mixed.cue"]);
         assert!(!t.path().join(ORIGINALS).exists());
         assert_eq!(plan(&p.out_cue).unwrap_err(), Skip::Already);
@@ -512,7 +523,7 @@ mod tests {
         t.put("d/G.srm", "save");
         let p = plan(&t.path().join("d").join("G.cue")).unwrap();
         let never = |_: &[PathBuf]| -> Result<(), String> { panic!("must not delete") };
-        let refused = |p: &Plan| delete_originals(p, &never, &mut |_| true).unwrap_err();
+        let refused = |p: &Plan| delete_old_files(p, &never, &mut |_| true).unwrap_err();
         assert!(refused(&p).contains("new .cue"), "not joined yet");
         run(&p, &mut |_| true).unwrap();
         let before = t.files();
@@ -534,11 +545,11 @@ mod tests {
             assert!(refused(&p).contains("uses them too"), "{list}");
             std::fs::remove_file(f).unwrap();
         }
-        assert_eq!(delete_originals(&p, &never, &mut |_| false), Ok(false));
-        assert!(delete_originals(&p, &|_| Err("no bin here".into()), &mut |_| true).unwrap_err().contains("no bin here"));
+        assert_eq!(delete_old_files(&p, &never, &mut |_| false), Ok(false));
+        assert!(delete_old_files(&p, &|_| Err("no bin here".into()), &mut |_| true).unwrap_err().contains("no bin here"));
         assert_eq!(t.files(), before);
 
-        assert_eq!(delete_originals(&p, &remove, &mut |_| true), Ok(true));
+        assert_eq!(delete_old_files(&p, &remove, &mut |_| true), Ok(true));
         assert_eq!(t.files(), ["d/G.srm", "d/G_mixed.bin", "d/G_mixed.cue"]);
     }
 
@@ -599,10 +610,31 @@ mod tests {
         t.put("G_mixed.cue", garbled);
         assert_eq!(run(&plan(&cue).unwrap(), &mut |_| true), Ok(true));
         assert!(t.read("G_mixed.cue") == good);
+
+        // The wrong sheet can go: right after a correction, or later with or without the tracks.
+        let mixed = t.path().join("G_mixed.cue");
+        assert_eq!(plan(&mixed).unwrap().old_files(), (5, 95 * SECTOR));
+        std::fs::remove_file(&cue).unwrap();
+        let p = plan(&mixed).unwrap();
+        assert_eq!((p.job, p.old_files()), (Job::Tracks, (1, 0)));
+        t.put("G_mixed.cue", "broken");
+        assert!(delete_old_files(&p, &remove, &mut |_| true).unwrap_err().contains("new .cue"));
+        t.put("G_mixed.cue", &good);
+        assert_eq!(delete_old_files(&p, &remove, &mut |_| true), Ok(true));
+        assert!(!t.files().contains(&"G_mixed.cue.old".to_string()));
+        assert_eq!(plan(&mixed).unwrap_err(), Skip::Already);
+
+        t.put("G.cue", CUE);
+        t.put("G_mixed.cue", &bad);
+        let p = plan(&cue).unwrap();
+        assert_eq!((p.job, p.old_files()), (Job::Fix, (5, 95 * SECTOR)));
+        run(&p, &mut |_| true).unwrap();
+        assert_eq!(delete_old_files(&p, &remove, &mut |_| true), Ok(true));
+        assert_eq!(t.files(), ["G_mixed.bin", "G_mixed.cue"]);
+        assert!(t.read("G_mixed.cue") == good);
         // Without the tracks there is nothing to compare with.
         t.put("G_mixed.cue", &bad);
-        std::fs::remove_file(&cue).unwrap();
-        assert_eq!(plan(&t.path().join("G_mixed.cue")).unwrap_err(), Skip::Already);
+        assert_eq!(plan(&mixed).unwrap_err(), Skip::Already);
     }
 
     #[test]

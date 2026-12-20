@@ -24,7 +24,7 @@ export async function openJoin(ids: number[]): Promise<void> {
   const go = $<HTMLButtonElement>("#join-go"), old = $<HTMLSelectElement>("#join-old"), list = $("#join-list");
   const work = plan.items.filter((i) => i.kind !== "tracks"), left = plan.items.filter((i) => i.kind === "tracks");
   const deleting = () => old.value === "delete";
-  /** Discs joined earlier are only of interest when their old tracks are to go. */
+  /** Discs joined earlier are only of interest when their old files are to go. */
   const shown = () => deleting() ? [...work, ...left] : work;
   const off = new Set<number>();
   const chosen = () => shown().filter((i) => !off.has(i.id));
@@ -37,8 +37,8 @@ export async function openJoin(ids: number[]): Promise<void> {
   const draw = () => {
     list.replaceChildren(...shown().map((i) => row(i, !off.has(i.id), deleting())));
     $("#join-old-hint").textContent = deleting()
-      ? "Every track is first compared with the joined file, and stays if anything differs. Disk space is freed once you empty the Recycle Bin."
-      : left.length ? `${left.length} disc${left.length === 1 ? " was" : "s were"} joined earlier but still ${left.length === 1 ? "has" : "have"} the separate tracks (${fmtSize(oldOf(left).bytes)}). Choose Delete to clear them away.` : "";
+      ? "Every track is first compared with the joined file, and stays if anything differs. The .cue.old files of corrected discs go too. Disk space is freed once you empty the Recycle Bin."
+      : left.length ? `${left.length} disc${left.length === 1 ? " was" : "s were"} joined earlier but still ${left.length === 1 ? "has" : "have"} old files (separate tracks or .cue.old, ${fmtSize(oldOf(left).bytes)}). Choose Delete to clear them away.` : "";
     total();
   };
   list.onchange = (e) => {
@@ -56,8 +56,8 @@ export async function openJoin(ids: number[]): Promise<void> {
   go.onclick = async () => {
     const c = chosen(), how = isOld(old.value) ? old.value : "keep", gone = oldOf(c);
     if (how === "delete" && gone.files && !await ask(
-      `Move ${files(gone.files)} with separate tracks (${fmtSize(gone.bytes)}) to the Recycle Bin?\n\nThe joined images stay.`,
-      { title: "Delete separate tracks", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel" })) return;
+      `Move ${files(gone.files)} (${fmtSize(gone.bytes)}) to the Recycle Bin?\n\nThese are separate tracks with their .cue, and .cue.old files. The joined images stay.`,
+      { title: "Delete old files", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel" })) return;
     $<HTMLDialogElement>("#join-dlg").close();
     await join(c.map((i) => i.id), how);
   };
@@ -70,7 +70,7 @@ function row(i: JoinItem, checked: boolean, deleting: boolean): HTMLElement {
   return el("label", { class: "app-row join-row", title: i.file },
     el("input", { type: "checkbox", value: i.id, checked }),
     el("span", { class: "app-name", text: i.file.replace(/\.cue$/i, "") }),
-    el("span", { class: "app-pkg", text: what + (deleting && i.kind !== "join" && i.old_files ? ` · old tracks ${fmtSize(i.old_bytes)}` : "") }));
+    el("span", { class: "app-pkg", text: what + (deleting && i.kind !== "join" && i.old_files ? ` · ${i.old_bytes ? `old tracks ${fmtSize(i.old_bytes)}` : "old .cue"}` : "") }));
 }
 
 async function join(ids: number[], oldTracks: OldTracks): Promise<void> {

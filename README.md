@@ -42,7 +42,8 @@ into a single portable `.exe`.
   (right-click on games, or ⚙ Setup for the whole library) makes `Game_mixed.cue` and `Game_mixed.bin` from a `.cue` with a file
   per track. The separate tracks stay, move to a `.original` subfolder, or go to the Recycle Bin once every byte of them
   was found in the joined file; this also works for discs joined earlier. It also corrects the track marks in `_mixed.cue` files
-  made by Multibin2bin, which loses the hour past 60 minutes; the old sheet is kept as `.cue.old`.
+  made by Multibin2bin, which loses the hour past 60 minutes; the old sheet is kept as `.cue.old`, and goes to the
+  Recycle Bin along with the tracks if you choose to delete them.
 - **Saves** (the Saves section in the game panel and "💾 Back up all saves" in the console window):
   battery saves from `Saves/<system>/` and save states from `.tortos/<system>/` are copied
   to `RetroLibraryData/save-backups/<system>/<rom>/<date-time>/` with the same paths as on the console.

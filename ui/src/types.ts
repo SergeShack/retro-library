@@ -239,9 +239,9 @@ export interface JoinItem {
   file: string;
   tracks: number;
   bytes: number;
-  /** Join the tracks, fix the marks of an existing one-file image, or nothing but old tracks to clear away. */
+  /** Join the tracks, fix the marks of an existing one-file image, or nothing but old files to clear away. */
   kind: "join" | "fix" | "tracks";
-  /** The separate tracks and their .cue, if they are there. */
+  /** What can be deleted: the separate tracks with their .cue, and the .cue.old of a correction. old_bytes counts the tracks. */
   old_files: number;
   old_bytes: number;
 }

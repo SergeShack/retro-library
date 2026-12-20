@@ -673,7 +673,7 @@ struct JoinItem {
     /// Size of the new file.
     bytes: u64,
     kind: discs::Job,
-    /// The separate tracks and their .cue, if they are there: how many files and bytes.
+    /// What can be deleted: the separate tracks with their .cue, and the .cue.old of a correction.
     old_files: usize,
     old_bytes: u64,
 }
@@ -729,7 +729,7 @@ async fn join_plan(state: State<'_, AppState>, ids: Vec<i64>) -> Res<JoinPlan> {
         for g in games {
             match discs::plan(Path::new(&g.path)) {
                 Ok(p) => {
-                    let (old_files, old_bytes) = p.originals.as_ref().map_or((0, 0), |o| (o.files(), o.bytes));
+                    let (old_files, old_bytes) = p.old_files();
                     r.already += (p.job == discs::Job::Tracks) as usize;
                     r.items.push(JoinItem { id: g.id, file: g.file_name, tracks: p.tracks, bytes: p.bytes, kind: p.job, old_files, old_bytes });
                 }
@@ -777,14 +777,14 @@ async fn join_tracks<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, 
                 return Ok(None);
             }
             let mut j = Joined { cue: p.out_cue.clone(), note: None, deleted: (0, 0) };
-            match (old_tracks, &p.originals) {
-                (OldTracks::Move, _) => j.note = discs::put_originals_away(&p).err(),
-                (OldTracks::Delete, Some(o)) => match discs::delete_originals(&p, &recycle::recycle, &mut |done| tell(true, o.bytes, done)) {
-                    Ok(true) => j.deleted = (o.files(), o.bytes),
+            match old_tracks {
+                OldTracks::Move => j.note = discs::put_originals_away(&p).err(),
+                OldTracks::Delete => match discs::delete_old_files(&p, &recycle::recycle, &mut |done| tell(true, p.old_files().1, done)) {
+                    Ok(true) => j.deleted = p.old_files(),
                     Ok(false) => {}
                     Err(e) => j.note = Some(e),
                 },
-                _ => {}
+                OldTracks::Keep => {}
             }
             Ok(Some(j))
         })

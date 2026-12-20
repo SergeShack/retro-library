@@ -302,18 +302,19 @@ describe("disc images", () => {
 
   it("deletes old tracks, also of discs joined earlier, only after a confirmation", async () => {
     const answers = {
-      join_plan: () => ({ items: [item(1, "Zero.cue"), item(2, "Doom_mixed.cue", { kind: "tracks", bytes: 0, old_files: 20 })], already: 1, skipped: [] }),
+      join_plan: () => ({ items: [item(1, "Zero.cue"), item(2, "Doom_mixed.cue", { kind: "tracks", bytes: 0, old_files: 20 }), item(3, "Bug_mixed.cue", { kind: "tracks", bytes: 0, old_files: 1, old_bytes: 0 })], already: 2, skipped: [] }),
       join_tracks: () => ({ done: 2, cancelled: false, deleted_files: 23, deleted_bytes: 4 << 20, problems: [] }),
       set_setting: () => null,
     };
     let app = await startApp(library(), answers);
     await click("#s-join");
     expect(texts("#join-list .app-name")).toEqual(["Zero"]);
-    expect($("#join-old-hint").textContent).toContain("1 disc was joined earlier");
+    expect($("#join-old-hint").textContent).toContain("2 discs were joined earlier");
     await type("#join-old", "delete", "change");
     expect(app.sent("set_setting")).toContainEqual({ key: "join_old", value: "delete" });
-    expect(texts("#join-list .app-name")).toEqual(["Zero", "Doom_mixed"]);
-    expect($("#join-total").textContent).toContain("23 files to delete");
+    expect(texts("#join-list .app-name")).toEqual(["Zero", "Doom_mixed", "Bug_mixed"]);
+    expect(texts("#join-list .app-pkg")[2]).toBe("joined earlier · old .cue");
+    expect($("#join-total").textContent).toContain("24 files to delete");
     await click("#join-go");
     expect(app.sent("join_tracks")).toEqual([]);
 
@@ -321,7 +322,7 @@ describe("disc images", () => {
     await click("#s-join");
     expect($<HTMLSelectElement>("#join-old").value).toBe("delete");
     await click("#join-go");
-    expect(app.sent("join_tracks")).toEqual([{ ids: [1, 2], oldTracks: "delete" }]);
+    expect(app.sent("join_tracks")).toEqual([{ ids: [1, 2, 3], oldTracks: "delete" }]);
     expect($("#toasts").textContent).toContain("Moved to the Recycle Bin: 23 files");
   });
 
