@@ -63,7 +63,8 @@ async function loadBackups(g: Game, list: HTMLElement): Promise<void> {
   const count = (n: number, what: string) => n ? `${n} ${what}${n > 1 ? "s" : ""}` : "";
   list.replaceChildren(...rows.map((b, i) => {
     const what = [
-      count(b.files.filter((f) => f.startsWith("saves/")).length, "save"),
+      // A Nintendo 3DS save is one folder of files.
+      count(new Set(b.files.filter((f) => f.startsWith("saves/")).map((f) => f.replace(/^(saves\/3DS\/[^/]+)\/.*/, "$1"))).size, "save"),
       count(b.files.filter((f) => f.startsWith("states/") && !shotLabel(f)).length, "state"),
     ].filter(Boolean).join(", ");
     return el("div", { class: "save-item" }, el("div", { class: "save-row" + (i === 0 ? " latest" : "") },
@@ -93,7 +94,7 @@ export async function backupSaves(ids: number[]): Promise<void> {
     if (r.unchanged) msg += `\nUnchanged since the last backup: ${r.unchanged}.`;
     if (ids.length && r.empty) msg += `\nNo saves on the console: ${r.empty}.`;
     if (r.other_files) msg += `\nSaves of games not in the library: ${r.other_files} (kept in save-backups/_other).`;
-    toast(msg);
+    toast([msg, ...r.notes].join("\n"), r.notes.length > 0);
   } finally {
     hud.hide();
     renderDetails();

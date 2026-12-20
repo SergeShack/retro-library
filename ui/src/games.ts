@@ -122,6 +122,9 @@ export async function sendGames(selected: number[]): Promise<void> {
     const res = await call("send_to_console", { ids });
     const ok = res.filter((r) => r.ok);
     if (ok.length) toast(ok.length === 1 ? `"${ok[0]!.title}" is on the console` : `Sent ${ok.length} games`);
+    for (const note of new Set(ok.map((r) => r.note))) {
+      if (note) toast(`${ok.filter((r) => r.note === note).map((r) => `"${r.title}"`).join(", ")}: ${note}`);
+    }
     for (const b of res.filter((r) => !r.ok)) toast(`«${b.title}»: ${b.error}`, true);
     await reload();
   } finally {

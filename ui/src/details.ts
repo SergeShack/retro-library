@@ -60,6 +60,7 @@ export function renderDetails(): void {
       el("div", { class: "dinfo" },
         title,
         el("div", { class: "file", title: g.path, text: isApp(g) ? `Android app · ${g.file_name}` : `${g.file_name} · ${fmtSize(g.size)}${g.missing ? " · file not found" : ""}` }),
+        g.encrypted ? el("div", { class: "file", text: "Encrypted file: Azahar cannot open it, a decrypted copy is needed." }) : null,
         metaRows(g),
         rating)),
     toolbar(g, ids, multi),

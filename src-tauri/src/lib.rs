@@ -7,6 +7,7 @@ mod scrape;
 mod stats;
 mod transfer;
 mod systems;
+mod titles;
 #[cfg(test)]
 mod e2e;
 #[cfg(test)]
@@ -385,6 +386,8 @@ struct SendResult {
     title: String,
     ok: bool,
     error: Option<String>,
+    /// What is left to do on the console.
+    note: Option<String>,
 }
 
 #[tauri::command]
@@ -401,9 +404,22 @@ async fn send_to_console<R: Runtime>(app: AppHandle<R>, state: State<'_, AppStat
             conn.execute("INSERT OR IGNORE INTO game_devices(game_id, device_id) VALUES(?1,?2)", [id, device])
                 .map_err(err)?;
         }
-        results.push(SendResult { id, title: game.title.clone(), ok: r.is_ok(), error: r.err() });
+        let note = if r.is_ok() { send_note(&game) } else { None };
+        results.push(SendResult { id, title: game.title.clone(), ok: r.is_ok(), error: r.err(), note });
     }
     Ok(results)
+}
+
+/// Azahar lists cartridge images by itself, but a .cia has to be installed.
+fn send_note(g: &db::Game) -> Option<String> {
+    if g.system.as_deref() != Some(saves::N3DS) {
+        return None;
+    }
+    if g.encrypted {
+        return Some("This file is encrypted, and Azahar does not open encrypted games. It needs a decrypted copy.".into());
+    }
+    let ext = g.file_name.rsplit('.').next().unwrap_or("").to_lowercase();
+    matches!(ext.as_str(), "cia" | "zcia").then(|| "Now install it in Azahar (Install CIA), then it can be played.".into())
 }
 
 async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Game, index: usize, count: usize) -> Res<()> {
@@ -644,6 +660,8 @@ struct BackupResult {
     bytes: u64,
     /// Save files that belong to no library game (backed up under _other/ by "all").
     other_files: usize,
+    /// Why saves could not be read, when the console says so.
+    notes: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -716,8 +734,16 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     for (system, gs) in &by_system {
         let mut all = saves::console_files(&s, system).await?;
         all.extend(root.iter().filter(|r| !root_used.contains(&r.path)).cloned());
-        let roms: Vec<&str> = gs.iter().map(|g| g.file_name.as_str()).collect();
-        let (by_rom, rest) = saves::group_by_rom(&all, &roms);
+        let (by_rom, rest) = if system == saves::N3DS {
+            if !ids.is_empty() {
+                res.notes.extend(azahar(&s, "saves", "0").await.err());
+            }
+            let titles: Vec<(&str, Option<&str>)> = gs.iter().map(|g| (g.file_name.as_str(), g.title_id.as_deref())).collect();
+            saves::group_by_title(&all, &titles)
+        } else {
+            let roms: Vec<&str> = gs.iter().map(|g| g.file_name.as_str()).collect();
+            saves::group_by_rom(&all, &roms)
+        };
         for files in by_rom.values() {
             root_used.extend(files.iter().filter(|r| saves::is_root_save(&r.path)).map(|r| r.path.clone()));
         }
@@ -800,6 +826,17 @@ async fn save_places(s: &hare::Session, kind: &str, system: &str, rom: &str) -> 
     serde_json::from_slice(&b).map_err(err)
 }
 
+/// Where Azahar on the connected handheld keeps saves or states of a title, or why that is not known.
+async fn azahar(s: &hare::Session, kind: &str, title: &str) -> Res<transfer::Place> {
+    const OLD: &str = "Update the Retro Library Companion app on the handheld: this version does not know Azahar.";
+    if !s.is_companion().await? {
+        return Err("Nintendo 3DS saves live in Azahar on an Android handheld with the Retro Library Companion app.".into());
+    }
+    let p = save_places(s, kind, saves::N3DS, title).await?;
+    let note = p.note.filter(|n| n != "unknown system").unwrap_or_else(|| OLD.into());
+    p.places.into_iter().find(|x| x.app == "Azahar").ok_or(note)
+}
+
 async fn prepare_transfer(state: &State<'_, AppState>, s: &hare::Session, device: i64, backup_id: i64, with_states: bool) -> Res<Transfer> {
     let (game_id, from, dir): (i64, Option<i64>, String) = state
         .db
@@ -823,6 +860,17 @@ async fn prepare_transfer(state: &State<'_, AppState>, s: &hare::Session, device
         return Err(format!("The backup folder is empty or gone: {dir}"));
     }
     let same_console = from == Some(device);
+
+    if system == saves::N3DS {
+        let id = files.iter().find_map(|f| saves::title_of(&f.path)).ok_or("This backup has no Nintendo 3DS saves.")?;
+        let place = azahar(s, "saves", &id).await?;
+        let states = azahar(s, "states", &id).await.ok();
+        let mut current = saves::console_files(s, &system).await?;
+        current.retain(|f| saves::title_of(&f.path).as_deref() == Some(id.as_str()));
+        let paths: Vec<String> = current.iter().map(|f| f.path.clone()).collect();
+        let plan = transfer::plan_3ds(&files, &place, states.as_ref(), &paths, with_states);
+        return Ok(Transfer { plan, game: g, same_console, current });
+    }
 
     let roms: Vec<String> = match s.list(&format!("roms/{system}")).await {
         Ok(l) => l.into_iter().filter(|e| !e.dir).map(|e| e.name).collect(),

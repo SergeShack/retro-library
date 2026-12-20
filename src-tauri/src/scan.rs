@@ -230,9 +230,9 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
     let known: HashSet<&str> = existing.iter().map(|(_, p)| p.as_str()).collect();
     {
         let mut ins = tx.prepare(
-            "INSERT INTO games(path, file_name, title, system, size, cover, added_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(path) DO UPDATE SET size=excluded.size, missing=0,
+            "INSERT INTO games(path, file_name, title, system, size, cover, added_at, title_id, encrypted)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(path) DO UPDATE SET size=excluded.size, missing=0, title_id=excluded.title_id, encrypted=excluded.encrypted,
                cover=COALESCE(games.cover, excluded.cover)",
         )?;
         // A root that isn't there (unplugged drive) is skipped, and its games are left alone.
@@ -306,7 +306,9 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
                 if cover.is_some() {
                     res.covers += 1;
                 }
-                ins.execute(params![p, file_name, clean_title(&stem), c.sys.folder, c.size, cover, now])?;
+                let t = if c.sys.folder == crate::saves::N3DS { crate::titles::read(path) } else { None };
+                let (title_id, encrypted) = t.map_or((None, false), |t| (Some(t.id), t.encrypted));
+                ins.execute(params![p, file_name, clean_title(&stem), c.sys.folder, c.size, cover, now, title_id, encrypted])?;
                 if !known.contains(p.as_str()) {
                     res.added += 1;
                 }

@@ -105,6 +105,19 @@ describe("details", () => {
   });
 });
 
+describe("Nintendo 3DS", () => {
+  it("warns about an encrypted file and counts a save folder as one save", async () => {
+    const files = ["saves/3DS/00040000001BFB00/00000001.metadata", "saves/3DS/00040000001BFB00/00000001/a/b.sav", "states/3DS/00040000001BFB00.01.cst"];
+    await startApp([game(1, "Metroid", { system: "3DS", title_id: "00040000001BFB00", encrypted: true })], {
+      list_save_backups: () => [{ id: 5, created_at: 1_790_000_000, device: "Duo", device_id: 2, files, bytes: 100, note: "" }],
+    });
+    await click(cardOf("Metroid"));
+    await settle();
+    expect($("#details").textContent).toContain("Encrypted file");
+    expect($(".save-item .when span").textContent).toContain("1 save, 1 state");
+  });
+});
+
 describe("context menu", () => {
   it("changes every selected game", async () => {
     const app = await startApp(library());
@@ -145,7 +158,7 @@ describe("console", () => {
   it("connects, sends with progress, and deletes only after a yes", async () => {
     let finish = () => {};
     const app = await startApp(library(), {
-      send_to_console: ({ ids }) => new Promise((r) => { finish = () => r(ids.map((id) => ({ id, title: "Zelda", ok: true, error: null }))); }),
+      send_to_console: ({ ids }) => new Promise((r) => { finish = () => r(ids.map((id) => ({ id, title: "Zelda", ok: true, error: null, note: "Now install it in Azahar" }))); }),
       remove_from_console: () => ({ removed: 1, files: 1, errors: [] }),
     }, "Delete");
     await connect();
@@ -159,6 +172,7 @@ describe("console", () => {
     await settle();
     expect(app.sent("send_to_console")).toEqual([{ ids: [1] }]);
     expect($("#progress").hidden).toBe(true);
+    expect($("#toasts").textContent).toContain('"Zelda": Now install it in Azahar');
     await click("#details button.danger");
     expect(app.sent("remove_from_console")).toEqual([{ ids: [1] }]);
   });

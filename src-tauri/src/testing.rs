@@ -189,6 +189,10 @@ fn answer(method: &str, api: &str, p: &str, body: Vec<u8>, kind: Kind, card: &Te
             let size = std::fs::metadata(card.path().join(format!("{what}/{system}/{name}"))).map(|m| m.len());
             serde_json::json!({"dest": format!("/sd/{dest}/{name}"), "name": name, "app": app, "exists": size.is_ok(), "size": size.unwrap_or(0)})
         };
+        if system == "3DS" {
+            let dest = if what == "saves" { format!("/sd/Azahar/title/{stem}/data") } else { format!("/sd/Azahar/states/{stem}") };
+            return json(serde_json::json!({"places": [{"name": stem, "app": "Azahar", "dest": dest}], "note": null}));
+        }
         let mut places = vec![place(format!("{stem}.{}", if what == "states" { "state" } else { "srm" }), "RetroArch", &format!("RetroArch/{what}/VBA Next"))];
         if what == "saves" && system == "Game Boy Advance" {
             places.push(place(format!("{stem}.sav"), "GBA DS", "Games/gba"));

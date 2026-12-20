@@ -230,6 +230,37 @@ pub fn plan(i: &Input) -> Result<Plan, String> {
     Ok(p)
 }
 
+/// A Nintendo 3DS save is a folder that belongs to a title id, the same on every Azahar:
+/// files go back as they are, and files the backup does not have must not stay among them.
+pub fn plan_3ds(files: &[Src], saves: &Place, states: Option<&Place>, current: &[String], with_states: bool) -> Plan {
+    let mut p = Plan { states_possible: files.iter().any(|f| f.path.starts_with("states/")), ..Plan::default() };
+    for f in files {
+        let shown = match f.path.split('/').collect::<Vec<_>>()[..] {
+            ["saves", _, _, ref rest @ ..] => format!("{}/{}", saves.dest, rest.join("/")),
+            ["states", _, name] if with_states => {
+                let dir = states.and_then(|s| s.dest.rsplit_once('/')).map_or("states", |x| x.0);
+                format!("{dir}/{name}")
+            }
+            _ => continue,
+        };
+        p.writes.push(Write { from: f.path.clone(), to: f.path.clone(), shown, app: saves.app.clone(), replaces: current.contains(&f.path), data: f.data.clone() });
+    }
+    if p.writes.is_empty() {
+        return p;
+    }
+    if p.writes.iter().any(|w| w.to.starts_with("saves/")) {
+        p.remove = current.iter().filter(|c| c.starts_with("saves/") && !p.writes.iter().any(|w| &w.to == *c)).cloned().collect();
+        if !current.iter().any(|c| c.starts_with("saves/")) {
+            p.notes.push("Azahar has no save of this game yet. Make sure the game is installed there.".into());
+        }
+    }
+    p.notes.push("Close Azahar completely before copying: it may not notice files changed while it is open.".into());
+    if p.states_possible {
+        p.notes.push("Azahar loads a save state only in the same version it was made in.".into());
+    }
+    p
+}
+
 fn file_name(f: &Src) -> &str {
     f.path.rsplit('/').next().unwrap_or("")
 }
@@ -461,6 +492,23 @@ mod tests {
         .unwrap();
         assert_eq!(tos(&p), ["saves/S.srm", "states/Genesis/pico/S.md.1.state"]);
         assert_eq!(p.remove, cur);
+    }
+
+    #[test]
+    fn nintendo_3ds() {
+        let id = "00040000001BFB00";
+        let f = [src(&format!("saves/3DS/{id}/00000001/p/a.sav"), vec![1], 0), src(&format!("saves/3DS/{id}/00000001.metadata"), vec![2], 0), src(&format!("states/3DS/{id}.01.cst"), vec![3], 0)];
+        let (sv, st) = (place(id, "Azahar", "/sd/Azahar/title/data", 0), place(id, "Azahar", "/sd/Azahar/states/x", 0));
+        let cur = [f[0].path.clone(), format!("saves/3DS/{id}/00000001/p/b.sav"), format!("states/3DS/{id}.02.cst")];
+        let p = plan_3ds(&f, &sv, Some(&st), &cur, false);
+        assert_eq!(p.writes.iter().map(|w| (w.shown.as_str(), w.replaces)).collect::<Vec<_>>(), [("/sd/Azahar/title/data/00000001/p/a.sav", true), ("/sd/Azahar/title/data/00000001.metadata", false)]);
+        assert_eq!(p.remove, [cur[1].clone()], "a stray save file goes, a state stays");
+        assert!(p.states_possible);
+        let p = plan_3ds(&f, &sv, Some(&st), &[], true);
+        assert_eq!((p.writes[2].shown.as_str(), p.remove.len(), p.notes.len()), ("/sd/Azahar/states/00040000001BFB00.01.cst", 0, 3));
+        // Only a state in the backup: the save there is left alone.
+        assert!(plan_3ds(&f[2..], &sv, Some(&st), &cur, true).remove.is_empty());
+        assert!(plan_3ds(&f[2..], &sv, Some(&st), &cur, false).writes.is_empty());
     }
 
     #[test]

@@ -68,6 +68,9 @@ export interface Game {
   players: string | null;
   description: string | null;
   scraped_at: number | null;
+  /** Nintendo 3DS only. */
+  title_id: string | null;
+  encrypted: boolean;
 }
 
 /** db.rs: GamePatch */
@@ -111,6 +114,8 @@ export interface SendResult {
   title: string;
   ok: boolean;
   error: string | null;
+  /** What is left to do on the console. */
+  note: string | null;
 }
 
 /** lib.rs: RemoveResult */
@@ -152,6 +157,7 @@ export interface BackupResult {
   files: number;
   bytes: number;
   other_files: number;
+  notes: string[];
 }
 
 /** lib.rs: SaveBackup */

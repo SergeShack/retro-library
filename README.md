@@ -45,6 +45,12 @@ into a single portable `.exe`.
   after saving what is on the console at that moment. Saves of games that are not in the library
   go to `save-backups/_other/` during a full backup.
 
+- **Nintendo 3DS (Azahar):** works with Azahar and its forks on an Android handheld with the companion app 0.3.0 or newer.
+  Azahar keeps saves by title id, so the id is read from the file (`.cia`, `.cci`, `.3ds`, `.cxi` and the compressed `.z*`),
+  and saves are found whatever the file is called. A save can be backed up, put back or moved to another handheld with Azahar;
+  save states load only in the same Azahar version. Close Azahar before putting saves on the console.
+  A `.cia` has to be installed in Azahar after sending. Encrypted files are marked: Azahar cannot open them.
+
 ## Where the data lives
 
 Next to the exe in `RetroLibraryData/` (`library.db` and `covers/`). If that place
@@ -99,6 +105,7 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/saves.rs`, `transfer.rs` — save backups and moving them between consoles
 - `src-tauri/src/instance.rs` — data folder and the one-app-per-library lock
 - `src-tauri/src/hare.rs` — Over The Hare client (`/api/auth`, `list`, `file`, `mkdir`)
+- `src-tauri/src/titles.rs` — title id and encryption of Nintendo 3DS files
 - `src-tauri/src/stats.rs` — reads sessions from the TortOS `library.db`
 - `src-tauri/src/scrape.rs` — libretro scraping (a port of the TortOS `artscrape.c` rules)
 - `ui/index.html`, `ui/style.css`, `ui/fonts/` — page, styles, fonts

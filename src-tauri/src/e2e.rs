@@ -377,3 +377,66 @@ fn covers_are_copied_into_the_library() {
     assert!(set_cover(t.state(), 1, String::new()).unwrap().cover.is_none());
     assert!(pic.exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nintendo_3ds_saves_go_by_title() {
+    use crate::titles::tests::{make_cia, make_ncch, ID};
+    const TID: &str = "00040000001BFB00";
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::Companion));
+    lib.put("3DS/My CIAs/Metroid (Europe).cia", make_cia(ID, &make_ncch(ID, false)));
+    lib.put("3DS/My CIAs/Kart (Europe).cia", make_cia(0x0004_0000_0003_0700, &[0x5a; 0x200]));
+    scan(&t, &lib).await;
+    let (metroid, kart) = (t.game("Metroid (Europe).cia"), t.game("Kart (Europe).cia"));
+    assert_eq!((metroid.system.as_deref(), metroid.title_id.as_deref(), metroid.encrypted), (Some("3DS"), Some(TID), false));
+    assert_eq!((kart.title_id.as_deref(), kart.encrypted), (Some("0004000000030700"), true));
+
+    connect(&t, &c, "Duo").await;
+    let sent = send_to_console(t.handle(), t.state(), vec![metroid.id, kart.id]).await.unwrap();
+    assert!(sent[0].note.as_ref().unwrap().contains("Install CIA") && sent[1].note.as_ref().unwrap().contains("encrypted"));
+    assert!(c.card.files().contains(&"roms/3DS/Metroid (Europe).cia".to_string()));
+
+    // What the game wrote, in folders; a state; and a game the library does not have.
+    let save = format!("saves/3DS/{TID}/00000001/profile0/samus.bmssv");
+    let (meta, st) = (format!("saves/3DS/{TID}/00000001.metadata"), format!("states/3DS/{TID}.01.cst"));
+    c.put(&save, "day 1");
+    c.put(&meta, "meta");
+    c.put(&st, "state 1");
+    c.put("saves/3DS/0004000000033600/00000001/zelda", "other");
+    let r = backup_saves(t.handle(), t.state(), vec![]).await.unwrap();
+    assert_eq!((r.saved, r.files, r.other_files, r.notes.len()), (1, 3, 1, 0));
+    let b = list_save_backups(t.state(), metroid.id).unwrap().remove(0);
+    let mut files = b.files.clone();
+    files.sort();
+    assert_eq!(files, [meta.clone(), save.clone(), st.clone()]);
+    assert_eq!(backup_saves(t.handle(), t.state(), vec![metroid.id]).await.unwrap().unchanged, 1);
+
+    // Played on: a file changed and one more appeared. The backup comes back exactly, the state only when asked for.
+    c.put(&save, "day 2");
+    c.put(&st, "state 2");
+    let extra = format!("saves/3DS/{TID}/00000001/profile1/new");
+    c.put(&extra, "x");
+    let v = transfer(&t, b.id, false).await;
+    assert_eq!(v.plan.remove, [extra.clone()]);
+    assert_eq!((c.card.read(&save), c.card.read(&st)), (b"day 1".to_vec(), b"state 2".to_vec()));
+    assert!(!c.card.path().join(&extra).exists());
+    assert_eq!(c.card.read("saves/3DS/0004000000033600/00000001/zelda"), b"other");
+    let kept = list_save_backups(t.state(), metroid.id).unwrap().remove(0);
+    assert_eq!((kept.note.as_str(), kept.files.len()), ("before restore", 4));
+
+    // Another handheld with the same emulator, without the save.
+    let c2 = Console::start(Kind::Companion);
+    connect(&t, &c2, "Second").await;
+    let v = transfer(&t, b.id, true).await;
+    assert_eq!(v.plan.writes.len(), 3);
+    assert_eq!((c2.card.read(&save), c2.card.read(&st)), (b"day 1".to_vec(), b"state 1".to_vec()));
+
+    // Consoles that have no Azahar are refused before anything is written.
+    for kind in [Kind::TortOs, Kind::OldCompanion] {
+        let c = Console::start(kind);
+        connect(&t, &c, "Other").await;
+        assert!(plan_transfer(t.state(), b.id, false).await.is_err());
+        let r = backup_saves(t.handle(), t.state(), vec![metroid.id]).await;
+        assert!(r.map_or(true, |r| r.saved == 0 && r.notes.len() == 1));
+        assert_eq!(c.changes(), 0);
+    }
+}

@@ -97,6 +97,6 @@ function planNode(x: Planned, con: string): HTMLElement {
     el("b", { text: x.g.title }), el("span", { class: "xfer-from", text: ` ${x.b.device || "?"} · ${fmtDate(x.b.created_at)}` }),
     "error" in x ? el("p", { class: "xfer-err", text: x.error }) : null,
     plan?.writes.map((w) => file(w.replaces ? "replace" : "new", w.shown + (w.app ? `  (${w.app})` : ""))),
-    plan?.remove.map((r) => file("remove", `${r}  (automatic state: the console would resume it instead of the copied save)`, " del")),
+    plan?.remove.map((r) => file("remove", `${r}  (${r.startsWith("saves/") ? "not part of the copied save" : "automatic state: the console would resume it instead of the copied save"})`, " del")),
     notes.map((t) => el("p", { class: "hint", text: t })));
 }

@@ -129,6 +129,14 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              PRAGMA user_version = 4;",
         )?;
     }
+    if v < 5 {
+        // Nintendo 3DS: the title id in the file (saves go by it), and whether the file is encrypted.
+        conn.execute_batch(
+            "ALTER TABLE games ADD COLUMN title_id TEXT;
+             ALTER TABLE games ADD COLUMN encrypted INTEGER NOT NULL DEFAULT 0;
+             PRAGMA user_version = 5;",
+        )?;
+    }
     Ok(())
 }
 
@@ -262,12 +270,15 @@ pub struct Game {
     pub players: Option<String>,
     pub description: Option<String>,
     pub scraped_at: Option<i64>,
+    /// Nintendo 3DS only.
+    pub title_id: Option<String>,
+    pub encrypted: bool,
 }
 
 const GAME_SELECT: &str = "SELECT g.id, g.path, g.file_name, g.title, g.system, g.size, g.rating, g.status, g.notes,
     g.cover, g.missing, g.on_console, g.last_sent_at, g.added_at,
     COALESCE(s.secs, 0), COALESCE(s.cnt, 0), s.last,
-    g.genre, g.developer, g.publisher, g.year, g.players, g.description, g.scraped_at
+    g.genre, g.developer, g.publisher, g.year, g.players, g.description, g.scraped_at, g.title_id, g.encrypted
   FROM games g
   LEFT JOIN (SELECT game_id, SUM(seconds) AS secs, COUNT(*) AS cnt, MAX(started_at) AS last
              FROM play_sessions WHERE game_id IS NOT NULL GROUP BY game_id) s ON s.game_id = g.id";
@@ -299,6 +310,8 @@ fn row_to_game(r: &rusqlite::Row) -> rusqlite::Result<Game> {
         players: r.get(21)?,
         description: r.get(22)?,
         scraped_at: r.get(23)?,
+        title_id: r.get(24)?,
+        encrypted: r.get(25)?,
     })
 }
 
@@ -465,7 +478,8 @@ mod tests {
         }
         let c = open(&p).unwrap();
         c.execute("INSERT INTO games(path,file_name,title,system,added_at) VALUES('m','RR (USA)_mixed.cue','RR mixed','Saturn',0)", []).unwrap();
-        c.execute("PRAGMA user_version = 2", []).unwrap();
+        // Back to what version 2 looked like.
+        c.execute_batch("ALTER TABLE games DROP COLUMN title_id; ALTER TABLE games DROP COLUMN encrypted; PRAGMA user_version = 2;").unwrap();
         drop(c);
         let c = open(&p).unwrap();
         assert_eq!(c.query_row("SELECT title FROM games WHERE path='m'", [], |r| r.get::<_, String>(0)).unwrap(), "RR");
