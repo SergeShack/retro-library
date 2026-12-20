@@ -61,7 +61,7 @@
   <div class="boot doors open-start" id="boot" aria-hidden="true"><div class="door l"><div class="plate">RETRO</div></div><div class="door r"><div class="plate">LIBRARY</div></div></div>
 
   <div id="progress" class="hud" hidden>
-    <div class="hud-head"><span class="lamp"></span><span class="hud-title"></span><span class="hud-count"></span></div>
+    <div class="hud-head"><span class="lamp"></span><span class="hud-title"></span><span class="hud-count"></span><button class="hud-stop" type="button" hidden>Stop</button></div>
     <div class="hud-body">
       <div class="hud-thumb" hidden></div>
       <div class="hud-main">
@@ -126,6 +126,9 @@
       <h3 class="sec">Covers</h3>
       <label class="check"><input id="s-enhance" type="checkbox" /> Enhance faded covers</label>
       <p class="hint">Restores contrast on washed-out scans. Only changes how they look here, not the image files.</p>
+      <h3 class="sec">Disc images</h3>
+      <p class="hint">Some emulators only read discs whose tracks are all in one file (<code>Game_mixed.cue</code>). Games in separate tracks can be converted one by one from the right-click menu, or all at once here.</p>
+      <button id="s-join" type="button" data-icon="disk"><span class="lbl">Join disc tracks into one file…</span></button>
       <p class="msg"></p>
       <div class="row">
         <button value="cancel" class="primary" autofocus>Done</button>
@@ -154,6 +157,21 @@
       <div class="row">
         <button value="cancel">Close</button>
         <button id="apps-import" class="primary" type="button"><span class="lbl">Add to library</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="join-dlg">
+    <form method="dialog" class="dlg wide">
+      <h3>Join disc tracks into one file</h3>
+      <p class="hint">Makes <code>Game_mixed.cue</code> with a single <code>.bin</code> next to each disc, and the library uses it from then on. Covers, ratings and save backups stay.</p>
+      <div id="join-list" class="apps-list"></div>
+      <p class="hint" id="join-total"></p>
+      <label class="check"><input id="join-move" type="checkbox" /> Move the separate tracks to a <code>.original</code> subfolder</label>
+      <p class="hint" id="join-skipped"></p>
+      <div class="row">
+        <button value="cancel">Cancel</button>
+        <button id="join-go" class="primary" type="button"><span class="lbl">Convert</span></button>
       </div>
     </form>
   </dialog>

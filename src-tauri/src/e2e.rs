@@ -478,3 +478,42 @@ async fn psp_saves_go_by_disc_id() {
     assert!(plan_transfer(t.state(), bk.id, false).await.is_err());
     assert_eq!(old.changes(), 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn joins_the_tracks_of_discs() {
+    let (t, lib) = (TestApp::new(), TempDir::new());
+    for d in ["Zero (Disc 1)", "Zero (Disc 2)"] {
+        lib.put(&format!("Saturn/{d}/{d} (Track 1).bin"), vec![1; 2352 * 3]);
+        lib.put(&format!("Saturn/{d}/{d} (Track 2).bin"), vec![2; 2352 * 2]);
+        lib.put(&format!("Saturn/{d}/{d}.cue"), format!("FILE \"{d} (Track 1).bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n\
+            FILE \"{d} (Track 2).bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:01\n"));
+    }
+    lib.put("Saturn/Single.chd", "x");
+    scan(&t, &lib).await;
+    let (a, b) = (t.game("Zero (Disc 1).cue").id, t.game("Zero (Disc 2).cue").id);
+    t.state().db.lock().unwrap().execute("UPDATE games SET rating=5, cover='c.png'", []).unwrap();
+    let p = join_plan(t.state(), vec![]).await.unwrap();
+    assert_eq!(p.items.iter().map(|i| (i.id, i.tracks, i.bytes, i.fix)).collect::<Vec<_>>(), [(a, 2, 2352 * 5, false), (b, 2, 2352 * 5, false)]);
+    let one = join_plan(t.state(), vec![t.game("Single.chd").id]).await.unwrap();
+    assert_eq!((one.items.len(), one.skipped.len()), (0, 1));
+
+    let r = join_tracks(t.handle(), t.state(), vec![a], false).await.unwrap();
+    assert_eq!((r.done, r.cancelled, r.problems.len()), (1, false, 0));
+    let r = join_tracks(t.handle(), t.state(), vec![b, a], true).await.unwrap();
+    assert_eq!((r.done, r.problems), (1, vec!["Zero (Disc 1)_mixed.cue: it is one file already".to_string()]));
+    assert_eq!(lib.read("Saturn/Zero (Disc 2)/Zero (Disc 2)_mixed.bin").len(), 2352 * 5);
+    let files = lib.files();
+    assert!(files.contains(&"Saturn/Zero (Disc 1)/Zero (Disc 1).cue".to_string()), "kept unless asked: {files:?}");
+    assert!(files.contains(&"Saturn/Zero (Disc 2)/.original/Zero (Disc 2) (Track 1).bin".to_string()), "{files:?}");
+
+    let same = |t: &TestApp| {
+        let g = t.game("Zero (Disc 1)_mixed.cue");
+        assert_eq!((g.id, g.rating, g.cover.as_deref()), (a, 5, Some("c.png")));
+        assert_eq!(t.game("Zero (Disc 2)_mixed.cue").id, b);
+    };
+    same(&t);
+    let r = scan_library(t.handle(), t.state()).await.unwrap();
+    assert_eq!((r.found, r.added, r.removed, r.missing), (3, 0, 0, 0), "{files:?}");
+    same(&t);
+    assert_eq!(join_plan(t.state(), vec![]).await.unwrap().already, 2);
+}

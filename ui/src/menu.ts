@@ -3,6 +3,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { call } from "./api";
 import { openCatalog } from "./catalog";
+import { openJoin } from "./discs";
 import { el, present } from "./dom";
 import { STATUS_ICONS, STATUS_LABELS } from "./format";
 import { patchGames, pickCover, removeFromConsole, scrapeGames, sendGames } from "./games";
@@ -99,6 +100,7 @@ export function openGameMenu(e: MouseEvent, g: Game): void {
     item(`Find cover and info${n}`, { icon: "search", disabled: state.scraping, onclick: () => scrapeGames(ids, true) }),
     item("Pick cover from catalog…", { icon: "catalog", disabled: !g.system, onclick: () => openCatalog(g, ids) }),
     many ? null : item("Use cover from disk…", { icon: "image", onclick: () => pickCover(g) }),
+    games.some((x) => /\.cue$/i.test(x.file_name)) ? item(`Join disc tracks into one file${n}…`, { icon: "disk", disabled: state.joining, onclick: () => openJoin(ids) }) : null,
     separator(),
     many ? null : item("Show in folder", { icon: "folder", onclick: () => revealItemInDir(g.path) }),
     item(many ? "Copy titles" : "Copy title", { icon: "copy", onclick: () => copy(games.map((x) => x.title).join("\n")) }),

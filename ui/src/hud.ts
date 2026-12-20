@@ -20,13 +20,17 @@ class Hud {
 
   private part(cls: string): HTMLElement { return $("." + cls, this.box); }
 
-  show(title: string, opts: { text?: string; thumb?: boolean } = {}): void {
+  show(title: string, opts: { text?: string; thumb?: boolean; cancel?: () => unknown } = {}): void {
     clearTimeout(this.timer);
     this.box.className = "hud" + (opts.thumb ? " with-thumb" : "");
     this.box.hidden = false;
     this.part("hud-title").textContent = title;
     this.part("hud-thumb").hidden = !opts.thumb;
     this.part("hud-thumb").replaceChildren();
+    const stop = this.part("hud-stop") as HTMLButtonElement;
+    stop.hidden = !opts.cancel;
+    stop.disabled = false;
+    stop.onclick = () => { stop.disabled = true; return opts.cancel?.(); };
     this.set({ text: opts.text ?? "", sub: "", done: 0, total: 0 });
   }
 
@@ -52,6 +56,7 @@ class Hud {
   done(text?: string, sub?: string): void {
     this.box.classList.remove("sweep");
     this.box.classList.add("complete");
+    this.part("hud-stop").hidden = true;
     this.part("hud-title").textContent = "Complete";
     if (text) this.part("hud-text").textContent = text;
     if (sub !== undefined) this.part("hud-sub").textContent = sub;

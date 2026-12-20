@@ -230,3 +230,36 @@ export interface SaveProgress {
   total: number;
   title: string;
 }
+
+/** lib.rs: JoinItem */
+export interface JoinItem {
+  id: number;
+  file: string;
+  tracks: number;
+  bytes: number;
+  /** Only the marks of an existing one-file image are corrected. */
+  fix: boolean;
+}
+
+/** lib.rs: JoinPlan */
+export interface JoinPlan {
+  items: JoinItem[];
+  already: number;
+  skipped: string[];
+}
+
+/** lib.rs: JoinProgress */
+export interface JoinProgress {
+  file: string;
+  done: number;
+  total: number;
+  index: number;
+  count: number;
+}
+
+/** lib.rs: JoinResult */
+export interface JoinResult {
+  done: number;
+  cancelled: boolean;
+  problems: string[];
+}

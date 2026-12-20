@@ -1,4 +1,5 @@
 mod db;
+mod discs;
 mod hare;
 mod instance;
 mod saves;
@@ -17,6 +18,7 @@ mod testing;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
@@ -25,12 +27,14 @@ pub struct AppState {
     data_dir: PathBuf,
     /// Connected TortOS console: (device id, session).
     console: tokio::sync::Mutex<Option<(i64, hare::Session)>>,
+    /// Set to stop the running conversion of disc images.
+    stop_join: std::sync::Arc<AtomicBool>,
 }
 
 impl AppState {
     fn open(data_dir: PathBuf) -> rusqlite::Result<Self> {
         let db = Mutex::new(db::open(&data_dir.join("library.db"))?);
-        Ok(AppState { db, data_dir, console: tokio::sync::Mutex::new(None) })
+        Ok(AppState { db, data_dir, console: tokio::sync::Mutex::new(None), stop_join: Default::default() })
     }
 }
 
@@ -656,6 +660,128 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     }
     res.errors.dedup();
     Ok(res)
+}
+
+// ---------- disc images ----------
+
+#[derive(Serialize)]
+struct JoinItem {
+    id: i64,
+    file: String,
+    tracks: usize,
+    /// Size of the new file.
+    bytes: u64,
+    /// Only the marks of an existing one-file image are corrected.
+    fix: bool,
+}
+
+#[derive(Serialize, Default)]
+struct JoinPlan {
+    items: Vec<JoinItem>,
+    /// Discs that are one file already.
+    already: usize,
+    /// "file: why it cannot be converted".
+    skipped: Vec<String>,
+}
+
+#[derive(Serialize, Clone)]
+struct JoinProgress {
+    file: String,
+    done: u64,
+    total: u64,
+    index: usize,
+    count: usize,
+}
+
+#[derive(Serialize, Default)]
+struct JoinResult {
+    done: usize,
+    cancelled: bool,
+    problems: Vec<String>,
+}
+
+/// Which of these games (all if `ids` is empty) are discs with a file per track. Changes nothing.
+#[tauri::command]
+async fn join_plan(state: State<'_, AppState>, ids: Vec<i64>) -> Res<JoinPlan> {
+    let games = db::list_games(&state.db.lock().unwrap()).map_err(err)?;
+    let is_cue = |g: &db::Game| g.file_name.to_lowercase().ends_with(".cue");
+    let games: Vec<db::Game> =
+        games.into_iter().filter(|g| !g.missing && if ids.is_empty() { is_cue(g) } else { ids.contains(&g.id) }).collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut r = JoinPlan::default();
+        for g in games {
+            match discs::plan(Path::new(&g.path)) {
+                Ok(p) => r.items.push(JoinItem { id: g.id, file: g.file_name, tracks: p.tracks, bytes: p.bytes, fix: p.job == discs::Job::Fix }),
+                Err(discs::Skip::Already) => r.already += 1,
+                Err(discs::Skip::Cannot(why)) => r.skipped.push(format!("{}: {why}", g.file_name)),
+            }
+        }
+        r.items.sort_by(|a, b| a.file.cmp(&b.file));
+        r
+    })
+    .await
+    .map_err(err)
+}
+
+/// Makes one-file images next to the separate tracks, and points the library at them.
+#[tauri::command]
+async fn join_tracks<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, ids: Vec<i64>, move_originals: bool) -> Res<JoinResult> {
+    let stop = state.stop_join.clone();
+    stop.store(false, Ordering::Relaxed);
+    let (mut res, count) = (JoinResult::default(), ids.len());
+    for (index, id) in ids.into_iter().enumerate() {
+        let g = db::get_game(&state.db.lock().unwrap(), id).map_err(err)?;
+        let (app, stop, file) = (app.clone(), stop.clone(), g.file_name.clone());
+        let out = tauri::async_runtime::spawn_blocking(move || -> Res<Option<(PathBuf, Option<String>)>> {
+            let p = match discs::plan(Path::new(&g.path)) {
+                Ok(p) => p,
+                Err(discs::Skip::Already) => return Err("it is one file already".into()),
+                Err(discs::Skip::Cannot(why)) => return Err(why),
+            };
+            let mut shown = std::time::Instant::now() - std::time::Duration::from_secs(1);
+            let finished = discs::run(&p, &mut |done| {
+                if shown.elapsed().as_millis() >= 60 || done == p.bytes {
+                    shown = std::time::Instant::now();
+                    let _ = app.emit("join-progress", JoinProgress { file: g.file_name.clone(), done, total: p.bytes, index, count });
+                }
+                !stop.load(Ordering::Relaxed)
+            })?;
+            if !finished {
+                return Ok(None);
+            }
+            let note = if move_originals && p.job == discs::Job::Join { discs::put_originals_away(&p).err() } else { None };
+            Ok(Some((p.out_cue, note)))
+        })
+        .await
+        .map_err(err)?;
+        match out {
+            Ok(Some((cue, note))) => {
+                res.done += 1;
+                res.problems.extend(note.map(|n| format!("{file}: {n}")));
+                let name = cue.file_name().unwrap_or_default().to_string_lossy().to_string();
+                let size = std::fs::metadata(&cue).map_or(0, |m| m.len() as i64);
+                // If the library already has the new file as a game of its own, the next scan sorts it out.
+                state
+                    .db
+                    .lock()
+                    .unwrap()
+                    .execute("UPDATE OR IGNORE games SET path=?2, file_name=?3, size=?4 WHERE id=?1", rusqlite::params![id, cue.to_string_lossy(), name, size])
+                    .map_err(err)?;
+            }
+            Ok(None) => {}
+            Err(e) => res.problems.push(format!("{file}: {e}")),
+        }
+        if state.stop_join.load(Ordering::Relaxed) {
+            res.cancelled = true;
+            break;
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn cancel_join(state: State<AppState>) {
+    state.stop_join.store(true, Ordering::Relaxed);
 }
 
 // ---------- save sync ----------
@@ -1288,6 +1414,9 @@ pub fn run() {
             apply_transfer,
             delete_save_backup,
             save_backup_dir,
+            join_plan,
+            join_tracks,
+            cancel_join,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

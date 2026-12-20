@@ -1,0 +1,462 @@
+//! Disc images with a file per track, made into one .bin with one .cue ("Game_mixed.cue"): some
+//! emulators read nothing else. The tracks are put one after another as they are, and every INDEX
+//! moves by the length of the tracks before it.
+//!
+//! Multibin2bin, a popular tool for the same job, writes wrong marks: past 60 minutes it loses the
+//! hour (62:29:02 becomes 02:29:02), and it ignores the frames of a track's own pregap. Such .cue
+//! files are recognized and can be corrected; the .bin next to them is fine.
+
+use crate::scan::referenced;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+const SECTOR: u64 = 2352;
+const HOUR: u64 = 60 * 60 * 75;
+/// How a data sector begins; audio never does.
+const SYNC: [u8; 12] = [0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0];
+const SUFFIX: &str = "_mixed";
+/// Where the separate tracks go if they are not to stay. The scan passes by folders with a dot.
+pub const ORIGINALS: &str = ".original";
+
+#[derive(Debug, PartialEq)]
+pub enum Job {
+    Join,
+    /// Only the marks in an existing _mixed.cue are wrong.
+    Fix,
+}
+
+#[derive(Debug)]
+pub struct Plan {
+    pub job: Job,
+    /// The .cue with a file per track (Join).
+    source: PathBuf,
+    pub out_cue: PathBuf,
+    out_bin: PathBuf,
+    text: String,
+    parts: Vec<(PathBuf, u64)>,
+    pub bytes: u64,
+    pub tracks: usize,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Skip {
+    /// One file already, with good marks.
+    Already,
+    Cannot(String),
+}
+
+fn cannot<T>(why: impl Into<String>) -> Result<T, Skip> {
+    Err(Skip::Cannot(why.into()))
+}
+
+fn read(cue: &Path) -> Result<String, Skip> {
+    let b = std::fs::read(cue).map_err(|e| Skip::Cannot(e.to_string()))?;
+    Ok(String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').to_string())
+}
+
+fn frames(msf: &str) -> Option<u64> {
+    let mut n = msf.split(':').map(|x| x.parse::<u64>().ok());
+    let (m, s, f) = (n.next()??, n.next()??, n.next()??);
+    (n.next().is_none() && s < 60 && f < 75).then_some((m * 60 + s) * 75 + f)
+}
+
+fn msf(n: u64) -> String {
+    format!("{:02}:{:02}:{:02}", n / 4500, n / 75 % 60, n % 75)
+}
+
+/// The words of a line, the first in upper case.
+fn words(line: &str) -> (String, Vec<&str>) {
+    let w: Vec<&str> = line.split_whitespace().collect();
+    (w.first().map(|x| x.to_uppercase()).unwrap_or_default(), w)
+}
+
+/// Every INDEX of a sheet, in frames.
+fn marks(text: &str) -> Option<Vec<u64>> {
+    text.lines().map(words).filter(|(k, _)| k == "INDEX").map(|(_, w)| frames(w.get(2)?)).collect()
+}
+
+/// Gives back the hours that marks lost. A track starts after the one before it, and an audio track
+/// does not start on a data sector. A pregap is never an hour long.
+fn restore_hours(text: &str, is_data: &mut dyn FnMut(u64) -> bool) -> Option<String> {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let mut starts = Vec::new();
+    let (mut audio, mut last) = (false, 0);
+    for (k, w) in lines.iter().map(|l| words(l)) {
+        if k == "TRACK" {
+            audio = w.get(2)?.eq_ignore_ascii_case("AUDIO");
+        } else if k == "INDEX" && *w.get(1)? == "01" {
+            let written = frames(w.get(2)?)?;
+            let mut at = written;
+            while at < last || (audio && is_data(at)) {
+                at += HOUR;
+            }
+            starts.push(at);
+            last = at;
+        }
+    }
+    let (mut out, mut track) = (String::new(), 0);
+    for l in lines {
+        match words(l) {
+            (k, w) if k == "INDEX" => {
+                let start = *starts.get(usize::checked_sub(track, 1)?)?;
+                let (no, mut at) = (*w.get(1)?, frames(w.get(2)?)?);
+                match no {
+                    "01" => at = start,
+                    "00" => at += start.saturating_sub(at) / HOUR * HOUR,
+                    _ => while at < start { at += HOUR },
+                }
+                out += &format!("    INDEX {no} {}", msf(at));
+            }
+            (k, _) => {
+                track += (k == "TRACK") as usize;
+                out += l.trim_end();
+            }
+        }
+        out += "\r\n";
+    }
+    Some(out)
+}
+
+struct Sheet {
+    text: String,
+    parts: Vec<(PathBuf, u64)>,
+    bytes: u64,
+}
+
+/// The one-file version of a .cue.
+fn join_sheet(cue: &Path, bin_name: &str) -> Result<Sheet, Skip> {
+    let dir = cue.parent().unwrap_or(Path::new(""));
+    let mut names = referenced(cue).into_iter();
+    let (mut text, mut parts) = (String::new(), Vec::<(PathBuf, u64)>::new());
+    let (mut before, mut size) = (0, 0);
+    for l in read(cue)?.lines().filter(|l| !l.trim().is_empty()) {
+        match words(l) {
+            (k, w) if k == "FILE" => {
+                if !w.last().is_some_and(|t| t.eq_ignore_ascii_case("BINARY")) {
+                    return cannot("its tracks are not raw .bin files");
+                }
+                let Some(name) = names.next() else { return cannot("its .cue cannot be read") };
+                let path = dir.join(&name);
+                before += size;
+                size = match std::fs::metadata(&path) {
+                    Ok(m) if m.is_file() => m.len(),
+                    _ => return cannot(format!("{name} is missing")),
+                };
+                if size == 0 || size % SECTOR != 0 {
+                    return cannot(format!("{name} is damaged: its size is not a whole number of sectors"));
+                }
+                if parts.is_empty() {
+                    text += &format!("FILE \"{bin_name}\" BINARY\r\n");
+                }
+                parts.push((path, size));
+            }
+            (k, w) if k == "TRACK" => {
+                let kind = w.get(2).map(|t| t.to_uppercase()).unwrap_or_default();
+                if kind != "AUDIO" && !kind.ends_with("/2352") {
+                    return cannot(format!("tracks of type {kind} cannot be joined"));
+                }
+                text += &format!("{}\r\n", l.trim_end());
+            }
+            (k, w) if k == "INDEX" => {
+                let at = w.get(2).and_then(|t| frames(t)).filter(|at| at * SECTOR <= size);
+                let (Some(no), Some(at)) = (w.get(1), at) else { return cannot(format!("its .cue has a wrong line: {}", l.trim())) };
+                text += &format!("    INDEX {no} {}\r\n", msf(before / SECTOR + at));
+            }
+            _ => text += &format!("{}\r\n", l.trim_end()),
+        }
+    }
+    Ok(Sheet { text, parts, bytes: before + size })
+}
+
+/// What to do with a game's image.
+pub fn plan(image: &Path) -> Result<Plan, Skip> {
+    let is_cue = image.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue"));
+    let (Some(dir), Some(stem), true) = (image.parent(), image.file_stem().map(|s| s.to_string_lossy().to_string()), is_cue) else {
+        return cannot("only .cue images have separate tracks");
+    };
+    if let Some(base) = stem.strip_suffix(SUFFIX) {
+        let name = format!("{base}.cue");
+        let source = [dir.join(&name), dir.join(ORIGINALS).join(&name)].into_iter().find(|p| referenced(p).len() > 1);
+        return fix(image, source.as_deref());
+    }
+    let (out_cue, bin_name) = (dir.join(format!("{stem}{SUFFIX}.cue")), format!("{stem}{SUFFIX}.bin"));
+    let tracks = referenced(image).len();
+    if tracks < 2 {
+        return Err(Skip::Already);
+    }
+    if out_cue.exists() {
+        return fix(&out_cue, Some(image));
+    }
+    let out_bin = dir.join(&bin_name);
+    if out_bin.exists() {
+        return cannot(format!("{bin_name} is already there, but without its .cue"));
+    }
+    let s = join_sheet(image, &bin_name)?;
+    Ok(Plan { job: Job::Join, source: image.into(), out_cue, out_bin, text: s.text, parts: s.parts, bytes: s.bytes, tracks })
+}
+
+/// Checks the marks of an existing one-file .cue: against the separate tracks if they are still
+/// there, otherwise only for lost hours.
+fn fix(mixed: &Path, source: Option<&Path>) -> Result<Plan, Skip> {
+    let files = referenced(mixed);
+    let [bin] = &files[..] else { return cannot("its _mixed.cue does not describe a single file") };
+    let out_bin = mixed.parent().unwrap_or(Path::new("")).join(bin);
+    let Ok(size) = std::fs::metadata(&out_bin).map(|m| m.len()) else { return cannot(format!("{bin} is missing")) };
+    let old = read(mixed)?;
+    let Some(old_marks) = marks(&old) else { return cannot("its _mixed.cue cannot be read") };
+    let from_tracks = source.and_then(|s| join_sheet(s, bin).ok()).filter(|s| s.bytes == size).map(|s| s.text);
+    let text = from_tracks.or_else(|| {
+        let mut f = std::fs::File::open(&out_bin).ok()?;
+        restore_hours(&old, &mut |at| {
+            let mut head = [0; 12];
+            f.seek(SeekFrom::Start(at * SECTOR)).and_then(|_| f.read_exact(&mut head)).is_ok() && head == SYNC
+        })
+    });
+    let Some(text) = text else { return cannot("its _mixed.cue cannot be read") };
+    let new = marks(&text).unwrap_or_default();
+    let kinds = |t: &str| t.lines().filter(|l| words(l).0 == "TRACK").map(|l| l.trim().to_string()).collect::<Vec<_>>();
+    if new == old_marks && kinds(&text) == kinds(&old) {
+        return Err(Skip::Already);
+    }
+    if new.iter().any(|at| at * SECTOR > size) {
+        return cannot("the marks in its _mixed.cue are wrong, and the separate tracks are needed to correct them");
+    }
+    let tracks = text.lines().filter(|l| words(l).0 == "TRACK").count();
+    Ok(Plan { job: Job::Fix, source: mixed.into(), out_cue: mixed.into(), out_bin, text, parts: vec![], bytes: 0, tracks })
+}
+
+/// Does it. `progress` gets the bytes written so far and says whether to go on; false = stopped.
+/// Nothing is left behind after an error or a stop, and no existing file is changed, except that
+/// a corrected .cue replaces the wrong one, which is kept as "Game_mixed.cue.old".
+pub fn run(p: &Plan, progress: &mut dyn FnMut(u64) -> bool) -> Result<bool, String> {
+    let write_cue = || {
+        let tmp = with_ext(&p.out_cue, "part");
+        std::fs::write(&tmp, &p.text).and_then(|_| std::fs::rename(&tmp, &p.out_cue)).map_err(|e| e.to_string())
+    };
+    if p.job == Job::Fix {
+        let old = with_ext(&p.out_cue, "old");
+        if !old.exists() {
+            std::fs::copy(&p.out_cue, &old).map_err(|e| e.to_string())?;
+        }
+        return write_cue().map(|_| true);
+    }
+    let dir = p.out_bin.parent().unwrap_or(Path::new(""));
+    if let Some(free) = free_space(dir).filter(|f| *f < p.bytes + (64 << 20)) {
+        return Err(format!("not enough space on the disk: {} MB needed, {} MB free", p.bytes >> 20, free >> 20));
+    }
+    let tmp = with_ext(&p.out_bin, "part");
+    let copied = copy(&p.parts, &tmp, progress);
+    if !matches!(copied, Ok(true)) {
+        let _ = std::fs::remove_file(&tmp);
+        return copied.map_err(|e| e.to_string());
+    }
+    std::fs::rename(&tmp, &p.out_bin).map_err(|e| e.to_string())?;
+    write_cue().inspect_err(|_| {
+        let _ = std::fs::remove_file(&p.out_bin);
+    })?;
+    Ok(true)
+}
+
+fn with_ext(p: &Path, more: &str) -> PathBuf {
+    let mut s = p.as_os_str().to_owned();
+    s.push(".");
+    s.push(more);
+    s.into()
+}
+
+fn copy(parts: &[(PathBuf, u64)], to: &Path, progress: &mut dyn FnMut(u64) -> bool) -> std::io::Result<bool> {
+    let mut out = std::fs::File::create(to)?;
+    let mut buf = vec![0; 4 << 20];
+    let mut done = 0;
+    for (path, size) in parts {
+        let mut f = std::fs::File::open(path)?;
+        let start = done;
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n])?;
+            done += n as u64;
+            if !progress(done) {
+                return Ok(false);
+            }
+        }
+        if done - start != *size {
+            return Err(std::io::Error::other(format!("{} changed while it was read", path.display())));
+        }
+    }
+    out.sync_all()?;
+    Ok(true)
+}
+
+/// Moves the separate tracks and their .cue into a subfolder, unless another image uses them.
+pub fn put_originals_away(p: &Plan) -> Result<(), String> {
+    let dir = p.source.parent().unwrap_or(Path::new(""));
+    let names: Vec<String> = p.parts.iter().filter_map(|(f, _)| Some(f.file_name()?.to_string_lossy().to_lowercase())).collect();
+    for e in std::fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
+        let other = e.path();
+        if other != p.source && referenced(&other).iter().any(|r| names.contains(&r.to_lowercase())) {
+            return Err(format!("the separate tracks stay where they are: {} uses them too", e.file_name().to_string_lossy()));
+        }
+    }
+    let to = dir.join(ORIGINALS);
+    std::fs::create_dir_all(&to).map_err(|e| e.to_string())?;
+    for f in std::iter::once(&p.source).chain(p.parts.iter().map(|(f, _)| f)) {
+        let dst = to.join(f.file_name().unwrap_or_default());
+        if dst.exists() {
+            return Err(format!("{} is already there", dst.display()));
+        }
+        std::fs::rename(f, &dst).map_err(|e| format!("{}: {e}", f.display()))?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn free_space(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDiskFreeSpaceExW(dir: *const u16, free: *mut u64, total: *mut u64, all_free: *mut u64) -> i32;
+    }
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    // SAFETY: `wide` ends with a zero, `free` outlives the call, the other two may be null.
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(free)
+}
+
+#[cfg(not(windows))]
+fn free_space(_dir: &Path) -> Option<u64> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TempDir;
+
+    fn sectors(n: u64, fill: u8) -> Vec<u8> {
+        vec![fill; (n * SECTOR) as usize]
+    }
+    const CUE: &str = "CATALOG 0000000000000\r\nFILE \"G (Track 1).bin\" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n\
+        FILE \"G (Track 2).bin\" BINARY\r\n  TRACK 02 AUDIO\r\n    INDEX 00 00:00:00\r\n    INDEX 01 00:00:02\r\n\
+        FILE \"G (Track 3).bin\" BINARY\r\n  TRACK 03 AUDIO\r\n    FLAGS DCP\r\n    PREGAP 00:02:00\r\n    INDEX 01 00:00:00\r\n";
+
+    fn disc() -> (TempDir, PathBuf) {
+        let t = TempDir::new();
+        t.put("G (Track 1).bin", sectors(80, 1));
+        t.put("G (Track 2).bin", sectors(10, 2));
+        t.put("G (Track 3).bin", sectors(5, 3));
+        let cue = t.put("G.cue", CUE);
+        (t, cue)
+    }
+
+    #[test]
+    fn joins_tracks() {
+        let (t, cue) = disc();
+        let p = plan(&cue).unwrap();
+        assert_eq!((&p.job, p.tracks, p.bytes), (&Job::Join, 3, 95 * SECTOR));
+        let mut last = 0;
+        assert_eq!(run(&p, &mut |n| { last = n; true }), Ok(true));
+        assert_eq!(last, p.bytes);
+        assert_eq!(String::from_utf8(t.read("G_mixed.cue")).unwrap(),
+            "CATALOG 0000000000000\r\nFILE \"G_mixed.bin\" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n\
+             \x20 TRACK 02 AUDIO\r\n    INDEX 00 00:01:05\r\n    INDEX 01 00:01:07\r\n\
+             \x20 TRACK 03 AUDIO\r\n    FLAGS DCP\r\n    PREGAP 00:02:00\r\n    INDEX 01 00:01:15\r\n");
+        assert!(t.read("G_mixed.bin") == [sectors(80, 1), sectors(10, 2), sectors(5, 3)].concat());
+        assert_eq!(t.files(), ["G (Track 1).bin", "G (Track 2).bin", "G (Track 3).bin", "G.cue", "G_mixed.bin", "G_mixed.cue"]);
+        assert_eq!(plan(&cue).unwrap_err(), Skip::Already);
+        assert_eq!(plan(&p.out_cue).unwrap_err(), Skip::Already);
+
+        put_originals_away(&p).unwrap();
+        assert_eq!(t.files().iter().filter(|f| !f.starts_with(ORIGINALS)).collect::<Vec<_>>(), ["G_mixed.bin", "G_mixed.cue"]);
+        assert!(t.read(".original/G.cue") == CUE.as_bytes());
+        assert_eq!(plan(&p.out_cue).unwrap_err(), Skip::Already);
+    }
+
+    #[test]
+    fn a_stop_leaves_nothing() {
+        let (t, cue) = disc();
+        let before = t.files();
+        assert_eq!(run(&plan(&cue).unwrap(), &mut |_| false), Ok(false));
+        assert_eq!(t.files(), before);
+    }
+
+    #[test]
+    fn tracks_of_two_images_stay() {
+        let (t, cue) = disc();
+        t.put("Other.cue", CUE);
+        let p = plan(&cue).unwrap();
+        run(&p, &mut |_| true).unwrap();
+        assert!(put_originals_away(&p).unwrap_err().contains("Other.cue"));
+        assert!(cue.exists());
+    }
+
+    #[test]
+    fn marks_past_an_hour() {
+        assert_eq!(frames("62:29:02"), Some(281177));
+        assert_eq!(msf(281177), "62:29:02");
+        for bad in ["1:2", "00:60:00", "00:00:75", "x:00:00", "00:00:00:00"] {
+            assert_eq!(frames(bad), None, "{bad}");
+        }
+        let sheet = |m: [&str; 5]| format!("TRACK 01 MODE1/2352\nINDEX 01 {}\nTRACK 02 AUDIO\nINDEX 00 {}\nINDEX 01 {}\nTRACK 03 AUDIO\nINDEX 00 {}\nINDEX 01 {}\n", m[0], m[1], m[2], m[3], m[4]);
+        let fixed = |m, data_until: &str| {
+            let end = frames(data_until).unwrap();
+            let t = restore_hours(&sheet(m), &mut |at| at < end).unwrap();
+            marks(&t).unwrap().into_iter().map(msf).collect::<Vec<_>>()
+        };
+        // The hour passes inside a pregap, and between tracks.
+        assert_eq!(fixed(["00:00:00", "59:59:00", "00:01:00", "02:29:02", "02:31:02"], "59:59:00"), ["00:00:00", "59:59:00", "60:01:00", "62:29:02", "62:31:02"]);
+        // Nothing jumps back here, but the first audio mark points into the data track.
+        assert_eq!(fixed(["00:00:00", "00:37:30", "00:39:30", "01:09:60", "01:11:60"], "60:37:30"), ["00:00:00", "60:37:30", "60:39:30", "61:09:60", "61:11:60"]);
+        // Good marks stay, also when a pregap still belongs to the data.
+        let good = ["00:00:00", "07:58:00", "08:00:00", "62:00:00", "62:02:00"];
+        assert_eq!(fixed(good, "07:59:00"), good);
+    }
+
+    #[test]
+    fn corrects_wrong_marks() {
+        let (t, cue) = disc();
+        run(&plan(&cue).unwrap(), &mut |_| true).unwrap();
+        let good = t.read("G_mixed.cue");
+        // As Multibin2bin does it: the two frames of the pregap are lost.
+        let bad = String::from_utf8(good.clone()).unwrap().replace("INDEX 01 00:01:07", "INDEX 01 00:01:05");
+        t.put("G_mixed.cue", &bad);
+        let p = plan(&cue).unwrap();
+        assert_eq!((&p.job, p.bytes), (&Job::Fix, 0));
+        assert_eq!(run(&p, &mut |_| true), Ok(true));
+        assert!(t.read("G_mixed.cue") == good && t.read("G_mixed.cue.old") == bad.as_bytes());
+        // It also garbles the type of a track that has no pregap.
+        let garbled = String::from_utf8(good.clone()).unwrap().replace("TRACK 03 AUDIO", "TRACK 03 44D58");
+        t.put("G_mixed.cue", garbled);
+        assert_eq!(run(&plan(&cue).unwrap(), &mut |_| true), Ok(true));
+        assert!(t.read("G_mixed.cue") == good);
+        // Without the tracks there is nothing to compare with.
+        t.put("G_mixed.cue", &bad);
+        std::fs::remove_file(&cue).unwrap();
+        assert_eq!(plan(&t.path().join("G_mixed.cue")).unwrap_err(), Skip::Already);
+    }
+
+    #[test]
+    fn what_cannot_be_joined() {
+        let why = |t: &TempDir, f: &str| match plan(&t.path().join(f)) {
+            Err(Skip::Cannot(w)) => w,
+            x => panic!("{x:?}"),
+        };
+        let (t, _) = disc();
+        t.put("one.cue", "FILE \"G (Track 1).bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n");
+        assert_eq!(plan(&t.path().join("one.cue")).unwrap_err(), Skip::Already);
+        assert!(why(&t, "G.chd").contains("only .cue"));
+        t.put("wave.cue", CUE.replacen("BINARY", "WAVE", 1));
+        assert!(why(&t, "wave.cue").contains("raw"));
+        t.put("iso.cue", CUE.replace("MODE1/2352", "MODE1/2048"));
+        assert!(why(&t, "iso.cue").contains("MODE1/2048"));
+        t.put("far.cue", CUE.replace("00:00:02", "00:30:00"));
+        assert!(why(&t, "far.cue").contains("INDEX 01 00:30:00"));
+        t.put("G (Track 3).bin", [0; 100]);
+        assert!(why(&t, "G.cue").contains("damaged"));
+        std::fs::remove_file(t.path().join("G (Track 3).bin")).unwrap();
+        assert!(why(&t, "G.cue").contains("(Track 3).bin is missing"));
+    }
+}

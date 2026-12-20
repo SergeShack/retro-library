@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { toast } from "./toast";
 import type {
   AppInfo, BackupResult, CatalogHit, ConsoleApp, ConsoleInfo, Device, Game, GamePatch, RemoveResult, SaveBackup,
-  SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
+  JoinPlan, JoinProgress, JoinResult, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
   TransferPlan, UploadProgress,
 } from "./types";
 
@@ -52,6 +52,11 @@ export interface Commands {
   apply_transfer: [{ backupId: number; withStates: boolean; writes: string[]; remove: string[] }, number];
   delete_save_backup: [{ backupId: number }, null];
   save_backup_dir: [{ backupId: number }, string];
+
+  /** No ids means the whole library. */
+  join_plan: [{ ids: number[] }, JoinPlan];
+  join_tracks: [{ ids: number[]; moveOriginals: boolean }, JoinResult];
+  cancel_join: [void, null];
 }
 
 interface Events {
@@ -59,6 +64,7 @@ interface Events {
   "scrape-progress": ScrapeProgress;
   "upload-progress": UploadProgress;
   "save-progress": SaveProgress;
+  "join-progress": JoinProgress;
 }
 
 type Command = keyof Commands;

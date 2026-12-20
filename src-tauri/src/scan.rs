@@ -183,7 +183,12 @@ pub fn referenced(path: &Path) -> Vec<String> {
 
 fn dedupe_discs(mut cands: Vec<Cand>) -> Vec<Cand> {
     let rank = |c: &Cand| DISC_PRIORITY.iter().position(|e| *e == c.ext);
-    cands.sort_by_key(|c| (rank(c).unwrap_or(usize::MAX), c.path.as_os_str().len()));
+    // "Game_mixed.cue" holds all tracks in one file, which every emulator can read: better than "Game.cue".
+    let one_file = |c: &Cand| {
+        let mixed = c.path.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase().ends_with("_mixed"));
+        mixed && matches!(&referenced(&c.path)[..], [f] if c.path.with_file_name(f).is_file())
+    };
+    cands.sort_by_cached_key(|c| (rank(c).unwrap_or(usize::MAX), !one_file(c), c.path.as_os_str().len()));
     let mut claimed: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
     for c in cands {
@@ -242,10 +247,8 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
         rows.collect::<rusqlite::Result<_>>()?
     };
     let known: HashSet<&str> = existing.iter().map(|(_, p)| p.as_str()).collect();
-    // Folder and name of the games whose file is gone: one of them may be back under another name.
+    // The same game in the same folder: names differ only in what strip_suffixes drops, or in the extension.
     let name_key = |p: &Path| Some((p.parent()?.to_path_buf(), strip_suffixes(&p.file_stem()?.to_string_lossy()).to_lowercase()));
-    let mut gone: HashMap<(PathBuf, String), i64> =
-        existing.iter().filter(|(_, p)| !Path::new(p).exists()).filter_map(|(id, p)| Some((name_key(Path::new(p))?, *id))).collect();
     let mut renamed: HashSet<i64> = HashSet::new();
     {
         let mut ins = tx.prepare(
@@ -308,6 +311,12 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
         }
         let groups: Vec<Vec<Cand>> = by_dir.into_values().map(dedupe_discs).collect();
         let total: usize = groups.iter().map(|g| g.len()).sum();
+        // Games whose file is gone or no longer the one to use: it may have another name now.
+        let mut gone: HashMap<(PathBuf, String), i64> = {
+            let chosen: HashSet<String> = groups.iter().flatten().map(|c| c.path.to_string_lossy().to_string()).collect();
+            let left = existing.iter().filter(|(id, p)| !renamed.contains(id) && !seen.contains(p) && !chosen.contains(p));
+            left.filter_map(|(id, p)| Some((name_key(Path::new(p))?, *id))).collect()
+        };
         cands_seen = 0;
         let mut done = 0usize;
         for cands in groups {
@@ -416,6 +425,14 @@ mod tests {
         assert_eq!(id(&c, "Alien Trilogy (USA)_mixed.cue"), old);
         let g = crate::db::list_games(&c).unwrap().into_iter().find(|g| g.id == old).unwrap();
         assert_eq!((g.cover.as_deref(), g.title.as_str(), g.missing), (Some("c.png"), "Alien Trilogy", false));
+
+        // A one-file image that appears next to the tracks takes over the entry.
+        let croc = id(&c, "Croc (USA) (Disc 2).cue");
+        fs::write(dir.join("Croc (USA) (Disc 2)_mixed.bin"), b"x").unwrap();
+        fs::write(dir.join("Croc (USA) (Disc 2)_mixed.cue"), b"FILE \"Croc (USA) (Disc 2)_mixed.bin\" BINARY").unwrap();
+        let r = scan(&mut c, &roots).unwrap();
+        assert_eq!((r.found, r.added, r.removed, r.missing), (2, 0, 0, 0));
+        assert_eq!(id(&c, "Croc (USA) (Disc 2)_mixed.cue"), croc);
     }
 
     #[test]
@@ -469,7 +486,7 @@ mod tests {
         assert_eq!(games.iter().find(|g| g.file_name == "ff7.cue").unwrap().system.as_deref(), Some("PlayStation"));
         assert_eq!(games.iter().find(|g| g.title == "Metroid Fusion").unwrap().system.as_deref(), Some("Game Boy Advance"));
         let names: Vec<&str> = games.iter().map(|g| g.file_name.as_str()).collect();
-        assert!(names.contains(&"Daytona USA (USA).cue"), "{names:?}");
+        assert!(names.contains(&"Daytona USA (USA)_mixed.cue"), "{names:?}");
         assert!(names.contains(&"Cyberia.cue"), "{names:?}");
         assert!(names.contains(&"FF8.m3u"), "{names:?}");
         assert_eq!(games.iter().find(|g| g.file_name == "Cyberia.cue").unwrap().system.as_deref(), Some("Saturn"));

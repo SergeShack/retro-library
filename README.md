@@ -38,6 +38,10 @@ into a single portable `.exe`.
   `metadat/`. PlayStation also has descriptions. No keys or accounts needed.
   Catalogs are cached for a week in `RetroLibraryData/scrape-cache`.
 
+- **Disc images in one file.** Some emulators read only discs with all tracks in one `.bin`. "Join disc tracks into one file"
+  (right-click on games, or ⚙ Setup for the whole library) makes `Game_mixed.cue` and `Game_mixed.bin` from a `.cue` with a file
+  per track. The separate tracks stay, or move to a `.original` subfolder. It also corrects the track marks in `_mixed.cue` files
+  made by Multibin2bin, which loses the hour past 60 minutes; the old sheet is kept as `.cue.old`.
 - **Saves** (the Saves section in the game panel and "💾 Back up all saves" in the console window):
   battery saves from `Saves/<system>/` and save states from `.tortos/<system>/` are copied
   to `RetroLibraryData/save-backups/<system>/<rom>/<date-time>/` with the same paths as on the console.
@@ -112,6 +116,7 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/hare.rs` — Over The Hare client (`/api/auth`, `list`, `file`, `mkdir`)
 - `src-tauri/src/titles.rs` — title id and encryption of Nintendo 3DS files
 - `src-tauri/src/psp.rs` — disc id of PSP images
+- `src-tauri/src/discs.rs` — joining the tracks of disc images
 - `src-tauri/src/stats.rs` — reads sessions from the TortOS `library.db`
 - `src-tauri/src/scrape.rs` — libretro scraping (a port of the TortOS `artscrape.c` rules)
 - `ui/index.html`, `ui/style.css`, `ui/fonts/` — page, styles, fonts

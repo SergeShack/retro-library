@@ -271,3 +271,42 @@ describe("setup", () => {
     expect(app.sent("set_setting")).toEqual([{ key: "enhance_covers", value: "0" }]);
   });
 });
+
+describe("disc images", () => {
+  const item = (id: number, file: string, more = {}) => ({ id, file, tracks: 2, bytes: 1 << 20, fix: false, ...more });
+
+  it("converts the ticked discs, shows progress and can be stopped", async () => {
+    let finish = () => {};
+    const app = await startApp(library(), {
+      join_plan: () => ({ items: [item(1, "Zero (Disc 1).cue"), item(2, "Zero (Disc 2).cue"), item(3, "Doom_mixed.cue", { fix: true, bytes: 0 })], already: 4, skipped: ["Bad.cue: x.bin is missing"] }),
+      join_tracks: () => new Promise((r) => { finish = () => r({ done: 1, cancelled: true, problems: [] }); }),
+      cancel_join: () => null,
+    });
+    await click("#s-join");
+    expect(app.sent("join_plan")).toEqual([{ ids: [] }]);
+    expect(texts("#join-list .app-name")).toEqual(["Zero (Disc 1)", "Zero (Disc 2)", "Doom_mixed"]);
+    expect(texts("#join-list .app-pkg")).toEqual(["2 tracks · 1 MB", "2 tracks · 1 MB", "correct track marks"].map((t) => t.replace("1 MB", "1024 KB")));
+    expect($("#join-skipped").textContent).toContain("Bad.cue: x.bin is missing");
+    await click(document.querySelectorAll("#join-list input")[1]!);
+    expect($("#join-total").textContent).toMatch(/^2 of 3 chosen/);
+    await click("#join-go");
+    expect(app.sent("join_tracks")).toEqual([{ ids: [1, 3], moveOriginals: false }]);
+    await emit("join-progress", { file: "Zero (Disc 1).cue", done: 50, total: 100, index: 0, count: 2 });
+    expect([$(".hud-count").textContent, $(".hud-text").textContent]).toEqual(["50%", "[1/2] Zero (Disc 1).cue"]);
+    await click(".hud-stop");
+    expect(app.sent("cancel_join").length).toBe(1);
+    finish();
+    await settle();
+    expect($("#toasts").textContent).toContain("Stopped. Ready: 1 of 2.");
+  });
+
+  it("offers it in the menu only for .cue games", async () => {
+    const app = await startApp([...library(), game(5, "Saturn Game", { file_name: "Saturn Game.cue" })], { join_plan: () => ({ items: [], already: 1, skipped: [] }) });
+    openMenu("Zelda");
+    expect(texts("#ctx .mi-l").some((t) => t.startsWith("Join disc"))).toBe(false);
+    openMenu("Saturn Game");
+    await click(menuRow("Join disc tracks into one file…"));
+    expect(app.sent("join_plan")).toEqual([{ ids: [5] }]);
+    expect($("#toasts").textContent).toContain("every disc is already one file");
+  });
+});

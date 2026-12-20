@@ -1,6 +1,7 @@
 import { call } from "./api";
 import { initCatalog } from "./catalog";
 import { initConsole } from "./console";
+import { initDiscs } from "./discs";
 import { $ } from "./dom";
 import { doorsSwap, openBootDoors } from "./doors";
 import { addRootAndScan, scan, scrapeGames, sendGames } from "./games";
@@ -48,4 +49,5 @@ initSettings();
 initCatalog();
 initSaves();
 initMenu();
+initDiscs();
 void start();
