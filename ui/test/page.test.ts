@@ -71,7 +71,8 @@ describe("details", () => {
     await click(stars()[3]!); // the current star clears
     await click(stars()[1]!);
     await type("#details .two select", "playing", "change");
-    await type("#details .title-input", "Zelda 3", "change");
+    await type("#details .title-input", "Zelda\n3", "change");
+    expect($("#details .title-input").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", cancelable: true }))).toBe(false);
     expect(app.sent("update_game")).toEqual([{ rating: 0 }, { rating: 2 }, { status: "playing" }, { title: "Zelda 3" }].map((patch) => ({ id: 1, patch })));
     expect(titles()).toContain("Zelda 3");
     const tag = $<HTMLInputElement>("#details .chips input");

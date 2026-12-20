@@ -27,8 +27,12 @@ export function renderDetails(): void {
     render();
   };
 
-  const title = el("input", { class: "title-input", value: g.title });
-  title.addEventListener("change", () => save({ title: title.value }));
+  // A textarea only so that a long title wraps: Enter saves it.
+  const title = el("textarea", { class: "title-input", title: g.title });
+  title.value = g.title;
+  title.rows = 1;
+  title.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); title.blur(); } });
+  title.addEventListener("change", () => save({ title: title.value.replace(/\s*\n\s*/g, " ") }));
 
   const system = el("select", {},
     el("option", { value: "", text: "— unknown —" }),
