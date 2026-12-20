@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   root: "ui",
@@ -9,5 +9,11 @@ export default defineConfig({
     emptyOutDir: true,
     target: "chrome111", // WebView2
     assetsInlineLimit: 0,
+  },
+  test: {
+    environment: "jsdom",
+    include: ["test/**/*.test.ts"],
+    setupFiles: ["test/setup.ts"],
+    restoreMocks: true,
   },
 });

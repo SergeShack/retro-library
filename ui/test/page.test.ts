@@ -1,0 +1,240 @@
+// The page itself: what is drawn and which commands the buttons send.
+import { describe, expect, it, vi } from "vitest";
+import type { SaveBackup, TransferPlan } from "../src/types";
+import { $, BRICK, cardOf, click, connect, DUO, emit, game, settle, startApp, texts, titles, type } from "./app";
+
+const library = () => [
+  game(1, "Zelda", { rating: 4, status: "beaten", tags: ["RPG"], devices: [1], year: "1991" }),
+  game(2, "Aladdin", { cover: "C:\\covers\\2.png" }),
+  game(3, "Metroid", { system: "Game Boy Advance" }),
+  game(4, "Pocket Game", { system: "Android", path: "android://com.game" }),
+];
+
+const backup = (id: number, device: typeof BRICK, more: Partial<SaveBackup> = {}): SaveBackup =>
+  ({ id, created_at: 1_766_000_000 + id, device: device.name, device_id: device.id, files: ["saves/Zelda.srm"], bytes: 8192, note: "", ...more });
+
+const menuRow = (label: string): HTMLElement => {
+  const row = [...document.querySelectorAll<HTMLElement>("#ctx .mi")].find((m) => m.querySelector(".mi-l")?.textContent === label);
+  if (!row) throw new Error(`No "${label}" in the menu: ${texts("#ctx .mi-l").join(", ")}`);
+  return row;
+};
+const openMenu = (title: string) => cardOf(title).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+
+describe("grid", () => {
+  it("draws the library and the sidebar", async () => {
+    await startApp(library());
+    expect(titles()).toEqual(["Aladdin", "Metroid", "Pocket Game", "Zelda"]);
+    expect($("#count").textContent).toBe("4 games");
+    expect(cardOf("Zelda").textContent).toContain("✓ Beaten");
+    expect(cardOf("Zelda").querySelector(".stars")?.textContent).toBe("★★★★");
+    expect(cardOf("Aladdin").querySelector<HTMLImageElement>("img.fg")?.src).toMatch(/^http:\/\/cover\.localhost\/2\?/);
+    expect(texts("#nav-systems a")).toEqual(["SNES2", "Game Boy Advance1", "Android1"]);
+    expect(document.querySelector("#boot")).toBeNull();
+  });
+
+  it("invites to add a folder when empty", async () => {
+    await startApp([]);
+    expect([$("#empty").hidden, $("#grid").hidden]).toEqual([false, true]);
+  });
+
+  it("filters from the sidebar, searches and remembers the sorting", async () => {
+    const app = await startApp(library());
+    await click([...document.querySelectorAll("#nav-tags a")][0]!);
+    expect(titles()).toEqual(["Zelda"]);
+    await click($("#nav-main a"));
+    await type("#search", "metr");
+    expect(titles()).toEqual(["Metroid"]);
+    await type("#search", "");
+    await type("#sort", "rating", "change");
+    expect(titles()[0]).toBe("Zelda");
+    expect(app.sent("set_setting")).toEqual([{ key: "sort", value: "rating" }]);
+  });
+
+  it("selects with Ctrl and Shift", async () => {
+    await startApp(library());
+    await click(cardOf("Aladdin"));
+    await click(cardOf("Pocket Game"), { shiftKey: true });
+    expect($("#sel-info").textContent).toBe("3 selected");
+    await click(cardOf("Metroid"), { ctrlKey: true });
+    expect($("#sel-info").textContent).toBe("2 selected");
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect([$("#sel-info").textContent, $("#details").hidden]).toEqual(["", true]);
+  });
+});
+
+describe("details", () => {
+  it("edits the rating, status, title and tags", async () => {
+    const app = await startApp(library());
+    await click(cardOf("Zelda"));
+    const stars = () => [...document.querySelectorAll("#details .rating span")];
+    await click(stars()[3]!); // the current star clears
+    await click(stars()[1]!);
+    await type("#details .two select", "playing", "change");
+    await type("#details .title-input", "Zelda 3", "change");
+    expect(app.sent("update_game")).toEqual([{ rating: 0 }, { rating: 2 }, { status: "playing" }, { title: "Zelda 3" }].map((patch) => ({ id: 1, patch })));
+    expect(titles()).toContain("Zelda 3");
+    const tag = $<HTMLInputElement>("#details .chips input");
+    tag.value = "co-op, RPG";
+    tag.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    expect(app.sent("set_game_tags")).toEqual([{ id: 1, tags: ["RPG", "co-op"] }]);
+    expect(texts("#nav-tags a")).toEqual(["# RPG1", "# co-op1"]);
+  });
+
+  it("offers an Android game no console buttons", async () => {
+    await startApp(library());
+    await connect();
+    await click(cardOf("Pocket Game"));
+    expect(texts("#details button")).not.toContain("To console");
+    expect(document.querySelector("#details .saves")).toBeNull();
+  });
+
+  it("lists backups with their pictures and deletes one only after a yes", async () => {
+    const rows = [backup(1, BRICK, { files: ["saves/Zelda.srm", "states/SNES/Zelda.sfc.2.bmp", "states/SNES/Zelda.sfc.2.state", "states/SNES/Zelda.sfc.auto.bmp"] })];
+    const answers = { list_save_backups: () => rows, delete_save_backup: () => null };
+    const no = await startApp(library(), answers, "Cancel");
+    await click(cardOf("Zelda"));
+    expect($("#details .when span").textContent).toBe("Brick · 1 save, 1 state · 8 KB");
+    expect(texts("#details .shot span")).toEqual(["Auto", "Slot 2"]);
+    await click('#details button[title="Delete this backup"]');
+    expect(no.sent("delete_save_backup")).toEqual([]);
+    const yes = await startApp(library(), answers, "Delete");
+    await click(cardOf("Zelda"));
+    await click('#details button[title="Delete this backup"]');
+    expect(yes.sent("delete_save_backup")).toEqual([{ backupId: 1 }]);
+  });
+});
+
+describe("context menu", () => {
+  it("changes every selected game", async () => {
+    const app = await startApp(library());
+    await click(cardOf("Zelda"));
+    await click(cardOf("Aladdin"), { ctrlKey: true });
+    openMenu("Aladdin");
+    expect($("#ctx .mhead").textContent).toBe("2 games");
+    expect(menuRow("Send to console").className).toContain("off");
+    await click(menuRow("★★★☆☆"));
+    expect(app.sent("update_game").map((a) => [a.id, a.patch])).toEqual([[1, { rating: 3 }], [2, { rating: 3 }]]);
+    expect($("#ctx").hidden).toBe(true);
+  });
+
+  it("selects the game under the pointer and closes on Escape", async () => {
+    await startApp(library());
+    await click(cardOf("Zelda"));
+    openMenu("Metroid");
+    expect($("#ctx .mhead").textContent).toBe("Metroid");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect($("#ctx").hidden).toBe(true);
+    expect($<HTMLInputElement>("#details .title-input").value).toBe("Metroid");
+  });
+});
+
+describe("console", () => {
+  it("connects, sends with progress, and deletes only after a yes", async () => {
+    let finish = () => {};
+    const app = await startApp(library(), {
+      send_to_console: ({ ids }) => new Promise((r) => { finish = () => r(ids.map((id) => ({ id, title: "Zelda", ok: true, error: null }))); }),
+      remove_from_console: () => ({ removed: 1, files: 1, errors: [] }),
+    }, "Delete");
+    await connect();
+    expect(app.sent("console_connect")).toEqual([{ deviceId: 1, name: "", host: "10.0.0.5", pin: "1234" }]);
+    expect($("#btn-console").textContent).toBe("● Brick");
+    await click(cardOf("Zelda"));
+    await click("#details button.primary");
+    await emit("upload-progress", { game_id: 1, title: "Zelda", file: "Zelda.sfc", sent: 512, total: 1024, index: 0, count: 1 });
+    expect([$(".hud-count").textContent, $(".hud-sub").textContent, document.querySelectorAll(".leds .on").length]).toEqual(["50%", "Zelda.sfc — 1 KB of 1 KB", 18]);
+    finish();
+    await settle();
+    expect(app.sent("send_to_console")).toEqual([{ ids: [1] }]);
+    expect($("#progress").hidden).toBe(true);
+    await click("#details button.danger");
+    expect(app.sent("remove_from_console")).toEqual([{ ids: [1] }]);
+  });
+
+  it("asks for the PIN and shows why a login failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const app = await startApp(library(), { console_connect: () => { throw "Wrong PIN"; } });
+    await click("#btn-console");
+    await click("#c-connect");
+    expect([$("#c-msg").textContent, app.sent("console_connect").length]).toEqual(["Enter the address and PIN", 0]);
+    const failed = new Promise((r) => process.once("unhandledRejection", r));
+    await type("#c-pin", "9999");
+    await click("#c-connect");
+    expect(await failed).toBe("Wrong PIN");
+    expect([$("#c-msg").textContent, $("#c-connect").textContent, $<HTMLButtonElement>("#c-connect").disabled]).toEqual(["Wrong PIN", "Connect", false]);
+  });
+
+  it("adds the ticked Android games", async () => {
+    const app = await startApp(library(), {
+      console_apps: () => [
+        { package: "com.a", label: "A", game: true, version: "1", in_library: false },
+        { package: "com.b", label: "B", game: true, version: "1", in_library: true },
+        { package: "com.mail", label: "Mail", game: false, version: "1", in_library: false }],
+      console_app_icon: () => null,
+      import_console_apps: ({ packages }) => packages.length,
+    });
+    await connect(DUO);
+    await click("#c-apps");
+    expect(texts("#apps-list .app-name")).toEqual(["A", "B"]);
+    await click("#apps-import");
+    expect(app.sent("import_console_apps")).toEqual([{ packages: ["com.a"] }]);
+  });
+});
+
+describe("save transfer", () => {
+  const plan = (more: Partial<TransferPlan> = {}): TransferPlan => ({
+    writes: [{ from: "saves/Zelda.srm", to: "saves/SNES/Zelda.srm", shown: "/sd/RetroArch/Zelda.srm", app: "RetroArch", replaces: true }],
+    remove: ["states/SNES/Zelda.state.auto"], notes: ["A note."], states_possible: true, title: "Zelda", same_console: false, ...more,
+  });
+
+  it("shows the plan and copies exactly that", async () => {
+    const app = await startApp(library(), { list_save_backups: () => [backup(7, BRICK)], plan_transfer: () => plan(), apply_transfer: () => 1 });
+    await connect(DUO);
+    await click(cardOf("Zelda"));
+    await click('#details button[title="Put on \\"Duo\\""]');
+    expect($("#xfer-title").textContent).toBe("Put saves on Duo");
+    expect(texts("#xfer-list .xfer-tag")).toEqual(["replace", "remove"]);
+    expect(app.sent("apply_transfer")).toEqual([]);
+    $<HTMLInputElement>("#xfer-states").checked = true;
+    $("#xfer-states").dispatchEvent(new Event("change"));
+    await settle();
+    await click("#xfer-go");
+    expect(app.sent("plan_transfer").map((a) => a.withStates)).toEqual([false, true]);
+    expect(app.sent("apply_transfer")).toEqual([{ backupId: 7, withStates: true, writes: ["/sd/RetroArch/Zelda.srm"], remove: ["states/SNES/Zelda.state.auto"] }]);
+    expect(texts(".toast").at(-1)).toBe('Copied 1 file to "Duo".');
+  });
+
+  it("takes the latest backup of another console and warns about a newer one", async () => {
+    const rows = [backup(9, DUO), backup(8, BRICK, { note: "before restore" }), backup(7, BRICK), backup(6, BRICK)];
+    const app = await startApp(library(), { list_save_backups: ({ gameId }) => (gameId === 1 ? rows : []), plan_transfer: () => plan() });
+    await connect(DUO);
+    await click(cardOf("Zelda"));
+    await click(cardOf("Aladdin"), { ctrlKey: true });
+    openMenu("Zelda");
+    await click(menuRow("Put latest saves on Duo (2)"));
+    expect(app.sent("plan_transfer").map((a) => a.backupId)).toEqual([7]);
+    expect($("#xfer-list").textContent).toContain('"Duo" has a newer backup of its own');
+    expect($("#xfer-list").textContent).toContain("No backup from another console: Aladdin.");
+  });
+
+  it("cannot copy when nothing can be planned", async () => {
+    await startApp(library(), { list_save_backups: () => [backup(7, BRICK)], plan_transfer: () => { throw "The save in this backup is empty."; } });
+    await connect(DUO);
+    await click(cardOf("Zelda"));
+    await click('#details button[title="Put on \\"Duo\\""]');
+    expect($("#xfer-list .xfer-err").textContent).toBe("The save in this backup is empty.");
+    expect($<HTMLButtonElement>("#xfer-go").disabled).toBe(true);
+  });
+});
+
+describe("setup", () => {
+  it("adds a console and turns off cover enhancement", async () => {
+    const app = await startApp(library(), { save_device: ({ device }) => ({ ...device, id: 3 }) });
+    await click("#btn-settings");
+    await type("#d-name", "  Miyoo ");
+    await click("#d-add");
+    expect(app.sent("save_device")).toEqual([{ device: { id: 0, name: "Miyoo", kind: "other", host: "" } }]);
+    await click("#s-enhance");
+    expect(app.sent("set_setting")).toEqual([{ key: "enhance_covers", value: "0" }]);
+  });
+});

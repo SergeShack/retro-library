@@ -56,7 +56,7 @@ class Hud {
     if (text) this.part("hud-text").textContent = text;
     if (sub !== undefined) this.part("hud-sub").textContent = sub;
     for (const led of this.leds) led.classList.add("on");
-    this.timer = setTimeout(() => this.hide(), 1100);
+    this.timer = window.setTimeout(() => this.hide(), 1100);
   }
 
   hide(): void { clearTimeout(this.timer); this.box.hidden = true; }

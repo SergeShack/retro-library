@@ -56,6 +56,6 @@ async function apply(h: CatalogHit): Promise<void> {
 }
 
 export function initCatalog(): void {
-  query().addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(search, 300); });
+  query().addEventListener("input", () => { clearTimeout(timer); timer = window.setTimeout(search, 300); });
   onEnter(query(), () => { clearTimeout(timer); void search(); });
 }

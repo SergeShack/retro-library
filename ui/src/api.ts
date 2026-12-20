@@ -9,7 +9,7 @@ import type {
 } from "./types";
 
 /** Command name -> [arguments, result]. Tauri turns camelCase arguments into snake_case. */
-interface Commands {
+export interface Commands {
   app_info: [void, AppInfo];
   show_main: [void, null];
   get_settings: [void, Settings];

@@ -29,7 +29,7 @@ export function savesBlock(g: Game, ids: number[]): HTMLElement {
  * Slot of a save-state preview, or null if the file is not one:
  * TortOS <rom>.<slot>.bmp, RetroArch <stem>.state<N>.png, DraStic <stem>_<N>.dss.bmp
  */
-function shotLabel(path: string): string | null {
+export function shotLabel(path: string): string | null {
   if (!path.startsWith("states/") || !/\.(bmp|png)$/.test(path)) return null;
   const m = path.match(/\.state\.?(auto|\d*)\.png$/) ?? path.match(/_(\d+)\.dss\b.*$/) ?? path.match(/\.(auto|\d+)\.bmp$/);
   return !m ? "State" : m[1] === "auto" ? "Auto" : `Slot ${m[1] || 0}`;

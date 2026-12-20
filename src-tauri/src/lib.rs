@@ -7,6 +7,10 @@ mod scrape;
 mod stats;
 mod transfer;
 mod systems;
+#[cfg(test)]
+mod e2e;
+#[cfg(test)]
+mod testing;
 
 use serde::Serialize;
 use std::collections::HashMap;

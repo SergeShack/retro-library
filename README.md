@@ -66,7 +66,22 @@ npm run typecheck  # check the interface code without building
 Only one window opens per library: a second start shows the one that is already running.
 `RETROLIBRARY_DATA_DIR` (a full path) makes the app use another data folder.
 
-Tests: `cd src-tauri && cargo test`.
+## Tests
+
+```
+npm test                # type check, interface tests, Rust tests
+npm run test:ui         # interface only (Vitest, jsdom)
+npm run test:rust       # backend only
+npm run test:companion  # Android companion; needs Gradle and the Android SDK
+```
+
+They use no network, no console and never a real library: Rust tests work in temporary folders
+with a small console server of their own (`src-tauri/src/testing.rs`, scenarios in `e2e.rs`),
+interface tests run the real page against a made-up backend (`ui/test/app.ts`), and companion
+tests use a temporary folder as the handheld. Two more Rust tests need the internet or a running
+mock server and are skipped unless asked for (`cargo test -- --ignored`).
+
+To try the built app by hand, set `RETROLIBRARY_DATA_DIR` to a copy of the library.
 
 Without a console, sending can be tried against a mock server:
 

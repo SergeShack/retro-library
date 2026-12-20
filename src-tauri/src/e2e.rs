@@ -1,0 +1,379 @@
+//! The app's commands from end to end: files on disk, the database and a console over HTTP.
+
+use super::*;
+use crate::testing::{Console, Kind, TempDir, TestApp, ICON, PIN};
+
+const GBA: &str = "Game Boy Advance";
+
+async fn connect(t: &TestApp, c: &Console, name: &str) -> i64 {
+    let known = db::list_devices(&t.state().db.lock().unwrap()).unwrap().into_iter().find(|d| d.name == name).map_or(0, |d| d.id);
+    console_connect(t.state(), known, name.into(), c.host.clone(), PIN.into()).await.unwrap().device.id
+}
+
+async fn scan(t: &TestApp, lib: &TempDir) -> scan::ScanResult {
+    add_root(t.state(), lib.path().to_string_lossy().to_string()).unwrap();
+    scan_library(t.handle(), t.state()).await.unwrap()
+}
+
+/// A library with one GBA game whose ROM says it saves to an EEPROM chip.
+async fn gba_app() -> (TestApp, TempDir, i64) {
+    let (t, lib) = (TestApp::new(), TempDir::new());
+    lib.put("gba/Quest (USA).gba", b"....EEPROM_V124....");
+    scan(&t, &lib).await;
+    let id = t.game("Quest (USA).gba").id;
+    (t, lib, id)
+}
+
+/// 128 KB as TortOS keeps it, with the progress in the first bytes.
+fn tortos_save(progress: &[u8]) -> Vec<u8> {
+    let mut v = vec![0xff; 0x20000];
+    v[..progress.len()].copy_from_slice(progress);
+    v
+}
+
+async fn transfer(t: &TestApp, backup: i64, states: bool) -> TransferView {
+    let plan = plan_transfer(t.state(), backup, states).await.unwrap();
+    let writes: Vec<String> = plan.plan.writes.iter().map(|w| w.shown.clone()).collect();
+    assert_eq!(apply_transfer(t.state(), backup, states, writes.clone(), plan.plan.remove.clone()).await.unwrap(), writes.len());
+    plan
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sends_a_game_finds_it_and_deletes_it() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
+    // A two-disc game: playlist -> sheets in a subfolder -> tracks.
+    lib.put("psx/Epic/Epic.m3u", "discs/Epic 1.cue\r\ndiscs/Epic 2.cue\r\n");
+    for d in ["1", "2"] {
+        lib.put(&format!("psx/Epic/discs/Epic {d}.cue"), format!("FILE \"Epic {d}.bin\" BINARY\n"));
+        lib.put(&format!("psx/Epic/discs/Epic {d}.bin"), format!("disc {d}"));
+    }
+    lib.put("snes/Chrono (USA).sfc", "rom");
+    let mut jpg = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(4, 4).write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
+    lib.put("snes/Imgs/Chrono (USA).jpg", jpg.into_inner());
+    lib.put("DOS/doom.iso", "not a console game");
+    let r = scan(&t, &lib).await;
+    assert_eq!((r.covers, r.skipped_unknown), (1, 1), "{r:?}");
+    let (chrono, epic) = (t.game("Chrono (USA).sfc"), t.game("Epic.m3u"));
+
+    let dev = connect(&t, &c, "Brick").await;
+    c.put("saves/Chrono (USA).srm", "progress");
+    let sent = send_to_console(t.handle(), t.state(), vec![chrono.id, epic.id]).await.unwrap();
+    assert!(sent.iter().all(|r| r.ok), "{:?}", sent.iter().map(|r| &r.error).collect::<Vec<_>>());
+    assert_eq!(
+        c.card.files(),
+        ["roms/PlayStation/Epic.m3u", "roms/PlayStation/discs/Epic 1.bin", "roms/PlayStation/discs/Epic 1.cue", "roms/PlayStation/discs/Epic 2.bin",
+         "roms/PlayStation/discs/Epic 2.cue", "roms/SNES/.media/Chrono (USA).png", "roms/SNES/Chrono (USA).sfc", "saves/Chrono (USA).srm"]
+    );
+    assert!(c.card.read("roms/SNES/.media/Chrono (USA).png").starts_with(b"\x89PNG"), "the JPEG cover is converted");
+    // The playlist goes last, so the console never lists a half-copied game.
+    let puts: Vec<String> = c.log.lock().unwrap().iter().filter(|l| l.starts_with("PUT")).cloned().collect();
+    assert_eq!(puts.last().unwrap(), "PUT file roms/PlayStation/Epic.m3u");
+    assert_eq!(t.game("Epic.m3u").devices, [dev]);
+    assert!(t.game("Epic.m3u").last_sent_at.is_some());
+
+    // Deleted on the console itself: a refresh notices.
+    std::fs::remove_file(c.card.path().join("roms/SNES/Chrono (USA).sfc")).unwrap();
+    assert_eq!(console_refresh(t.state()).await.unwrap(), 1);
+    assert!(t.game("Chrono (USA).sfc").devices.is_empty());
+    send_to_console(t.handle(), t.state(), vec![chrono.id]).await.unwrap();
+
+    let r = remove_from_console(t.state(), vec![chrono.id, epic.id]).await.unwrap();
+    assert_eq!((r.removed, r.files, r.errors.len()), (2, 6, 0));
+    assert_eq!(c.card.files(), ["saves/Chrono (USA).srm"], "saves stay on the console");
+    assert!(!c.card.path().join("roms/PlayStation/discs").exists());
+    assert!(t.game("Epic.m3u").devices.is_empty());
+    assert!(lib.path().join("psx/Epic/Epic.m3u").exists(), "the PC keeps its files");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sends_every_track_of_unusual_sheets() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
+    // Not UTF-8 (a Latin-1 comment), and a GDI with quoted names that have spaces.
+    lib.put("psx/Cafe.cue", b"REM Caf\xe9\r\n\xe9\xe9\xe9\r\nFILE \"Cafe (Track 1).bin\" BINARY\r\n");
+    lib.put("psx/Cafe (Track 1).bin", "t1");
+    lib.put("dreamcast/Taxi.gdi", "2\n1 0 4 2352 \"Taxi (Track 1).bin\" 0\n2 600 0 2352 track02.raw 0\n");
+    lib.put("dreamcast/Taxi (Track 1).bin", "t1");
+    lib.put("dreamcast/track02.raw", "t2");
+    let r = scan(&t, &lib).await;
+    assert_eq!(r.found, 2, "{r:?}");
+    connect(&t, &c, "Brick").await;
+    let ids = vec![t.game("Cafe.cue").id, t.game("Taxi.gdi").id];
+    assert!(send_to_console(t.handle(), t.state(), ids).await.unwrap().iter().all(|r| r.ok));
+    assert_eq!(
+        c.card.files(),
+        ["roms/Dreamcast/Taxi (Track 1).bin", "roms/Dreamcast/Taxi.gdi", "roms/Dreamcast/track02.raw", "roms/PlayStation/Cafe (Track 1).bin", "roms/PlayStation/Cafe.cue"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connection_and_sending_errors() {
+    let (t, lib, id) = gba_app().await;
+    let c = Console::start(Kind::TortOs);
+    assert_eq!(send_to_console(t.handle(), t.state(), vec![id]).await.err().unwrap(), "Console is not connected");
+    let wrong = console_connect(t.state(), 0, "X".into(), c.host.clone(), "0000".into()).await;
+    assert_eq!(wrong.err().unwrap(), "Wrong PIN");
+    assert!(list_devices(t.state()).unwrap().is_empty(), "a failed login adds no console");
+
+    connect(&t, &c, "Brick").await;
+    std::fs::remove_file(lib.path().join("gba/Quest (USA).gba")).unwrap();
+    let r = send_to_console(t.handle(), t.state(), vec![id]).await.unwrap();
+    assert!(!r[0].ok && r[0].error.as_ref().unwrap().starts_with("File not found"));
+    assert_eq!(c.changes(), 0);
+    assert!(t.game("Quest (USA).gba").devices.is_empty());
+    assert_eq!(import_stats(t.state()).await.err().unwrap(), "No play stats on this console (only TortOS keeps them)");
+    console_disconnect(t.state()).await.unwrap();
+    assert!(console_refresh(t.state()).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn backs_up_saves_from_tortos() {
+    let (t, lib) = (TestApp::new(), TempDir::new());
+    lib.put("snes/Chrono.sfc", "rom");
+    lib.put("gb/Tetris.gb", "rom");
+    scan(&t, &lib).await;
+    let c = Console::start(Kind::TortOs);
+    connect(&t, &c, "Brick").await;
+    c.put("saves/Chrono.srm", "flat"); // older TortOS
+    c.put("saves/Game Boy/Tetris.srm", "by system"); // newer TortOS
+    c.put("states/SNES/Chrono.sfc.1.state", "state");
+    c.put("states/SNES/Chrono.sfc.1.bmp", "shot");
+    c.put("states/SNES/other core/Chrono.sfc.auto.state", "auto");
+    c.put("saves/Chrono 2.srm", "a game that is not in the library");
+    let before = c.card.files();
+
+    let r = backup_saves(t.handle(), t.state(), vec![]).await.unwrap();
+    assert_eq!((r.saved, r.empty, r.files, r.other_files), (2, 0, 5, 1));
+    let chrono = t.game("Chrono.sfc").id;
+    let b = list_save_backups(t.state(), chrono).unwrap();
+    let mut files = b[0].files.clone();
+    files.sort();
+    assert_eq!(files, ["saves/Chrono.srm", "states/SNES/Chrono.sfc.1.bmp", "states/SNES/Chrono.sfc.1.state", "states/SNES/other core/Chrono.sfc.auto.state"]);
+    let dir = PathBuf::from(save_backup_dir(t.state(), b[0].id).unwrap());
+    assert!(dir.starts_with(t.data.path().join("save-backups")));
+    assert_eq!(std::fs::read(dir.join("saves/Chrono.srm")).unwrap(), b"flat");
+    // The save-state picture is served from the backup, and only listed pictures are.
+    let shot = b[0].files.iter().position(|f| f.ends_with(".bmp")).unwrap();
+    let save = b[0].files.iter().position(|f| f.ends_with(".srm")).unwrap();
+    assert_eq!(backup_picture(&t.state(), &format!("/{}/{shot}", b[0].id)).unwrap().1, b"shot");
+    assert!(backup_picture(&t.state(), &format!("/{}/{save}", b[0].id)).is_none());
+
+    // Nothing new: no new copies. One changed save: one new copy.
+    let r = backup_saves(t.handle(), t.state(), vec![]).await.unwrap();
+    assert_eq!((r.saved, r.unchanged, r.other_files), (0, 2, 0));
+    c.put("saves/Chrono.srm", "more progress");
+    let r = backup_saves(t.handle(), t.state(), vec![chrono]).await.unwrap();
+    assert_eq!((r.saved, r.unchanged), (1, 0));
+    assert_eq!(list_save_backups(t.state(), chrono).unwrap().len(), 2);
+    assert_eq!((c.card.files(), c.changes()), (before, 0), "a backup only reads");
+
+    delete_save_backup(t.state(), b[0].id).unwrap();
+    assert!(!dir.exists());
+    assert_eq!(list_save_backups(t.state(), chrono).unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn backs_up_retroarch_and_drastic_names() {
+    let (t, lib) = (TestApp::new(), TempDir::new());
+    lib.put("gba/Quest.gba", "rom");
+    lib.put("nds/Pocket.nds", "rom");
+    scan(&t, &lib).await;
+    let c = Console::start(Kind::Companion);
+    connect(&t, &c, "Duo").await;
+    for f in ["Quest.srm", "Quest.sav"] {
+        c.put(&format!("saves/{GBA}/{f}"), f);
+    }
+    for f in ["Quest.state", "Quest.state.auto", "Quest.state2", "Quest.state2.png"] {
+        c.put(&format!("states/{GBA}/{f}"), f);
+    }
+    c.put("saves/NDS/Pocket.dsv", "ds");
+    c.put("states/NDS/Pocket_0.dss", "ds state");
+    let r = backup_saves(t.handle(), t.state(), vec![]).await.unwrap();
+    assert_eq!((r.saved, r.files, r.other_files), (2, 8, 0));
+    let files = |name: &str| list_save_backups(t.state(), t.game(name).id).unwrap()[0].files.len();
+    assert_eq!((files("Quest.gba"), files("Pocket.nds")), (6, 2));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restores_to_the_same_console_after_a_safety_copy() {
+    let (t, _lib, id) = gba_app().await;
+    let c = Console::start(Kind::TortOs);
+    connect(&t, &c, "Brick").await;
+    c.put("saves/Quest (USA).srm", "old progress");
+    c.put(&format!("states/{GBA}/Quest (USA).gba.1.state"), "old state");
+    backup_saves(t.handle(), t.state(), vec![id]).await.unwrap();
+    let backup = list_save_backups(t.state(), id).unwrap()[0].id;
+
+    c.put("saves/Quest (USA).srm", "new progress");
+    c.put(&format!("states/{GBA}/Quest (USA).gba.auto.state"), "auto");
+    let view = transfer(&t, backup, false).await;
+    assert!(view.same_console && view.plan.writes.iter().all(|w| w.replaces));
+    assert_eq!(c.card.read("saves/Quest (USA).srm"), b"old progress");
+    assert!(!c.card.path().join(format!("states/{GBA}/Quest (USA).gba.auto.state")).exists(), "it would hide the restored save");
+
+    let rows = list_save_backups(t.state(), id).unwrap();
+    assert_eq!((rows.len(), rows[0].note.as_str()), (2, "before restore"));
+    // And that copy can undo it.
+    transfer(&t, rows[0].id, false).await;
+    assert_eq!(c.card.read("saves/Quest (USA).srm"), b"new progress");
+    assert_eq!(c.card.read(&format!("states/{GBA}/Quest (USA).gba.auto.state")), b"auto");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn moves_a_save_between_tortos_layouts() {
+    let (t, lib) = (TestApp::new(), TempDir::new());
+    lib.put("snes/Chrono (USA).sfc", "rom");
+    scan(&t, &lib).await;
+    let id = t.game("Chrono (USA).sfc").id;
+    let (flat, by_system) = (Console::start(Kind::TortOs), Console::start(Kind::TortOs));
+    connect(&t, &flat, "Old").await;
+    flat.put("saves/Chrono (USA).srm", "progress");
+    flat.put("states/SNES/Chrono (USA).sfc.1.state", "state");
+    backup_saves(t.handle(), t.state(), vec![id]).await.unwrap();
+    let backup = list_save_backups(t.state(), id).unwrap()[0].id;
+
+    connect(&t, &by_system, "New").await;
+    by_system.put("roms/SNES/Chrono_(USA).zip", "the same game under another name");
+    by_system.put("saves/SNES/Other.srm", "x");
+    let view = transfer(&t, backup, true).await;
+    assert!(!view.same_console && view.plan.states_possible);
+    assert_eq!(by_system.card.read("saves/SNES/Chrono_(USA).srm"), b"progress");
+    assert_eq!(by_system.card.read("states/SNES/Chrono_(USA).zip.1.state"), b"state");
+    assert_eq!(flat.changes(), 0, "the source console is not touched");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn converts_gba_saves_for_the_handheld_and_back() {
+    let (t, _lib, id) = gba_app().await;
+    let (brick, duo) = (Console::start(Kind::TortOs), Console::start(Kind::Companion));
+    let brick_id = connect(&t, &brick, "Brick").await;
+    brick.put(&format!("roms/{GBA}/Quest (USA).gba"), "rom");
+    brick.put("saves/Quest (USA).srm", tortos_save(b"level 7"));
+    backup_saves(t.handle(), t.state(), vec![id]).await.unwrap();
+    let backup = list_save_backups(t.state(), id).unwrap()[0].id;
+
+    connect(&t, &duo, "Duo").await;
+    duo.put(&format!("roms/{GBA}/Quest (USA).gba"), "rom");
+    duo.put(&format!("saves/{GBA}/Quest (USA).srm"), tortos_save(b"level 1"));
+    duo.put(&format!("states/{GBA}/Quest (USA).state.auto"), "resumes level 1");
+    let view = transfer(&t, backup, false).await;
+    assert_eq!(view.plan.remove, [format!("states/{GBA}/Quest (USA).state.auto")]);
+    assert_eq!(view.plan.writes[0].shown, "/sd/RetroArch/saves/VBA Next/Quest (USA).srm");
+    // VBA Next keeps EEPROM behind 128 KB of flash; GBA DS wants just the chip.
+    let srm = duo.card.read(&format!("saves/{GBA}/Quest (USA).srm"));
+    assert_eq!((srm.len(), &srm[0x20000..0x20007]), (0x22000, &b"level 7"[..]));
+    let sav = duo.card.read(&format!("saves/{GBA}/Quest (USA).sav"));
+    assert_eq!((sav.len(), &sav[..7]), (0x2000, &b"level 7"[..]));
+    assert!(!duo.card.path().join(format!("states/{GBA}/Quest (USA).state.auto")).exists());
+    let kept = &list_save_backups(t.state(), id).unwrap()[0];
+    assert_eq!((kept.note.as_str(), kept.files.len()), ("before restore", 2));
+
+    // Play on, then take it back to the TortOS console.
+    let mut played = srm;
+    played[0x20000..0x20007].copy_from_slice(b"level 9");
+    std::fs::remove_file(duo.card.path().join(format!("saves/{GBA}/Quest (USA).sav"))).unwrap();
+    duo.put(&format!("saves/{GBA}/Quest (USA).srm"), played);
+    backup_saves(t.handle(), t.state(), vec![id]).await.unwrap();
+    let backup = list_save_backups(t.state(), id).unwrap()[0].id;
+    assert_eq!(connect(&t, &brick, "Brick").await, brick_id);
+    transfer(&t, backup, false).await;
+    assert_eq!(brick.card.read("saves/Quest (USA).srm"), tortos_save(b"level 9"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refuses_a_transfer_that_is_not_safe() {
+    let (t, _lib, id) = gba_app().await;
+    let (brick, old, duo) = (Console::start(Kind::TortOs), Console::start(Kind::OldCompanion), Console::start(Kind::Companion));
+    connect(&t, &brick, "Brick").await;
+    brick.put("saves/Quest (USA).srm", tortos_save(b"level 7"));
+    backup_saves(t.handle(), t.state(), vec![id]).await.unwrap();
+    let backup = list_save_backups(t.state(), id).unwrap()[0].id;
+
+    connect(&t, &old, "Old companion").await;
+    assert!(plan_transfer(t.state(), backup, false).await.err().unwrap().starts_with("Update the Retro Library Companion"));
+
+    // An automatic state appeared after the list was shown.
+    connect(&t, &duo, "Duo").await;
+    let plan = plan_transfer(t.state(), backup, false).await.unwrap().plan;
+    let writes: Vec<String> = plan.writes.iter().map(|w| w.shown.clone()).collect();
+    duo.put(&format!("states/{GBA}/Quest (USA).state.auto"), "new");
+    let r = apply_transfer(t.state(), backup, false, writes, plan.remove).await;
+    assert!(r.err().unwrap().contains("have changed"));
+    assert_eq!((old.changes(), duo.changes()), (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imports_play_time() {
+    let (t, lib) = (TestApp::new(), TempDir::new());
+    lib.put("snes/Chrono.sfc", "rom");
+    scan(&t, &lib).await;
+    let c = Console::start(Kind::TortOs);
+    connect(&t, &c, "Brick").await;
+    std::fs::create_dir_all(c.card.path().join("states")).unwrap();
+    let src = rusqlite::Connection::open(c.card.path().join("states/library.db")).unwrap();
+    src.execute_batch(
+        "CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT);
+         INSERT INTO settings VALUES('sess.100.1.SFC\t/mnt/SDCARD/Roms/SNES/Chrono.sfc','60\tquit');
+         INSERT INTO settings VALUES('sess.200.2.SFC\t/mnt/SDCARD/Roms/SNES/Chrono.sfc','120\tquit');
+         INSERT INTO settings VALUES('sess.300.3.GBA\t/mnt/SDCARD/Roms/Game Boy Advance/X.gba','5\tquit');",
+    )
+    .unwrap();
+    drop(src);
+    for _ in 0..2 {
+        let r = import_stats(t.state()).await.unwrap();
+        assert_eq!((r.sessions, r.matched, r.unmatched_roms), (3, 2, vec!["X.gba".to_string()]));
+        let g = t.game("Chrono.sfc");
+        assert_eq!((g.play_seconds, g.play_sessions, g.last_played), (180, 2, Some(200)));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn adds_android_games() {
+    let (t, lib, _) = gba_app().await;
+    let (duo, brick) = (Console::start(Kind::Companion), Console::start(Kind::TortOs));
+    let dev = connect(&t, &duo, "Duo").await;
+    let apps = console_apps(t.state()).await.unwrap();
+    assert_eq!(apps.iter().map(|a| (a.app.label.as_str(), a.app.game, a.in_library)).collect::<Vec<_>>(), [("Pocket Game", true, false), ("Mail", false, false)]);
+    assert_eq!(import_console_apps(t.state(), vec!["com.game".into()]).await.unwrap(), 1);
+    assert_eq!(import_console_apps(t.state(), vec!["com.game".into()]).await.unwrap(), 0, "only once");
+    assert!(console_apps(t.state()).await.unwrap()[0].in_library);
+    let g = t.game("com.game");
+    assert_eq!((g.title.as_str(), g.system.as_deref(), &g.devices[..]), ("Pocket Game", Some("Android"), &[dev][..]));
+    let cover = PathBuf::from(g.cover.unwrap());
+    assert!(cover.starts_with(t.data.path()));
+    assert_eq!(std::fs::read(cover).unwrap(), ICON);
+    // It is not a file in the library folders: neither a scan nor a refresh drops it.
+    assert_eq!(scan(&t, &lib).await.missing, 0);
+    console_refresh(t.state()).await.unwrap();
+    assert_eq!(t.game("com.game").devices, [dev]);
+    connect(&t, &brick, "Brick").await;
+    assert!(console_apps(t.state()).await.is_err(), "TortOS has no Android apps");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn never_deletes_outside_the_data_folder() {
+    let (t, _lib, id) = gba_app().await;
+    let outside = TempDir::new();
+    outside.put("saves/x.srm", "precious");
+    t.state().db.lock().unwrap()
+        .execute("INSERT INTO save_backups(game_id, device_id, created_at, dir, files, bytes, note) VALUES(?1, NULL, 1, ?2, 'saves/x.srm', 1, '')",
+            rusqlite::params![id, outside.path().to_string_lossy()])
+        .unwrap();
+    let b = list_save_backups(t.state(), id).unwrap()[0].id;
+    delete_save_backup(t.state(), b).unwrap();
+    assert!(list_save_backups(t.state(), id).unwrap().is_empty());
+    assert_eq!(outside.files(), ["saves/x.srm"]);
+}
+
+#[test]
+fn covers_are_copied_into_the_library() {
+    let t = TestApp::new();
+    let src = TempDir::new();
+    let pic = src.put("box.JPG", "picture");
+    t.state().db.lock().unwrap().execute("INSERT INTO games(path,file_name,title,system,added_at) VALUES('p','p','p','SNES',0)", []).unwrap();
+    let g = set_cover(t.state(), 1, pic.to_string_lossy().to_string()).unwrap();
+    let copy = PathBuf::from(g.cover.unwrap());
+    assert!(copy.starts_with(t.data.path().join("covers")) && copy.extension().unwrap() == "jpg");
+    assert!(set_cover(t.state(), 1, String::new()).unwrap().cover.is_none());
+    assert!(pic.exists());
+}

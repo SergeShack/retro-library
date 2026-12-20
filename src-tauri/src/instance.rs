@@ -92,3 +92,37 @@ pub fn show_window_of(pid: u32) {
 
 #[cfg(not(windows))]
 pub fn show_window_of(_pid: u32) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TempDir;
+
+    #[test]
+    fn one_app_per_library() {
+        let (a, b) = (TempDir::new(), TempDir::new());
+        let first = claim(a.path()).ok().expect("free library");
+        assert_eq!(claim(a.path()).err(), Some(std::process::id()));
+        assert!(claim(b.path()).is_ok(), "another library can be open at the same time");
+        drop(first);
+        assert!(claim(a.path()).is_ok(), "free again once the app is closed");
+    }
+
+    #[test]
+    fn data_folder_choice() {
+        let t = TempDir::new();
+        let (exe, custom, app_data) = (t.path().join("exe"), t.path().join("custom"), t.path().join("appdata"));
+        let pick = |var: Option<PathBuf>, exe: &Path| data_dir(var, Some(exe), || app_data.clone());
+        assert_eq!(pick(None, &exe).unwrap(), exe.join("RetroLibraryData"));
+        assert_eq!(pick(Some("".into()), &exe).unwrap(), exe.join("RetroLibraryData"));
+        let other = t.path().join("exe2");
+        assert_eq!(pick(Some(custom.clone()), &other).unwrap(), custom);
+        assert!(!other.exists(), "the folder next to the exe is not even created");
+        // A bad value must never fall back to the real library.
+        assert!(pick(Some("relative".into()), &other).is_err());
+        std::fs::write(t.path().join("file"), b"").unwrap();
+        assert!(pick(Some(t.path().join("file").join("x")), &other).is_err());
+        assert!(!other.exists());
+        assert_eq!(pick(None, &t.path().join("file")).unwrap(), app_data);
+    }
+}

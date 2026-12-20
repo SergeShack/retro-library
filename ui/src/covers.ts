@@ -17,7 +17,7 @@ export const enhanceOn = (): boolean => state.settings.enhance_covers !== "0";
 
 // Luminance histogram -> CSS filter. brightness(b) contrast(c) with these values is exactly
 // (v - lo) / (hi - lo).
-function levelsFilter(hist: number[]): string {
+export function levelsFilter(hist: number[]): string {
   const total = hist.reduce((a, b) => a + b, 0);
   if (!total) return "";
   const at = (share: number): number => {

@@ -1,0 +1,77 @@
+package app.retrolibrary.companion
+
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class VirtualFsTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private fun put(path: String, body: String = "x"): File = File(tmp.root, path).apply { parentFile!!.mkdirs(); writeText(body) }
+    private fun fs(drastic: Boolean = false) = VirtualFs(VirtualFs.Config(
+        File(tmp.root, "ROMs"), File(tmp.root, "RA/saves"), File(tmp.root, "RA/states"), File(tmp.root, "RA/system"),
+        if (drastic) File(tmp.root, "DraStic").apply { mkdirs() } else null))
+    private fun rel(f: File?) = f?.relativeTo(tmp.root)?.invariantSeparatorsPath
+    private fun VirtualFs.names(path: String) = list(path)?.map { it.name }
+
+    @Test fun launcherFolderNames() {
+        put("ROMs/MegaDrive/Sonic.md"); put("ROMs/psx/Epic.cue"); put("ROMs/sfc/Chrono.sfc"); put("ROMs/screenshots/a.png")
+        val f = fs()
+        assertEquals(listOf("Genesis", "SNES", "PlayStation"), f.names("roms"))
+        assertEquals(listOf("roms", "saves", "states", "bios"), f.names(""))
+        assertEquals("ROMs/MegaDrive/Sonic.md", rel(f.real("roms/Genesis/Sonic.md")))
+        assertEquals("roms/Genesis/Sonic.md", f.list("roms/Genesis")!!.single().path)
+        assertEquals("ROMs/MegaDrive/Sonic.md", rel(f.real("roms/genesis/Sonic.md")))
+        assertNull(f.list("roms/Saturn"))
+        // A system without a folder gets the launcher's name for it, and only when writing.
+        assertFalse(File(tmp.root, "ROMs/gba").exists())
+        assertEquals("ROMs/gba/Quest.gba", rel(f.real("roms/Game Boy Advance/Quest.gba", forWrite = true)))
+    }
+
+    @Test fun savesOfOneSystemOnly() {
+        put("ROMs/snes/Chrono.sfc"); put("ROMs/gb/Tetris.gb")
+        put("RA/saves/Snes9x/Chrono.srm"); put("RA/saves/Gambatte/Tetris.srm"); put("RA/saves/Chrono 2.srm"); put("RA/saves/Snes9x/Chrono.srm.part")
+        put("RA/states/Snes9x/Chrono.state"); put("RA/states/Snes9x/Chrono.state1.png"); put("RA/states/Snes9x/Chrono.state.auto"); put("RA/states/Snes9x/Chrono.txt")
+        val f = fs()
+        assertEquals(listOf("Chrono.srm"), f.names("saves/SNES"))
+        assertEquals(listOf("Chrono.state", "Chrono.state.auto", "Chrono.state1.png"), f.names("states/SNES"))
+        assertEquals(listOf("Tetris.srm"), f.names("saves/Game Boy"))
+        assertEquals(emptyList<String>(), f.names("states/Game Boy"))
+    }
+
+    @Test fun dsSavesComeFromDraStic() {
+        put("ROMs/nds/Pocket.nds"); put("RA/saves/Pocket.srm")
+        assertEquals(listOf("Pocket.srm"), fs().names("saves/NDS"))
+        put("DraStic/backup/Pocket.dsv"); put("DraStic/backup/Other.dsv"); put("DraStic/savestates/Pocket_0.dss"); put("DraStic/savestates/Pocket_x.txt")
+        val f = fs(drastic = true)
+        assertEquals(listOf("Pocket.dsv"), f.names("saves/NDS"))
+        assertTrue(f.names("states/NDS")!!.contains("Pocket_0.dss"))
+        assertEquals("DraStic/backup/Pocket.dsv", rel(f.real("saves/NDS/Pocket.dsv")))
+    }
+
+    @Test fun sameGameNameOnTwoSystems() {
+        put("ROMs/gb/Tetris.gb"); put("ROMs/nes/Tetris.nes"); put("ROMs/nes/Mario.nes"); put("ROMs/gb/Kirby.gb")
+        put("RA/saves/Gambatte/Kirby.srm"); put("RA/saves/FCEUmm/Mario.srm")
+        put("RA/saves/Gambatte/Tetris.srm", "game boy").setLastModified(2_000_000)
+        put("RA/saves/FCEUmm/Tetris.srm", "nes").setLastModified(3_000_000)
+        val f = fs()
+        assertEquals("nes", f.real("saves/NES/Tetris.srm")!!.readText())
+        assertEquals("game boy", f.real("saves/Game Boy/Tetris.srm")!!.readText())
+        assertEquals("RA/saves/Gambatte/Tetris.srm", rel(f.places("saves", "Game Boy", "Tetris").first.single().file))
+        assertEquals("RA/saves/FCEUmm/Tetris.srm", rel(f.places("saves", "NES", "Tetris").first.single().file))
+    }
+
+    @Test fun deleteRules() {
+        put("ROMs/snes/Chrono.sfc"); put("RA/saves/Snes9x/Chrono.srm")
+        val f = fs()
+        assertEquals(VirtualFs.Del.REFUSED, f.delete("roms"))
+        assertEquals(VirtualFs.Del.REFUSED, f.delete("saves/SNES"))
+        assertEquals(VirtualFs.Del.NOT_EMPTY, f.delete("roms/SNES"))
+        assertEquals(VirtualFs.Del.MISSING, f.delete("roms/SNES/none.sfc"))
+        assertEquals(VirtualFs.Del.OK, f.delete("saves/SNES/Chrono.srm"))
+        assertEquals(VirtualFs.Del.OK, f.delete("roms/SNES/Chrono.sfc"))
+        assertThrows(VirtualFs.BadPath::class.java) { f.delete("roms/../x") }
+    }
+}

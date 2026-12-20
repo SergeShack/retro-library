@@ -30,7 +30,10 @@ const SORTS: Record<SortKey, (a: Game, b: Game) => number> = {
   recent: (a, b) => (b.last_played ?? 0) - (a.last_played ?? 0),
   added: (a, b) => b.added_at - a.added_at || b.id - a.id,
 };
-export const isSortKey = (s: string): s is SortKey => s in SORTS;
+export const isSortKey = (s: string): s is SortKey => Object.hasOwn(SORTS, s);
+
+/** The games the filter and the search let through, sorted. */
+export const visibleGames = (): Game[] => state.games.filter(matchesFilter).sort(SORTS[state.sort]);
 
 function card(g: Game, games: Game[]): HTMLElement {
   const sys = sysByFolder(g.system);
@@ -53,7 +56,7 @@ function card(g: Game, games: Game[]): HTMLElement {
 }
 
 export function renderGrid(): void {
-  const games = state.games.filter(matchesFilter).sort(SORTS[state.sort]);
+  const games = visibleGames();
   $("#empty").hidden = state.games.length > 0;
   $("#grid").hidden = state.games.length === 0;
   $("#count").textContent = state.games.length ? `${games.length} games` : "";
