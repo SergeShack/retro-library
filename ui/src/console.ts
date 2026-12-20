@@ -14,7 +14,7 @@ export function setConsole(info: ConsoleInfo | null): void {
   state.console = info;
   const pill = $("#btn-console");
   pill.className = "console-pill " + (info ? "on" : "off");
-  pill.textContent = info ? `● ${info.device.name}` : "● Console";
+  pill.textContent = info ? `● ${info.device.name}` : "● Console sync";
   $("#console-off").hidden = !!info;
   $("#console-on").hidden = !info;
   if (info) {

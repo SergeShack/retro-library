@@ -160,6 +160,7 @@ describe("console", () => {
     const app = await startApp(library(), {
       send_to_console: ({ ids }) => new Promise((r) => { finish = () => r(ids.map((id) => ({ id, title: "Zelda", ok: true, error: null, note: "Now install it in Azahar" }))); }),
       remove_from_console: () => ({ removed: 1, files: 1, errors: [] }),
+      console_disconnect: () => null,
     }, "Delete");
     await connect();
     expect(app.sent("console_connect")).toEqual([{ deviceId: 1, name: "", host: "10.0.0.5", pin: "1234" }]);
@@ -175,6 +176,8 @@ describe("console", () => {
     expect($("#toasts").textContent).toContain('"Zelda": Now install it in Azahar');
     await click("#details button.danger");
     expect(app.sent("remove_from_console")).toEqual([{ ids: [1] }]);
+    await click("#c-disconnect");
+    expect($("#btn-console").textContent).toBe("● Console sync");
   });
 
   it("asks for the PIN and shows why a login failed", async () => {
