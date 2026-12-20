@@ -3,7 +3,7 @@
 use crate::systems::{self, System};
 use rusqlite::{params, Connection};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -24,21 +24,35 @@ const SKIP_DIRS: &[&str] = &["imgs", "images", "media", "boxart", "covers", "sna
 const COVER_DIRS: &[&str] = &[".media", "Imgs", "imgs", "images", "boxart", "covers", "media"];
 const COVER_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp"];
 
-/// "Contra (USA) [!]" -> "Contra"
-/// Redump ships "Game (USA)_mixed.cue" next to "Game (USA).cue"; the suffix is
-/// not part of the name.
-pub fn strip_mixed(stem: &str) -> &str {
-    let t = stem.trim_end();
-    for suf in ["_mixed", " (mixed)", " mixed"] {
-        if t.len() > suf.len() && t[t.len() - suf.len()..].eq_ignore_ascii_case(suf) {
-            return t[..t.len() - suf.len()].trim_end();
+/// What people and tools add to a file name that is not part of the game's name:
+/// "Game (USA)_mixed", "Game (USA)_track01", "Game_patched", "Game_v1.1", "Game - Copy".
+pub fn strip_suffixes(stem: &str) -> &str {
+    const WORDS: &[&str] = &["_mixed", " (mixed)", " mixed", "_fixed", " (fixed)", "_patched", " (patched)", " - copy", "_copy"];
+    const NUMBERED: &[&str] = &["_track", "_track ", "_track_", " (track ", "_v"];
+    let cut = |t: &str, end: &str| {
+        let at = t.len().checked_sub(end.len()).filter(|at| *at > 0)?;
+        t.get(at..)?.eq_ignore_ascii_case(end).then_some(at)
+    };
+    let mut t = stem.trim_end();
+    loop {
+        let plain = t.trim_end_matches('_');
+        let number = plain.strip_suffix(')').unwrap_or(plain);
+        let before = number.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        let at = WORDS.iter().find_map(|w| cut(plain, w)).or_else(|| {
+            let numbered = before.len() < number.len();
+            NUMBERED.iter().filter(|w| numbered && w.contains('(') == (number.len() < plain.len())).find_map(|w| cut(before, w))
+        });
+        match at {
+            Some(at) => t = plain[..at].trim_end(),
+            None if plain.is_empty() => return t,
+            None => return plain,
         }
     }
-    t
 }
 
+/// "Contra (USA) [!]" -> "Contra"
 pub fn clean_title(stem: &str) -> String {
-    let stem = strip_mixed(stem);
+    let stem = strip_suffixes(stem);
     let mut out = String::new();
     let mut depth = 0i32;
     for c in stem.chars() {
@@ -228,6 +242,11 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
         rows.collect::<rusqlite::Result<_>>()?
     };
     let known: HashSet<&str> = existing.iter().map(|(_, p)| p.as_str()).collect();
+    // Folder and name of the games whose file is gone: one of them may be back under another name.
+    let name_key = |p: &Path| Some((p.parent()?.to_path_buf(), strip_suffixes(&p.file_stem()?.to_string_lossy()).to_lowercase()));
+    let mut gone: HashMap<(PathBuf, String), i64> =
+        existing.iter().filter(|(_, p)| !Path::new(p).exists()).filter_map(|(id, p)| Some((name_key(Path::new(p))?, *id))).collect();
+    let mut renamed: HashSet<i64> = HashSet::new();
     {
         let mut ins = tx.prepare(
             "INSERT INTO games(path, file_name, title, system, size, cover, added_at, title_id, encrypted)
@@ -311,8 +330,15 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
                     crate::saves::PSP => (crate::psp::read(path), false),
                     _ => (None, false),
                 };
+                // "Game.cue" replaced by "Game_mixed.cue" or "Game.chd" is the same game: keep its cover, rating, saves.
+                let mut is_new = !known.contains(p.as_str());
+                if let Some(id) = name_key(path).filter(|_| is_new).and_then(|k| gone.remove(&k)) {
+                    tx.execute("UPDATE games SET path=?2, file_name=?3 WHERE id=?1", params![id, p, file_name])?;
+                    renamed.insert(id);
+                    is_new = false;
+                }
                 ins.execute(params![p, file_name, clean_title(&stem), c.sys.folder, c.size, cover, now, title_id, encrypted])?;
-                if !known.contains(p.as_str()) {
+                if is_new {
                     res.added += 1;
                 }
                 seen.insert(p);
@@ -324,7 +350,7 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
     // Games that weren't found this time.
     let offline: Vec<&Path> = roots.iter().filter(|r| !r.is_dir()).map(|r| r.as_path()).collect();
     for (id, path) in &existing {
-        if seen.contains(path) || offline.iter().any(|r| Path::new(path).starts_with(r)) {
+        if seen.contains(path) || renamed.contains(id) || offline.iter().any(|r| Path::new(path).starts_with(r)) {
             continue;
         }
         // Deleted, moved, its folder dropped from the library, or no longer counted
@@ -334,7 +360,8 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
             "DELETE FROM games WHERE id=?1 AND rating=0 AND status='not_played' AND notes=''
                AND id NOT IN (SELECT game_id FROM game_tags)
                AND id NOT IN (SELECT game_id FROM game_devices)
-               AND id NOT IN (SELECT game_id FROM play_sessions WHERE game_id IS NOT NULL)",
+               AND id NOT IN (SELECT game_id FROM play_sessions WHERE game_id IS NOT NULL)
+               AND id NOT IN (SELECT game_id FROM save_backups WHERE game_id IS NOT NULL)",
             [id],
         )?;
         if removed > 0 {
@@ -359,7 +386,36 @@ mod tests {
         assert_eq!(clean_title("Final_Fantasy_VI (Japan) (Rev 1)"), "Final Fantasy VI");
         assert_eq!(clean_title("(prototype)"), "(prototype)");
         assert_eq!(clean_title("Road Rash (USA)_mixed"), "Road Rash");
-        assert_eq!(strip_mixed("Road Rash (USA)_mixed"), "Road Rash (USA)");
+        for s in ["_mixed", "_MIXED", " (mixed)", "_fixed", "_patched", " - Copy", "_track01", "_Track 1", " (Track 1)", "_v1.1", "_", "_patched_mixed"] {
+            assert_eq!(strip_suffixes(&format!("Road Rash (USA){s}")), "Road Rash (USA)", "{s}");
+        }
+        for s in ["Road Rash (USA)", "NiGHTS into Dreams...", "Panzer Dragoon II", "Virtua Fighter 2", "Road Rash (USA) (Disc 1)", "Race Track 2", "_mixed", "__", "", "\u{e9}\u{e9}\u{e9}\u{e9}"] {
+            assert_eq!(strip_suffixes(s), s);
+        }
+    }
+
+    #[test]
+    fn a_renamed_game_keeps_its_data() {
+        let t = crate::testing::TempDir::new();
+        let dir = t.path().join("Saturn/Alien Trilogy (USA)");
+        fs::create_dir_all(&dir).unwrap();
+        for f in ["Alien Trilogy (USA).cue", "Alien Trilogy (USA)_mixed.cue", "Croc (USA) (Disc 1).cue"] {
+            fs::write(dir.join(f), b"x").unwrap();
+        }
+        let mut c = crate::db::open(Path::new(":memory:")).unwrap();
+        let roots = [t.path().to_path_buf()];
+        assert_eq!(scan(&mut c, &roots).unwrap().added, 2);
+        c.execute("UPDATE games SET cover='c.png', scraped_at=1", []).unwrap();
+        let id = |c: &Connection, f: &str| c.query_row("SELECT id FROM games WHERE file_name=?1", [f], |r| r.get::<_, i64>(0)).unwrap();
+        let old = id(&c, "Alien Trilogy (USA).cue");
+
+        fs::remove_file(dir.join("Alien Trilogy (USA).cue")).unwrap();
+        fs::rename(dir.join("Croc (USA) (Disc 1).cue"), dir.join("Croc (USA) (Disc 2).cue")).unwrap();
+        let r = scan(&mut c, &roots).unwrap();
+        assert_eq!((r.found, r.added, r.removed, r.missing), (2, 1, 1, 0), "another disc is another game");
+        assert_eq!(id(&c, "Alien Trilogy (USA)_mixed.cue"), old);
+        let g = crate::db::list_games(&c).unwrap().into_iter().find(|g| g.id == old).unwrap();
+        assert_eq!((g.cover.as_deref(), g.title.as_str(), g.missing), (Some("c.png"), "Alien Trilogy", false));
     }
 
     #[test]

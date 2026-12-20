@@ -573,7 +573,7 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     for (done, g) in games.iter().enumerate() {
         let _ = app.emit("scrape-progress", ScrapeProgress { done, total: res.total, title: g.title.clone(), game_id: None, cover: false, meta: false });
         let stem = Path::new(&g.file_name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let base = scan::strip_mixed(&stem).to_string();
+        let base = scan::strip_suffixes(&stem).to_string();
         let remotes = scrape::catalogs(g.system.as_deref().unwrap_or(""));
         let serial = match g.system.as_deref() {
             Some(saves::PSP) => g.title_id.clone(),
