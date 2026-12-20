@@ -67,6 +67,7 @@ class MainActivity : Activity() {
             Triple("bios", "RetroArch system / BIOS", cfg.biosDir),
             Triple("drastic", "DraStic (Nintendo DS saves)", cfg.drasticDir ?: File("")),
             Triple("azahar", "Azahar (Nintendo 3DS saves)", cfg.azaharDir ?: File("")),
+            Triple("psp", "PPSSPP (its PSP folder)", cfg.pspDir ?: File("")),
         )) {
             val l = caption(name)
             fieldLabels[key] = l to name
@@ -193,6 +194,7 @@ class MainActivity : Activity() {
             File(fields["bios"]!!.text.toString().trim()),
             fields["drastic"]!!.text.toString().trim().takeIf { it.isNotEmpty() }?.let { File(it) },
             azaharDir = fields["azahar"]!!.text.toString().trim().takeIf { it.isNotEmpty() }?.let { File(it) },
+            pspDir = fields["psp"]!!.text.toString().trim().takeIf { it.isNotEmpty() }?.let { File(it) },
         ))
         ServerService.addLog("Folders saved")
         restartIfRunning()
@@ -207,6 +209,7 @@ class MainActivity : Activity() {
         fields["bios"]!!.setText(c.biosDir.absolutePath)
         fields["drastic"]!!.setText(c.drasticDir?.absolutePath ?: "")
         fields["azahar"]!!.setText(c.azaharDir?.absolutePath ?: "")
+        fields["psp"]!!.setText(c.pspDir?.absolutePath ?: "")
         ServerService.addLog("Folders detected again")
         restartIfRunning()
     }
@@ -224,7 +227,7 @@ class MainActivity : Activity() {
             val (l, name) = fieldLabels[key]!!
             // DraStic is optional: no warning without it.
             val dir = e.text.toString().trim()
-            val found = key == "drastic" || File(dir).isDirectory || (key == "azahar" && dir.isEmpty())
+            val found = key == "drastic" || File(dir).isDirectory || (key in listOf("azahar", "psp") && dir.isEmpty())
             l.text = if (found) name else "$name: not found"
             l.setTextColor(if (found) Ui.LABEL else Ui.ERR)
         }

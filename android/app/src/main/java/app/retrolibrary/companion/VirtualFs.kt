@@ -12,6 +12,7 @@ import java.io.File
  *   bios/...             -> RetroArch system folder
  *   saves/3DS/<title id>/... -> Azahar: sdmc/Nintendo 3DS/<id0>/<id1>/title/<high>/<low>/data/...
  *   states/3DS/<title id>.<slot>.cst -> Azahar's states folder
+ *   saves/PSP/<disc id><name>/... -> PPSSPP: PSP/SAVEDATA/..., states/PSP/<disc id>_... -> PSP/PPSSPP_STATE
  *
  * Pure JVM on purpose: it is unit-tested on a desktop JVM.
  */
@@ -25,6 +26,8 @@ class VirtualFs(private val cfg: Config) {
         val gbaDs: Boolean = false,
         /** Azahar's user folder, the one with sdmc inside (Nintendo 3DS saves). */
         val azaharDir: File? = null,
+        /** PPSSPP's PSP folder, the one with SAVEDATA inside. */
+        val pspDir: File? = null,
     )
 
     data class Entry(val name: String, val path: String, val dir: Boolean, val size: Long, val mtime: Long = 0)
@@ -59,12 +62,28 @@ class VirtualFs(private val cfg: Config) {
             "Game Boy Advance" to listOf("gba", "gameboyadvance"),
             "NDS" to listOf("nds", "ds", "nintendods"),
             "3DS" to listOf("3ds", "n3ds", "nintendo3ds"),
+            "PSP" to listOf("psp", "playstationportable"),
         )
 
         private const val N3DS = "3DS"
+        private const val PSP = "PSP"
+        /** Their emulators keep saves by the game's id; RetroArch has nothing of theirs. */
+        private val BY_ID = setOf(N3DS, PSP)
+        private val PSP_SAVE = Regex("[A-Z]{4}\\d{5}.*")
+        private val PSP_STATE = Regex("[A-Z]{4}\\d{5}_[^_]*_\\d+\\.(ppst|jpg)")
         private val TITLE = Regex("0004[0-9A-Fa-f]{12}")
         private val CST = Regex("0004[0-9A-Fa-f]{12}\\.\\d\\d\\.cst")
         private val ID = Regex("[0-9A-Fa-f]{32}")
+
+        private fun isMemstick(d: File) = File(d, "SAVEDATA").isDirectory || File(d, "PPSSPP_STATE").isDirectory
+
+        private fun dirs(f: File) = f.listFiles()?.filter { it.isDirectory && it.name != "Android" && !it.name.startsWith(".") } ?: emptyList()
+
+        /** PPSSPP makes a PSP folder inside whatever folder it was given: /PSP, /Games/psp/PSP... The one used last wins. */
+        fun findPsp(storages: List<File>): File? =
+            storages.flatMap { dirs(it) }.flatMap { listOf(it) + dirs(it) }
+                .flatMap { listOfNotNull(it.takeIf { d -> d.name.equals(PSP, true) }, File(it, PSP)) }
+                .filter { isMemstick(it) }.maxByOrNull { File(it, "SYSTEM/ppsspp.ini").lastModified() }
 
         private fun hasSdmc(d: File) = File(d, "sdmc/Nintendo 3DS").isDirectory
 
@@ -73,7 +92,6 @@ class VirtualFs(private val cfg: Config) {
          * Looks at the top of each storage and one folder deeper; the one used last wins.
          */
         fun findAzahar(storages: List<File>): File? {
-            fun dirs(f: File) = f.listFiles()?.filter { it.isDirectory && it.name != "Android" && !it.name.startsWith(".") } ?: emptyList()
             return storages.flatMap { dirs(it) }.flatMap { listOf(it) + dirs(it) }.filter { hasSdmc(it) }
                 .maxByOrNull { File(it, "log/azahar_log.txt").lastModified() }
         }
@@ -91,7 +109,8 @@ class VirtualFs(private val cfg: Config) {
 
     /** Existing ROM folder of a system, or null. */
     fun romDir(system: String): File? {
-        val names = (cfg.romsRoot.listFiles() ?: return null).filter { it.isDirectory }
+        // PPSSPP's own PSP folder can lie right in the ROMs folder; it holds no games.
+        val names = (cfg.romsRoot.listFiles() ?: return null).filter { it.isDirectory && !(system == PSP && isMemstick(it)) }
         for (alias in ALIASES[system] ?: listOf(system)) {
             names.firstOrNull { it.name.equals(alias, ignoreCase = true) }?.let { return it }
         }
@@ -99,7 +118,7 @@ class VirtualFs(private val cfg: Config) {
     }
 
     private fun romDirForWrite(system: String): File =
-        romDir(system) ?: File(cfg.romsRoot, (ALIASES[system] ?: listOf(system)).first()).also { it.mkdirs() }
+        romDir(system) ?: File(cfg.romsRoot, (ALIASES[system] ?: listOf(system)).first { !isMemstick(File(cfg.romsRoot, it)) }).also { it.mkdirs() }
 
     private fun systemsWithRoms(): List<String> = ALIASES.keys.filter { romDir(it) != null }
 
@@ -152,7 +171,7 @@ class VirtualFs(private val cfg: Config) {
      */
     private fun withoutOthers(kind: String, sys: String, files: List<File>): List<File> {
         if (files.isEmpty() || usesDrastic(sys)) return files
-        val others = systemsWithRoms().filter { it != sys && it != N3DS && !usesDrastic(it) }.flatMapTo(HashSet()) { romStems(it) }
+        val others = systemsWithRoms().filter { it != sys && it !in BY_ID && !usesDrastic(it) }.flatMapTo(HashSet()) { romStems(it) }
         val shared = files.filter { owns(kind, it.name, others) }.toSet()
         if (shared.isEmpty()) return files
         val own = romStems(sys)
@@ -179,6 +198,31 @@ class VirtualFs(private val cfg: Config) {
 
     private fun titleData(id: String): File? =
         if (!TITLE.matches(id)) null else titles()?.let { File(child(child(it, id.take(8)), id.drop(8)), "data") }
+
+    private fun memstick(): File? = cfg.pspDir?.takeIf { isMemstick(it) }
+
+    private fun hasApp(sys: String) = if (sys == PSP) memstick() != null else azahar() != null
+
+    /** saves/PSP/<save folder>/<file> and states/PSP/<file>; null for anything else of PPSSPP's. */
+    private fun realPsp(s: List<String>): File? {
+        val root = memstick() ?: return null
+        return if (s[0] == "saves") (if (s.size < 4 || !PSP_SAVE.matches(s[2])) null else s.drop(2).fold(File(root, "SAVEDATA")) { f, p -> File(f, p) })
+        else if (s.size == 3 && PSP_STATE.matches(s[2])) File(root, "PPSSPP_STATE/${s[2]}")
+        else null
+    }
+
+    private fun listPsp(s: List<String>): List<Entry>? {
+        val root = memstick() ?: return null
+        val states = s[0] == "states"
+        val top = s.size == 2
+        if (!top && (states || !PSP_SAVE.matches(s[2]))) return null
+        val d = if (states) File(root, "PPSSPP_STATE") else s.drop(2).fold(File(root, "SAVEDATA")) { f, p -> File(f, p) }
+        if (!d.isDirectory) return if (top) emptyList() else null
+        return (d.listFiles() ?: return emptyList())
+            .filter { if (top) it.isDirectory != states && (if (states) PSP_STATE else PSP_SAVE).matches(it.name) else !it.name.endsWith(".part") }
+            .sortedBy { it.name.lowercase() }
+            .map { Entry(it.name, "${s.joinToString("/")}/${it.name}", it.isDirectory, if (it.isFile) it.length() else 0, it.lastModified() / 1000) }
+    }
 
     /** Real file for saves/3DS/... and states/3DS/...; null for the folders above a title's files and for foreign names. */
     private fun real3ds(s: List<String>): File? =
@@ -242,6 +286,11 @@ class VirtualFs(private val cfg: Config) {
     fun places(kind: String, system: String, stem: String): Pair<List<Place>, String?> {
         val sys = systemOf(system) ?: return emptyList<Place>() to "unknown system"
         segments(stem).let { if (it.size != 1) throw BadPath("bad name") }
+        if (sys == PSP) { // the "stem" is a disc id
+            val root = memstick() ?: return emptyList<Place>() to "PPSSPP's folder was not found on the handheld. Play something in PPSSPP once, then check the PPSSPP folder " +
+                "in the companion app: it is called PSP, with a SAVEDATA folder inside."
+            return listOf(Place(stem, "PPSSPP", File(root, if (kind == "saves") "SAVEDATA" else "PPSSPP_STATE/$stem"))) to null
+        }
         if (sys == N3DS) { // the "stem" is a title id
             val root = azahar() ?: return emptyList<Place>() to "Azahar's folder was not found on the handheld. Start Azahar once, then check the Azahar folder " +
                 "in the companion app: it is the one you chose in Azahar, with an sdmc folder inside."
@@ -279,7 +328,7 @@ class VirtualFs(private val cfg: Config) {
                 }
             }
             "bios" -> s.drop(1).fold(cfg.biosDir) { f, p -> File(f, p) }
-            "saves", "states" -> if (s.size >= 2 && systemOf(s[1]) == N3DS) real3ds(s) else {
+            "saves", "states" -> if (s.size >= 2 && systemOf(s[1]) == N3DS) real3ds(s) else if (s.size >= 2 && systemOf(s[1]) == PSP) realPsp(s) else {
                 val root = raRoot(s[0], if (s.size >= 3) systemOf(s[1]) else null)
                 when {
                     s.size == 1 -> root
@@ -304,8 +353,9 @@ class VirtualFs(private val cfg: Config) {
         if (s.isEmpty()) return listOf("roms", "saves", "states", "bios").map { dir(it, it) }
         if (s[0] in listOf("saves", "states")) {
             val kind = s[0]
-            if (s.size == 1) return (systemsWithRoms() - N3DS + listOfNotNull(N3DS.takeIf { azahar() != null })).map { dir(it, "$kind/$it") }
+            if (s.size == 1) return (systemsWithRoms() - BY_ID + BY_ID.filter { hasApp(it) }).map { dir(it, "$kind/$it") }
             if (systemOf(s[1]) == N3DS) return list3ds(s)
+            if (systemOf(s[1]) == PSP) return listPsp(s)
             if (s.size == 2) {
                 val sys = systemOf(s[1]) ?: return null
                 val stems = romStems(sys)
@@ -332,6 +382,10 @@ class VirtualFs(private val cfg: Config) {
         if (s.isEmpty()) return true
         if (s[0] in listOf("saves", "states")) {
             if (s.size <= 2) return true // virtual
+            if (systemOf(s[1]) == PSP) {
+                val d = if (s[0] == "saves" && s.size == 3 && PSP_SAVE.matches(s[2])) memstick()?.let { File(it, "SAVEDATA/${s[2]}") } else realPsp(s)
+                return d != null && (d.isDirectory || d.mkdirs())
+            }
             if (systemOf(s[1]) == N3DS) return if (s[0] == "saves" && s.size == 3) titleData(s[2]) != null else real3ds(s)?.let { it.isDirectory || it.mkdirs() } ?: false
             raRoot(s[0], systemOf(s[1])).mkdirs(); return true
         }

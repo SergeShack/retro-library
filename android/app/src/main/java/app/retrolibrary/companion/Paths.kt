@@ -55,6 +55,7 @@ object Paths {
             drasticDir = File(Environment.getExternalStorageDirectory(), "DraStic"),
             gbaDs = File(Environment.getExternalStorageDirectory(), "GBA DS").isDirectory,
             azaharDir = VirtualFs.findAzahar(storageRoots(ctx)),
+            pspDir = VirtualFs.findPsp(storageRoots(ctx)),
         )
     }
 
@@ -63,7 +64,7 @@ object Paths {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         fun f(key: String, def: File) = p.getString(key, null)?.takeIf { it.isNotBlank() }?.let { File(it) } ?: def
         return VirtualFs.Config(f("roms", d.romsRoot), f("saves", d.savesDir), f("states", d.statesDir), f("bios", d.biosDir),
-            f("drastic", d.drasticDir!!), d.gbaDs, f("azahar", d.azaharDir ?: File("")))
+            f("drastic", d.drasticDir!!), d.gbaDs, f("azahar", d.azaharDir ?: File("")), f("psp", d.pspDir ?: File("")))
     }
 
     fun save(ctx: Context, c: VirtualFs.Config) {
@@ -74,6 +75,7 @@ object Paths {
             .putString("bios", c.biosDir.absolutePath)
             .putString("drastic", c.drasticDir?.absolutePath)
             .putString("azahar", c.azaharDir?.absolutePath)
+            .putString("psp", c.pspDir?.absolutePath)
             .apply()
     }
 
