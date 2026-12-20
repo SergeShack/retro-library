@@ -65,8 +65,11 @@ code { background: #0a0c0e; padding: 1px 5px; border-radius: 3px; color: var(--a
   border-bottom: 2px solid #0a0b0d; }
 .brand { font-family: var(--title); font-size: 20px; letter-spacing: 1.5px; margin-right: 10px; white-space: nowrap;
   color: var(--accent); text-shadow: 0 0 8px #ffb21e66, 0 1px 0 #000; }
-#search { width: 340px; }
+/* These two give way in a narrow window. */
+#search { width: 340px; min-width: 80px; }
+#sort { min-width: 90px; }
 .spacer { flex: 1; }
+.console-pill { white-space: nowrap; flex: none; }
 .console-pill.off { color: #b9bfc6; }
 .console-pill.on { color: var(--ok); text-shadow: 0 0 6px #5ee08a; }
 
@@ -115,7 +118,9 @@ code { background: #0a0c0e; padding: 1px 5px; border-radius: 3px; color: var(--a
 .cover .ph, .dcover .ph { display: flex; align-items: center; justify-content: center; padding: 10px; text-align: center;
   font: 15px var(--title); color: #fff; text-shadow: 0 1px 2px #000; }
 .card .meta { padding: 7px 9px 9px; }
-.card .t { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 0 #000; }
+/* Always the height of two lines, so the rows below line up. */
+.card .t { font-weight: 700; line-height: 1.25; height: 2.5em; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere; text-shadow: 0 1px 0 #000; }
 .card .s { font-size: 12px; color: #a7aeb7; display: flex; justify-content: space-between; gap: 6px; }
 .card .s .g { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card .badge { position: absolute; top: 6px; left: 6px; font-size: 11px; padding: 2px 7px; border-radius: 3px;

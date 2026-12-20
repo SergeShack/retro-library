@@ -41,7 +41,7 @@ function card(g: Game, games: Game[]): HTMLElement {
     class: "card" + (state.selected.has(g.id) ? " sel" : "") + (g.missing ? " missing" : ""),
     onclick: (e) => onCardClick(e, g, games),
     oncontextmenu: (e) => openGameMenu(e, g),
-    title: g.file_name,
+    title: `${g.title}\n${g.file_name}`,
   },
     el("div", { class: "art" },
       coverNode(g, "cover"),

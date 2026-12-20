@@ -26,6 +26,7 @@ describe("grid", () => {
     expect(titles()).toEqual(["Aladdin", "Metroid", "Pocket Game", "Zelda"]);
     expect($("#count").textContent).toBe("4 games");
     expect(cardOf("Zelda").textContent).toContain("✓ Beaten");
+    expect(cardOf("Zelda").getAttribute("title")).toBe(`Zelda\n${library()[0]!.file_name}`);
     expect(cardOf("Zelda").querySelector(".stars")?.textContent).toBe("★★★★");
     expect(cardOf("Aladdin").querySelector<HTMLImageElement>("img.fg")?.src).toMatch(/^http:\/\/cover\.localhost\/2\?/);
     expect(texts("#nav-systems a")).toEqual(["SNES2", "Game Boy Advance1", "Android1"]);
