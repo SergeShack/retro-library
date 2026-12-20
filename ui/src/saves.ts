@@ -27,11 +27,12 @@ export function savesBlock(g: Game, ids: number[]): HTMLElement {
 
 /**
  * Slot of a save-state preview, or null if the file is not one:
- * TortOS <rom>.<slot>.bmp, RetroArch <stem>.state<N>.png, DraStic <stem>_<N>.dss.bmp
+ * TortOS <rom>.<slot>.bmp, RetroArch <stem>.state<N>.png, DraStic <stem>_<N>.dss.bmp,
+ * PPSSPP <disc id>_<version>_<N>.jpg
  */
 export function shotLabel(path: string): string | null {
-  if (!path.startsWith("states/") || !/\.(bmp|png)$/.test(path)) return null;
-  const m = path.match(/\.state\.?(auto|\d*)\.png$/) ?? path.match(/_(\d+)\.dss\b.*$/) ?? path.match(/\.(auto|\d+)\.bmp$/);
+  if (!path.startsWith("states/") || !/\.(bmp|png|jpg)$/.test(path)) return null;
+  const m = path.match(/\.state\.?(auto|\d*)\.png$/) ?? path.match(/_(\d+)\.dss\b.*$/) ?? path.match(/\.(auto|\d+)\.bmp$/) ?? path.match(/_(\d+)\.jpg$/);
   return !m ? "State" : m[1] === "auto" ? "Auto" : `Slot ${m[1] || 0}`;
 }
 
@@ -63,8 +64,8 @@ async function loadBackups(g: Game, list: HTMLElement): Promise<void> {
   const count = (n: number, what: string) => n ? `${n} ${what}${n > 1 ? "s" : ""}` : "";
   list.replaceChildren(...rows.map((b, i) => {
     const what = [
-      // A Nintendo 3DS save is one folder of files.
-      count(new Set(b.files.filter((f) => f.startsWith("saves/")).map((f) => f.replace(/^(saves\/3DS\/[^/]+)\/.*/, "$1"))).size, "save"),
+      // A Nintendo 3DS or PSP save is a folder of files.
+      count(new Set(b.files.filter((f) => f.startsWith("saves/")).map((f) => f.replace(/^(saves\/(?:3DS|PSP)\/[^/]+)\/.*/, "$1"))).size, "save"),
       count(b.files.filter((f) => f.startsWith("states/") && !shotLabel(f)).length, "state"),
     ].filter(Boolean).join(", ");
     return el("div", { class: "save-item" }, el("div", { class: "save-row" + (i === 0 ? " latest" : "") },

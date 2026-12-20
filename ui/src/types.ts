@@ -68,7 +68,7 @@ export interface Game {
   players: string | null;
   description: string | null;
   scraped_at: number | null;
-  /** Nintendo 3DS only. */
+  /** Nintendo 3DS title id or PSP disc id. */
   title_id: string | null;
   encrypted: boolean;
 }

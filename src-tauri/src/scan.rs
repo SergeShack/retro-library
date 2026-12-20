@@ -306,8 +306,11 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
                 if cover.is_some() {
                     res.covers += 1;
                 }
-                let t = if c.sys.folder == crate::saves::N3DS { crate::titles::read(path) } else { None };
-                let (title_id, encrypted) = t.map_or((None, false), |t| (Some(t.id), t.encrypted));
+                let (title_id, encrypted) = match c.sys.folder {
+                    crate::saves::N3DS => crate::titles::read(path).map_or((None, false), |t| (Some(t.id), t.encrypted)),
+                    crate::saves::PSP => (crate::psp::read(path), false),
+                    _ => (None, false),
+                };
                 ins.execute(params![p, file_name, clean_title(&stem), c.sys.folder, c.size, cover, now, title_id, encrypted])?;
                 if !known.contains(p.as_str()) {
                     res.added += 1;
@@ -396,11 +399,12 @@ mod tests {
         fs::write(tmp.join("xbox/KOTOR/kotor.mds"), b"x").unwrap();
         fs::create_dir_all(tmp.join("PSP")).unwrap();
         fs::write(tmp.join("PSP/Moon.iso"), b"x").unwrap();
+        fs::write(tmp.join("PSP/EBOOT.PBP"), b"x").unwrap();
         let mut c = crate::db::open(Path::new(":memory:")).unwrap();
         let r = scan(&mut c, &[tmp.clone()]).unwrap();
-        assert_eq!(r.found, 6, "{r:?}");
-        assert_eq!(r.added, 6);
-        assert_eq!(r.skipped_unknown, 3);
+        assert_eq!(r.found, 7, "{r:?}");
+        assert_eq!(r.added, 7);
+        assert_eq!(r.skipped_unknown, 2);
         assert_eq!(r.covers, 1);
         let games = crate::db::list_games(&c).unwrap();
         let ct = games.iter().find(|g| g.title == "Chrono Trigger").unwrap();
@@ -418,7 +422,7 @@ mod tests {
         c.execute("UPDATE games SET rating=4 WHERE id=?1", [mf]).unwrap();
         fs::remove_file(tmp.join("misc/Metroid Fusion.gba")).unwrap();
         let r = scan(&mut c, &[tmp.clone()]).unwrap();
-        assert_eq!((r.found, r.added, r.missing), (5, 0, 1));
+        assert_eq!((r.found, r.added, r.missing), (6, 0, 1));
         // An entry that is no longer a game but still on disk is forgotten, not "missing".
         c.execute("INSERT INTO games(path,file_name,title,system,added_at) VALUES(?1,'x','x','Saturn',0)",
             [tmp.join("SegaSaturn/TruRip/Cyberia/Media (CD-ROM)/Cyberia.ccd").to_string_lossy()]).unwrap();
@@ -431,12 +435,12 @@ mod tests {
         fs::write(other.join("gb/Tetris (World).gb"), b"x").unwrap();
         let both = [tmp.clone(), other.clone()];
         let r = scan(&mut c, &both).unwrap();
-        assert_eq!((r.found, r.added), (6, 1));
+        assert_eq!((r.found, r.added), (7, 1));
         // An unplugged drive leaves its games alone.
         let away = other.with_extension("away");
         fs::rename(&other, &away).unwrap();
         let r = scan(&mut c, &both).unwrap();
-        assert_eq!((r.found, r.removed, r.offline.len()), (5, 0, 1));
+        assert_eq!((r.found, r.removed, r.offline.len()), (6, 0, 1));
         assert!(crate::db::list_games(&c).unwrap().iter().any(|g| g.title == "Tetris"));
         fs::rename(&away, &other).unwrap();
         // Dropping a root forgets its untouched games.

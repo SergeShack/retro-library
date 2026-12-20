@@ -60,19 +60,35 @@ pub fn owns_state(name: &str, rom_file: &str) -> bool {
         && (name.ends_with(".state") || name.ends_with(".bmp"))
 }
 
-/// Nintendo 3DS: Azahar keeps saves by title id, and so does the companion:
-/// `saves/3DS/<title id>/...` is what the game wrote, `states/3DS/<title id>.<slot>.cst` a state.
+/// Two systems whose emulators keep saves by the game's id, not by file name; so does the companion:
+/// - Azahar: `saves/3DS/<title id>/...` is what the game wrote, `states/3DS/<title id>.<slot>.cst` a state;
+/// - PPSSPP: `saves/PSP/<disc id><name>/...`, one folder per save slot of the game, and
+///   `states/PSP/<disc id>_<version>_<slot>.ppst` with a .jpg picture.
 pub const N3DS: &str = "3DS";
+pub const PSP: &str = "PSP";
 
-/// The title a file in `saves/3DS/` or `states/3DS/` belongs to.
+/// (emulator, system as people call it) for those systems.
+pub fn by_id(system: &str) -> Option<(&'static str, &'static str)> {
+    match system {
+        N3DS => Some(("Azahar", "Nintendo 3DS")),
+        PSP => Some(("PPSSPP", "PSP")),
+        _ => None,
+    }
+}
+
+/// The game a file in `saves/` or `states/` of those systems belongs to.
 pub fn title_of(path: &str) -> Option<String> {
-    let (kind, rest) = path.split_once("/3DS/")?;
-    let id = match kind {
-        "saves" => rest.split_once('/')?.0,
-        "states" => rest.strip_suffix(".cst")?.split_once('.')?.0,
+    let mut parts = path.splitn(3, '/');
+    let (kind, system, rest) = (parts.next()?, parts.next()?, parts.next()?);
+    let id = match (kind, system) {
+        ("saves", N3DS) => rest.split_once('/')?.0,
+        ("states", N3DS) => rest.strip_suffix(".cst")?.split_once('.')?.0,
+        ("saves", PSP) => rest.split_once('/')?.0.get(..9)?,
+        ("states", PSP) if rest.ends_with(".ppst") || rest.ends_with(".jpg") => rest.split_once('_')?.0,
         _ => return None,
     };
-    (id.len() == 16 && id.chars().all(|c| c.is_ascii_hexdigit())).then(|| id.to_uppercase())
+    let good = if system == PSP { crate::psp::is_id(id) } else { id.len() == 16 && id.chars().all(|c| c.is_ascii_hexdigit()) };
+    good.then(|| id.to_uppercase())
 }
 
 pub fn is_root_save(path: &str) -> bool {
@@ -121,10 +137,10 @@ pub async fn root_saves(s: &Session) -> Result<Vec<Remote>, String> {
 
 /// Every save and state file of one system on the console (not counting `saves/` itself).
 pub async fn console_files(s: &Session, folder: &str) -> Result<Vec<Remote>, String> {
-    if folder == N3DS {
+    if by_id(folder).is_some() {
         // A save is a folder of files there, as deep as the game likes.
-        let mut out = list_files(s, "states/3DS").await?.0;
-        let mut dirs = vec!["saves/3DS".to_string()];
+        let mut out = list_files(s, &format!("states/{folder}")).await?.0;
+        let mut dirs = vec![format!("saves/{folder}")];
         while let Some(d) = dirs.pop() {
             let (files, more) = list_files(s, &d).await?;
             out.extend(files);
@@ -262,7 +278,7 @@ pub fn group_by_rom<'a>(all: &[Remote], roms: &[&'a str]) -> (HashMap<&'a str, V
     (by, other)
 }
 
-/// The same for Nintendo 3DS games, given as (file name, title id). Two files of one game share its saves.
+/// The same for games whose saves go by id, given as (file name, id). Two files of one game share its saves.
 pub fn group_by_title<'a>(all: &[Remote], games: &[(&'a str, Option<&str>)]) -> (HashMap<&'a str, Vec<Remote>>, Vec<Remote>) {
     let mut by: HashMap<&str, Vec<Remote>> = HashMap::new();
     let mut other = Vec::new();
@@ -326,6 +342,12 @@ mod tests {
         assert_eq!(title_of("states/3DS/00040000001BFB00.01.cst.part"), None);
         assert_eq!(title_of("saves/3DS/Metroid.srm"), None);
         assert_eq!(title_of("saves/SNES/00040000001BFB00/x"), None);
+        let psp = Some("UCES00422".to_string());
+        assert_eq!(title_of("saves/PSP/UCES00422DATA01/PARAM.SFO"), psp);
+        assert_eq!(title_of("states/PSP/UCES00422_1.00_0.ppst"), psp);
+        assert_eq!(title_of("states/PSP/UCES00422_1.00_0.jpg"), psp);
+        assert_eq!(title_of("saves/PSP/.nomedia"), None);
+        assert_eq!(title_of("saves/PSP/SHORT/x"), None);
         let all: Vec<Remote> = ["saves/3DS/00040000001BFB00/a", "saves/3DS/0004000000033600/a", "saves/Flat.srm"]
             .map(|p| Remote { path: p.into(), size: 1, mtime: 0 })
             .into();

@@ -440,3 +440,41 @@ async fn nintendo_3ds_saves_go_by_title() {
         assert_eq!(c.changes(), 0);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn psp_saves_go_by_disc_id() {
+    use crate::psp::tests::{make_cso, make_iso};
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::Companion));
+    lib.put("PSP/MediEvil (Europe).cso", make_cso(&make_iso("UCES00422"), 2048, 0));
+    lib.put("PSP/Ridge Racer 2.iso", make_iso("UCES00423"));
+    lib.put("PSP/Packed.chd", "MComprHD");
+    scan(&t, &lib).await;
+    let (evil, chd) = (t.game("MediEvil (Europe).cso"), t.game("Packed.chd"));
+    assert_eq!((evil.system.as_deref(), evil.title_id.as_deref(), chd.title_id.as_deref()), (Some("PSP"), Some("UCES00422"), None));
+    connect(&t, &c, "Duo").await;
+
+    // Two save slots and a state with its picture; another game of the library next to them.
+    let (a, b) = ("saves/PSP/UCES00422DATA00/DATA.BIN", "saves/PSP/UCES00422DATA01/DATA.BIN");
+    for (p, d) in [(a, "slot 0"), (b, "slot 1"), ("states/PSP/UCES00422_1.00_0.ppst", "state"), ("states/PSP/UCES00422_1.00_0.jpg", "jpg"), ("saves/PSP/UCES00423RR/R.BIN", "race")] {
+        c.put(p, d);
+    }
+    let r = backup_saves(t.handle(), t.state(), vec![evil.id, chd.id]).await.unwrap();
+    assert_eq!((r.saved, r.files, r.empty, r.notes.len()), (1, 4, 1, 1), "{:?}", r.notes);
+    assert!(r.notes[0].contains("Packed.chd"));
+    let bk = list_save_backups(t.state(), evil.id).unwrap().remove(0);
+    let jpg = bk.files.iter().position(|f| f.ends_with(".jpg")).unwrap();
+    assert_eq!(backup_picture(&t.state(), &format!("/{}/{jpg}", bk.id)).unwrap().1, b"jpg");
+
+    c.put(a, "worse");
+    c.put("saves/PSP/UCES00422DATA00/STRAY", "x");
+    c.put("saves/PSP/UCES00422DATA02/DATA.BIN", "newer slot");
+    let v = transfer(&t, bk.id, false).await;
+    assert_eq!(v.plan.remove, ["saves/PSP/UCES00422DATA00/STRAY"]);
+    assert_eq!((c.card.read(a), c.card.read("saves/PSP/UCES00422DATA02/DATA.BIN")), (b"slot 0".to_vec(), b"newer slot".to_vec()));
+    assert_eq!(c.card.read("saves/PSP/UCES00423RR/R.BIN"), b"race");
+
+    let old = Console::start(Kind::OldCompanion);
+    connect(&t, &old, "Old").await;
+    assert!(plan_transfer(t.state(), bk.id, false).await.is_err());
+    assert_eq!(old.changes(), 0);
+}

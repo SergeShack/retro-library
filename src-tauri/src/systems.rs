@@ -48,7 +48,8 @@ pub const SYSTEMS: &[System] = &[
     sys!("Game Boy Advance", "Game Boy Advance", "GBA", "#6B5BD6", ["gba", "agb", "zip"], ["gba", "gameboyadvance"]),
     // Not a TortOS system; Android handhelds (companion) run it.
     sys!("Nintendo DS", "NDS", "NDS", "#A7A9AC", ["nds", "dsi"], ["ds", "nintendods", "ndsi"]),
-    // Azahar on Android handhelds (companion).
+    // PPSSPP and Azahar on Android handhelds (companion). EBOOT.PBP is left out: mostly PS1 games, which PPSSPP cannot run.
+    sys!("PSP", "PSP", "PSP", "#4F7CAC", ["iso", "cso", "chd"], ["playstationportable", "sonypsp"]),
     sys!("Nintendo 3DS", "3DS", "3DS", "#D4477A", ["3ds", "cci", "cxi", "cia", "zcci", "zcxi", "zcia"], ["n3ds", "nintendo3ds", "new3ds"]),
     // Android games installed on a handheld; imported from the companion app, never scanned.
     sys!("Android", "Android", "ANDROID", "#3DDC84", [], []),
@@ -113,6 +114,8 @@ mod tests {
         assert!(by_dir_name("xbox").is_none());
         assert_eq!(by_dir_name("3ds").unwrap().name, "Nintendo 3DS");
         assert_eq!(by_dir_name("Nintendo 3DS").unwrap().folder, "3DS");
+        assert_eq!(by_dir_name("PlayStation Portable").unwrap().folder, "PSP");
+        assert_eq!(by_ext("cso").unwrap().folder, "PSP");
         assert_eq!(by_ext("cia").unwrap().folder, "3DS");
     }
 }

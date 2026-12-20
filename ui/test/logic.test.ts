@@ -85,6 +85,8 @@ it.each([
   ["states/GBA/Quest.state.png", "Slot 0"], ["states/GBA/Quest.state2.png", "Slot 2"], ["states/GBA/Quest.state.auto.png", "Auto"],
   ["states/NDS/Pocket_4.dss.bmp", "Slot 4"], ["states/SNES/picture.png", "State"],
   ["states/SNES/Chrono.sfc.3.state", null], ["saves/Chrono.png", null],
+  ["states/PSP/UCES00422_1.00_2.jpg", "Slot 2"],
+  ["saves/PSP/UCES00422DATA00/PIC1.jpg", null],
 ])("labels the state picture %s as %s", (path, label) => expect(shotLabel(path)).toBe(label));
 
 it("formats sizes and play time", () => {

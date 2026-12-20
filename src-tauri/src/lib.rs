@@ -6,6 +6,7 @@ mod scan;
 mod scrape;
 mod stats;
 mod transfer;
+mod psp;
 mod systems;
 mod titles;
 #[cfg(test)]
@@ -734,9 +735,11 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     for (system, gs) in &by_system {
         let mut all = saves::console_files(&s, system).await?;
         all.extend(root.iter().filter(|r| !root_used.contains(&r.path)).cloned());
-        let (by_rom, rest) = if system == saves::N3DS {
+        let (by_rom, rest) = if saves::by_id(system).is_some() {
             if !ids.is_empty() {
-                res.notes.extend(azahar(&s, "saves", "0").await.err());
+                res.notes.extend(emulator_place(&s, "saves", system, "0").await.err());
+                let unknown = gs.iter().filter(|g| g.title_id.is_none());
+                res.notes.extend(unknown.map(|g| format!("{}: could not read the game's id from {}, so its saves cannot be found.", g.title, g.file_name)));
             }
             let titles: Vec<(&str, Option<&str>)> = gs.iter().map(|g| (g.file_name.as_str(), g.title_id.as_deref())).collect();
             saves::group_by_title(&all, &titles)
@@ -826,15 +829,18 @@ async fn save_places(s: &hare::Session, kind: &str, system: &str, rom: &str) -> 
     serde_json::from_slice(&b).map_err(err)
 }
 
-/// Where Azahar on the connected handheld keeps saves or states of a title, or why that is not known.
-async fn azahar(s: &hare::Session, kind: &str, title: &str) -> Res<transfer::Place> {
-    const OLD: &str = "Update the Retro Library Companion app on the handheld: this version does not know Azahar.";
+/// Where the emulator of a `saves::by_id` system on the connected handheld keeps a game's saves or states,
+/// or why that is not known.
+async fn emulator_place(s: &hare::Session, kind: &str, system: &str, id: &str) -> Res<transfer::Place> {
+    let (app, name) = saves::by_id(system).ok_or("unknown system")?;
     if !s.is_companion().await? {
-        return Err("Nintendo 3DS saves live in Azahar on an Android handheld with the Retro Library Companion app.".into());
+        return Err(format!("{name} saves live in {app} on an Android handheld with the Retro Library Companion app."));
     }
-    let p = save_places(s, kind, saves::N3DS, title).await?;
-    let note = p.note.filter(|n| n != "unknown system").unwrap_or_else(|| OLD.into());
-    p.places.into_iter().find(|x| x.app == "Azahar").ok_or(note)
+    let p = save_places(s, kind, system, id).await?;
+    let note = p.note.filter(|n| n != "unknown system");
+    p.places.into_iter().find(|x| x.app == app).ok_or_else(|| {
+        note.unwrap_or_else(|| format!("Update the Retro Library Companion app on the handheld: this version does not know {app}."))
+    })
 }
 
 async fn prepare_transfer(state: &State<'_, AppState>, s: &hare::Session, device: i64, backup_id: i64, with_states: bool) -> Res<Transfer> {
@@ -861,14 +867,14 @@ async fn prepare_transfer(state: &State<'_, AppState>, s: &hare::Session, device
     }
     let same_console = from == Some(device);
 
-    if system == saves::N3DS {
-        let id = files.iter().find_map(|f| saves::title_of(&f.path)).ok_or("This backup has no Nintendo 3DS saves.")?;
-        let place = azahar(s, "saves", &id).await?;
-        let states = azahar(s, "states", &id).await.ok();
+    if saves::by_id(&system).is_some() {
+        let id = files.iter().find_map(|f| saves::title_of(&f.path)).ok_or("This backup has no saves of this system.")?;
+        let place = emulator_place(s, "saves", &system, &id).await?;
+        let states = emulator_place(s, "states", &system, &id).await.ok();
         let mut current = saves::console_files(s, &system).await?;
         current.retain(|f| saves::title_of(&f.path).as_deref() == Some(id.as_str()));
         let paths: Vec<String> = current.iter().map(|f| f.path.clone()).collect();
-        let plan = transfer::plan_3ds(&files, &place, states.as_ref(), &paths, with_states);
+        let plan = transfer::plan_folders(&files, &place, states.as_ref(), &paths, with_states);
         return Ok(Transfer { plan, game: g, same_console, current });
     }
 
@@ -1066,7 +1072,7 @@ fn backup_picture(state: &AppState, path: &str) -> Option<(String, Vec<u8>)> {
         .query_row("SELECT dir, files FROM save_backups WHERE id=?1", [id.parse::<i64>().ok()?], |r| Ok((r.get(0)?, r.get(1)?)))
         .ok()?;
     let name = files.lines().nth(index.parse().ok()?)?;
-    if !matches!(name.rsplit('.').next(), Some("bmp" | "png")) {
+    if !matches!(name.rsplit('.').next(), Some("bmp" | "png" | "jpg")) {
         return None;
     }
     let root = state.data_dir.join("save-backups").canonicalize().ok()?;

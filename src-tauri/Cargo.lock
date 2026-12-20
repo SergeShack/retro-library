@@ -3008,6 +3008,7 @@ dependencies = [
 name = "retro-library"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "futures-util",
  "image",
  "percent-encoding",

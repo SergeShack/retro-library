@@ -270,7 +270,7 @@ pub struct Game {
     pub players: Option<String>,
     pub description: Option<String>,
     pub scraped_at: Option<i64>,
-    /// Nintendo 3DS only.
+    /// What the emulator names saves by: a Nintendo 3DS title id or a PSP disc id.
     pub title_id: Option<String>,
     pub encrypted: bool,
 }

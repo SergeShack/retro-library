@@ -51,6 +51,10 @@ into a single portable `.exe`.
   save states load only in the same Azahar version. Close Azahar before putting saves on the console.
   A `.cia` has to be installed in Azahar after sending. Encrypted files are marked: Azahar cannot open them.
 
+- **PSP (PPSSPP):** the same with PPSSPP and the companion app 0.4.0 or newer. Saves go by the disc id, read from the `.iso` or `.cso`
+  (not from a `.chd`, so the saves of those are not found). Save states come with their pictures.
+  `EBOOT.PBP` files are not scanned: most are PS1 games, which PPSSPP cannot run.
+
 ## Where the data lives
 
 Next to the exe in `RetroLibraryData/` (`library.db` and `covers/`). If that place
@@ -106,6 +110,7 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/instance.rs` — data folder and the one-app-per-library lock
 - `src-tauri/src/hare.rs` — Over The Hare client (`/api/auth`, `list`, `file`, `mkdir`)
 - `src-tauri/src/titles.rs` — title id and encryption of Nintendo 3DS files
+- `src-tauri/src/psp.rs` — disc id of PSP images
 - `src-tauri/src/stats.rs` — reads sessions from the TortOS `library.db`
 - `src-tauri/src/scrape.rs` — libretro scraping (a port of the TortOS `artscrape.c` rules)
 - `ui/index.html`, `ui/style.css`, `ui/fonts/` — page, styles, fonts
