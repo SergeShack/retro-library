@@ -6,6 +6,8 @@ API as TortOS "Over The Hare", so Retro Library connects to it like to a TortOS 
 
 - `roms/<System>` maps to the existing ROM folder (`ROMs/snes`, `ROMs/psx`, …).
 - `saves/<System>` and `states/<System>` show RetroArch saves and states of that system's ROMs.
+- `saves/3DS/<title id>/...` and `states/3DS/<title id>.<slot>.cst` show the saves and states of Azahar
+  (any build, also Citra and its forks), found by the folder that has `sdmc` inside.
 - `/api/apps` lists installed Android games for import into the library.
 
 Build: `gradle assembleRelease` (needs the Android SDK; `ANDROID_HOME` or `local.properties`).

@@ -66,6 +66,7 @@ class MainActivity : Activity() {
             Triple("states", "RetroArch states", cfg.statesDir),
             Triple("bios", "RetroArch system / BIOS", cfg.biosDir),
             Triple("drastic", "DraStic (Nintendo DS saves)", cfg.drasticDir ?: File("")),
+            Triple("azahar", "Azahar (Nintendo 3DS saves)", cfg.azaharDir ?: File("")),
         )) {
             val l = caption(name)
             fieldLabels[key] = l to name
@@ -191,6 +192,7 @@ class MainActivity : Activity() {
             File(fields["states"]!!.text.toString().trim()),
             File(fields["bios"]!!.text.toString().trim()),
             fields["drastic"]!!.text.toString().trim().takeIf { it.isNotEmpty() }?.let { File(it) },
+            azaharDir = fields["azahar"]!!.text.toString().trim().takeIf { it.isNotEmpty() }?.let { File(it) },
         ))
         ServerService.addLog("Folders saved")
         restartIfRunning()
@@ -204,6 +206,7 @@ class MainActivity : Activity() {
         fields["states"]!!.setText(c.statesDir.absolutePath)
         fields["bios"]!!.setText(c.biosDir.absolutePath)
         fields["drastic"]!!.setText(c.drasticDir?.absolutePath ?: "")
+        fields["azahar"]!!.setText(c.azaharDir?.absolutePath ?: "")
         ServerService.addLog("Folders detected again")
         restartIfRunning()
     }
@@ -220,7 +223,8 @@ class MainActivity : Activity() {
         for ((key, e) in fields) {
             val (l, name) = fieldLabels[key]!!
             // DraStic is optional: no warning without it.
-            val found = key == "drastic" || File(e.text.toString().trim()).isDirectory
+            val dir = e.text.toString().trim()
+            val found = key == "drastic" || File(dir).isDirectory || (key == "azahar" && dir.isEmpty())
             l.text = if (found) name else "$name: not found"
             l.setTextColor(if (found) Ui.LABEL else Ui.ERR)
         }

@@ -10,6 +10,8 @@ import java.io.File
  *   saves/<System>/x.srm -> RetroArch saves folder (flat or one folder deeper), filtered to that system's ROMs
  *   states/<System>/x.state1 -> RetroArch states folder, same idea
  *   bios/...             -> RetroArch system folder
+ *   saves/3DS/<title id>/... -> Azahar: sdmc/Nintendo 3DS/<id0>/<id1>/title/<high>/<low>/data/...
+ *   states/3DS/<title id>.<slot>.cst -> Azahar's states folder
  *
  * Pure JVM on purpose: it is unit-tested on a desktop JVM.
  */
@@ -21,6 +23,8 @@ class VirtualFs(private val cfg: Config) {
         val drasticDir: File? = null,
         /** The GBA DS emulator is installed: it reads <rom>.sav next to the ROM. */
         val gbaDs: Boolean = false,
+        /** Azahar's user folder, the one with sdmc inside (Nintendo 3DS saves). */
+        val azaharDir: File? = null,
     )
 
     data class Entry(val name: String, val path: String, val dir: Boolean, val size: Long, val mtime: Long = 0)
@@ -54,7 +58,25 @@ class VirtualFs(private val cfg: Config) {
             "Dreamcast" to listOf("dreamcast", "dc"),
             "Game Boy Advance" to listOf("gba", "gameboyadvance"),
             "NDS" to listOf("nds", "ds", "nintendods"),
+            "3DS" to listOf("3ds", "n3ds", "nintendo3ds"),
         )
+
+        private const val N3DS = "3DS"
+        private val TITLE = Regex("0004[0-9A-Fa-f]{12}")
+        private val CST = Regex("0004[0-9A-Fa-f]{12}\\.\\d\\d\\.cst")
+        private val ID = Regex("[0-9A-Fa-f]{32}")
+
+        private fun hasSdmc(d: File) = File(d, "sdmc/Nintendo 3DS").isDirectory
+
+        /**
+         * The user folder is wherever the owner put it when Azahar (or Citra, Lime3DS...) first started.
+         * Looks at the top of each storage and one folder deeper; the one used last wins.
+         */
+        fun findAzahar(storages: List<File>): File? {
+            fun dirs(f: File) = f.listFiles()?.filter { it.isDirectory && it.name != "Android" && !it.name.startsWith(".") } ?: emptyList()
+            return storages.flatMap { dirs(it) }.flatMap { listOf(it) + dirs(it) }.filter { hasSdmc(it) }
+                .maxByOrNull { File(it, "log/azahar_log.txt").lastModified() }
+        }
 
         fun stem(name: String): String = name.substringBeforeLast('.', name)
 
@@ -130,7 +152,7 @@ class VirtualFs(private val cfg: Config) {
      */
     private fun withoutOthers(kind: String, sys: String, files: List<File>): List<File> {
         if (files.isEmpty() || usesDrastic(sys)) return files
-        val others = systemsWithRoms().filter { it != sys && !usesDrastic(it) }.flatMapTo(HashSet()) { romStems(it) }
+        val others = systemsWithRoms().filter { it != sys && it != N3DS && !usesDrastic(it) }.flatMapTo(HashSet()) { romStems(it) }
         val shared = files.filter { owns(kind, it.name, others) }.toSet()
         if (shared.isEmpty()) return files
         val own = romStems(sys)
@@ -140,6 +162,46 @@ class VirtualFs(private val cfg: Config) {
         }
         val foreign = dirs(others, own) - dirs(own, others)
         return files.filter { it !in shared || it.parentFile == raRoot(kind, sys) || it.parentFile!!.name !in foreign }
+    }
+
+    private fun azahar(): File? = cfg.azaharDir?.takeIf { hasSdmc(it) }
+
+    /** .../title, or null without Azahar. The two folders above it are all zeros unless taken from a real 3DS. */
+    private fun titles(): File? {
+        var d = File(azahar() ?: return null, "sdmc/Nintendo 3DS")
+        repeat(2) {
+            d = d.listFiles()?.filter { it.isDirectory && ID.matches(it.name) }?.maxByOrNull { it.lastModified() } ?: File(d, "0".repeat(32))
+        }
+        return File(d, "title")
+    }
+
+    private fun child(d: File, name: String): File = d.listFiles()?.firstOrNull { it.name.equals(name, true) } ?: File(d, name.lowercase())
+
+    private fun titleData(id: String): File? =
+        if (!TITLE.matches(id)) null else titles()?.let { File(child(child(it, id.take(8)), id.drop(8)), "data") }
+
+    /** Real file for saves/3DS/... and states/3DS/...; null for the folders above a title's files and for foreign names. */
+    private fun real3ds(s: List<String>): File? =
+        if (s[0] == "saves") (if (s.size < 4) null else titleData(s[2])?.let { s.drop(3).fold(it) { f, p -> File(f, p) } })
+        else if (s.size == 3 && CST.matches(s[2])) azahar()?.let { File(it, "states/${s[2]}") }
+        else null
+
+    private fun list3ds(s: List<String>): List<Entry>? {
+        val path = s.joinToString("/")
+        fun entries(files: List<File>) = files.sortedBy { it.name.lowercase() }
+            .map { Entry(it.name, "$path/${it.name}", it.isDirectory, if (it.isFile) it.length() else 0, it.lastModified() / 1000) }
+        if (s[0] == "states") {
+            if (s.size > 2) return null
+            return entries((File(azahar() ?: return null, "states").listFiles() ?: return emptyList()).filter { it.isFile && CST.matches(it.name) })
+        }
+        if (s.size == 2) {
+            return ((titles() ?: return null).listFiles() ?: return emptyList()).flatMap { high ->
+                (high.listFiles() ?: emptyArray()).filter { File(it, "data").list()?.isNotEmpty() == true }.map { (high.name + it.name).uppercase() }
+            }.filter { TITLE.matches(it) }.sorted().map { Entry(it, "$path/$it", true, 0) }
+        }
+        val d = (if (s.size == 3) titleData(s[2]) else real3ds(s)) ?: return null
+        if (!d.isDirectory) return null
+        return entries((d.listFiles() ?: return emptyList()).filter { !it.name.endsWith(".part") })
     }
 
     private fun usesDrastic(system: String?) = system == "NDS" && cfg.drasticDir?.isDirectory == true
@@ -180,6 +242,11 @@ class VirtualFs(private val cfg: Config) {
     fun places(kind: String, system: String, stem: String): Pair<List<Place>, String?> {
         val sys = systemOf(system) ?: return emptyList<Place>() to "unknown system"
         segments(stem).let { if (it.size != 1) throw BadPath("bad name") }
+        if (sys == N3DS) { // the "stem" is a title id
+            val root = azahar() ?: return emptyList<Place>() to "Azahar's folder was not found on the handheld. Start Azahar once, then check the Azahar folder " +
+                "in the companion app: it is the one you chose in Azahar, with an sdmc folder inside."
+            return listOf(Place(stem, "Azahar", titleData(stem).takeIf { kind == "saves" } ?: File(root, "states/$stem"))) to null
+        }
         val out = ArrayList<Place>()
         var note: String? = null
         val drastic = usesDrastic(sys)
@@ -212,7 +279,7 @@ class VirtualFs(private val cfg: Config) {
                 }
             }
             "bios" -> s.drop(1).fold(cfg.biosDir) { f, p -> File(f, p) }
-            "saves", "states" -> {
+            "saves", "states" -> if (s.size >= 2 && systemOf(s[1]) == N3DS) real3ds(s) else {
                 val root = raRoot(s[0], if (s.size >= 3) systemOf(s[1]) else null)
                 when {
                     s.size == 1 -> root
@@ -237,7 +304,8 @@ class VirtualFs(private val cfg: Config) {
         if (s.isEmpty()) return listOf("roms", "saves", "states", "bios").map { dir(it, it) }
         if (s[0] in listOf("saves", "states")) {
             val kind = s[0]
-            if (s.size == 1) return systemsWithRoms().map { dir(it, "$kind/$it") }
+            if (s.size == 1) return (systemsWithRoms() - N3DS + listOfNotNull(N3DS.takeIf { azahar() != null })).map { dir(it, "$kind/$it") }
+            if (systemOf(s[1]) == N3DS) return list3ds(s)
             if (s.size == 2) {
                 val sys = systemOf(s[1]) ?: return null
                 val stems = romStems(sys)
@@ -264,6 +332,7 @@ class VirtualFs(private val cfg: Config) {
         if (s.isEmpty()) return true
         if (s[0] in listOf("saves", "states")) {
             if (s.size <= 2) return true // virtual
+            if (systemOf(s[1]) == N3DS) return if (s[0] == "saves" && s.size == 3) titleData(s[2]) != null else real3ds(s)?.let { it.isDirectory || it.mkdirs() } ?: false
             raRoot(s[0], systemOf(s[1])).mkdirs(); return true
         }
         val d = real(path, forWrite = true) ?: return false
