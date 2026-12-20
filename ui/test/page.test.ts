@@ -193,6 +193,7 @@ describe("console", () => {
   it("adds the ticked Android games", async () => {
     const app = await startApp(library(), {
       console_apps: () => [
+        { package: "org.ppsspp.ppsspp", label: "PPSSPP", game: true, version: "1", in_library: false },
         { package: "com.a", label: "A", game: true, version: "1", in_library: false },
         { package: "com.b", label: "B", game: true, version: "1", in_library: true },
         { package: "com.mail", label: "Mail", game: false, version: "1", in_library: false }],
@@ -201,7 +202,8 @@ describe("console", () => {
     });
     await connect(DUO);
     await click("#c-apps");
-    expect(texts("#apps-list .app-name")).toEqual(["A", "B"]);
+    expect(texts("#apps-list .app-name")).toEqual(["A", "B", "PPSSPP"]);
+    expect(texts("#apps-list .app-pkg")[2]).toBe("emulator · org.ppsspp.ppsspp");
     await click("#apps-import");
     expect(app.sent("import_console_apps")).toEqual([{ packages: ["com.a"] }]);
   });

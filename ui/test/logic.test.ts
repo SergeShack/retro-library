@@ -9,6 +9,7 @@ import { shotLabel } from "../src/saves";
 import { state, type Filter } from "../src/state";
 import type { SortKey } from "../src/types";
 import { game } from "./app";
+import { notAGame } from "../src/emulators";
 
 describe("grid", () => {
   beforeEach(() => {
@@ -118,4 +119,13 @@ describe("backend calls", () => {
     expect(coverSrc(12)).toBe("http://cover.localhost/12");
     expect(saveShotSrc(3, 1)).toBe("http://saveshot.localhost/3/1");
   });
+});
+
+it.each([
+  ["com.retroarch.aarch64", "emulator"], ["org.ppsspp.ppssppgold", "emulator"], ["com.dsemu.drastic", "emulator"],
+  ["io.github.lime3ds.android", "emulator"], ["io.github.rfandango.azahar", "emulator"], ["com.rfandango.haku_x", "emulator"],
+  ["com.limelight.unofficialA", "streaming"], ["com.retrohrai.launcher", "launcher"],
+  ["io.github.sergeshack.descent2ds", null], ["io.github.kyannon.gbads", null], ["com.retroarchive", null],
+])("knows what is not a game: %s", (pkg, kind) => {
+  expect(notAGame(pkg)).toBe(kind);
 });

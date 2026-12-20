@@ -1,6 +1,7 @@
 // The network console dialog, and adding the Android games installed on a handheld.
 import { call } from "./api";
 import { $, el, onBusyClick, onEnter } from "./dom";
+import { notAGame } from "./emulators";
 import { reload, render } from "./render";
 import { backupSaves } from "./saves";
 import { devById, state } from "./state";
@@ -75,12 +76,15 @@ async function openApps(): Promise<void> {
 }
 
 function drawApps(apps: ConsoleApp[]): void {
-  const shown = apps.filter((a) => !input("#apps-games").checked || a.game);
+  // Emulators and the like come last and unticked: some are marked as games too.
+  const shown = apps.filter((a) => !input("#apps-games").checked || a.game)
+    .map((a) => ({ ...a, kind: notAGame(a.package) }))
+    .sort((a, b) => Number(!!a.kind) - Number(!!b.kind));
   $("#apps-list").replaceChildren(...(shown.length ? shown.map((a) => el("label", { class: "app-row" + (a.in_library ? " have" : "") },
-    el("input", { type: "checkbox", value: a.package, checked: a.game && !a.in_library, disabled: a.in_library }),
+    el("input", { type: "checkbox", value: a.package, checked: a.game && !a.kind && !a.in_library, disabled: a.in_library }),
     el("img", { "data-pkg": a.package, alt: "" }),
     el("span", { class: "app-name", text: a.label }),
-    el("span", { class: "app-pkg", text: a.in_library ? "in library" : a.package })))
+    el("span", { class: "app-pkg", text: a.in_library ? "in library" : a.kind ? `${a.kind} · ${a.package}` : a.package })))
     : [el("p", { class: "hint", text: "Android does not mark any app here as a game. Untick the filter to see all apps." })]));
 }
 
