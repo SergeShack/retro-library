@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { toast } from "./toast";
 import type {
   AppInfo, BackupResult, CatalogHit, ConsoleApp, ConsoleInfo, Device, Game, GamePatch, RemoveResult, SaveBackup,
-  JoinPlan, JoinProgress, JoinResult, OldTracks, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
+  Health, JoinPlan, JoinProgress, JoinResult, OldTracks, OnConsole, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
   TransferPlan, UploadProgress,
 } from "./types";
 
@@ -34,7 +34,8 @@ export interface Commands {
 
   console_connect: [{ deviceId: number; name: string; host: string; pin: string }, ConsoleInfo];
   console_disconnect: [void, null];
-  console_refresh: [void, number];
+  console_refresh: [void, OnConsole];
+  console_check: [void, Health];
   console_apps: [void, ConsoleApp[]];
   console_app_icon: [{ package: string }, number[] | null];
   import_console_apps: [{ packages: string[] }, number];
@@ -57,6 +58,10 @@ export interface Commands {
   join_plan: [{ ids: number[] }, JoinPlan];
   join_tracks: [{ ids: number[]; oldTracks: OldTracks }, JoinResult];
   cancel_join: [void, null];
+
+  /** Puts an error that was shown into the log. */
+  log_shown: [{ text: string }, null];
+  log_path: [void, string];
 }
 
 interface Events {
@@ -70,9 +75,25 @@ interface Events {
 type Command = keyof Commands;
 type Args<C extends Command> = Commands[C][0] extends void ? [] : [args: Commands[C][0]];
 
+/** Commands that talk to the console: while one runs, or right after one failed, see console.ts. */
+const TALKS: ReadonlySet<Command> = new Set<Command>([
+  "console_connect", "console_refresh", "console_apps", "console_app_icon", "import_console_apps", "send_to_console",
+  "remove_from_console", "import_stats", "backup_saves", "plan_transfer", "apply_transfer",
+]);
+export const consoleCalls = { active: 0, onError: (): void => undefined };
+
 /** Runs a command; the caller deals with the error. */
-export function invoke<C extends Command>(cmd: C, ...args: Args<C>): Promise<Commands[C][1]> {
-  return tauriInvoke<Commands[C][1]>(cmd, args[0] as InvokeArgs | undefined);
+export async function invoke<C extends Command>(cmd: C, ...args: Args<C>): Promise<Commands[C][1]> {
+  const talks = TALKS.has(cmd);
+  let ok = false;
+  if (talks) consoleCalls.active++;
+  try {
+    const r = await tauriInvoke<Commands[C][1]>(cmd, args[0] as InvokeArgs | undefined);
+    ok = true;
+    return r;
+  } finally {
+    if (talks) { consoleCalls.active--; if (!ok) consoleCalls.onError(); }
+  }
 }
 
 /** Runs a command and shows its error, then passes the error on. */

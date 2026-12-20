@@ -1,4 +1,5 @@
-// The Setup dialog: game folders, consoles, covers.
+// The Setup dialog: game folders, consoles, covers, the log.
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { call } from "./api";
 import { setConsole } from "./console";
 import { enhanceOn } from "./covers";
@@ -8,6 +9,7 @@ import { addRoot, scan } from "./games";
 import { renderGrid } from "./grid";
 import { reload } from "./render";
 import { devColor, state } from "./state";
+import { toast } from "./toast";
 import type { Device, DeviceKind } from "./types";
 
 /** Folders were added or removed: scan when the dialog closes. */
@@ -71,6 +73,7 @@ export function initSettings(): void {
     await call("set_setting", { key: "enhance_covers", value });
   });
   $("#s-add-root").addEventListener("click", async () => { if (await addRoot()) rootsChanged = true; });
+  $("#s-log").addEventListener("click", async () => revealItemInDir(await call("log_path")).catch((e: unknown) => toast(String(e), true)));
   $("#d-add").addEventListener("click", addDevice);
   onEnter($<HTMLInputElement>("#d-name"), addDevice);
   $("#settings-dlg").addEventListener("close", () => { if (rootsChanged) void scan(); });

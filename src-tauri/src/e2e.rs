@@ -74,7 +74,7 @@ async fn sends_a_game_finds_it_and_deletes_it() {
 
     // Deleted on the console itself: a refresh notices.
     std::fs::remove_file(c.card.path().join("roms/SNES/Chrono (USA).sfc")).unwrap();
-    assert_eq!(console_refresh(t.state()).await.unwrap(), 1);
+    assert_eq!(console_refresh(t.state()).await.unwrap().found, 1);
     assert!(t.game("Chrono (USA).sfc").devices.is_empty());
     send_to_console(t.handle(), t.state(), vec![chrono.id]).await.unwrap();
 
@@ -527,4 +527,94 @@ async fn joins_the_tracks_of_discs() {
         "Saturn/Zero (Disc 2)/Zero (Disc 2)_mixed.bin", "Saturn/Zero (Disc 2)/Zero (Disc 2)_mixed.cue"]);
     same(&t);
     assert!(join_plan(t.state(), vec![]).await.unwrap().items.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notices_a_console_that_is_gone() {
+    let (t, lib, id) = gba_app().await;
+    lib.put("gba/Other.gba", "rom");
+    scan(&t, &lib).await;
+    let other = t.game("Other.gba").id;
+    assert!(console_check(t.state()).await.is_err(), "not connected");
+    let c = Console::start(Kind::TortOs);
+    connect(&t, &c, "Brick").await;
+    assert_eq!(console_check(t.state()).await.unwrap(), hare::Health::Ok);
+
+    c.reopened.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(console_check(t.state()).await.unwrap(), hare::Health::Denied);
+    let r = send_to_console(t.handle(), t.state(), vec![id, other]).await.unwrap();
+    assert!(r[0].error.as_ref().unwrap().contains("access denied"));
+    assert_eq!(r[1].error.as_deref(), Some("Not sent: the console has a new PIN"));
+
+    // Nobody listens there.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    t.state().console.lock().await.as_mut().unwrap().1.base = format!("http://{free}");
+    assert_eq!(console_check(t.state()).await.unwrap(), hare::Health::Offline);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tells_what_is_on_the_console() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
+    for g in ["Carpet_mixed", "Zero_mixed", "Doom_mixed"] {
+        lib.put(&format!("Saturn/{g}/{g}.bin"), "data");
+        lib.put(&format!("Saturn/{g}/{g}.cue"), format!("FILE \"{g}.bin\" BINARY\n"));
+    }
+    scan(&t, &lib).await;
+    for f in ["Carpet_mixed.cue", "Carpet_mixed.bin", "Zero_mixed.bin", "Doom.cue", "Doom.bin", "Quake.chd", "notes.txt"] {
+        c.put(&format!("roms/Saturn/{f}"), "x");
+    }
+    connect(&t, &c, "Brick").await;
+    let r = console_refresh(t.state()).await.unwrap();
+    assert_eq!((r.found, r.incomplete), (1, vec![t.game("Zero_mixed.cue").title]));
+    let mut unknown = r.unknown;
+    unknown.sort();
+    assert_eq!(unknown, ["Saturn/Doom.cue (here it is Doom_mixed.cue)", "Saturn/Quake.chd"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_cover_does_not_fail_the_game() {
+    let (t, lib, id) = gba_app().await;
+    let c = Console::start(Kind::TortOs);
+    let dev = connect(&t, &c, "Brick").await;
+    let cover = lib.put("broken.jpg", "not a picture");
+    t.state().db.lock().unwrap().execute("UPDATE games SET cover=?1", [cover.to_string_lossy()]).unwrap();
+    let r = send_to_console(t.handle(), t.state(), vec![id]).await.unwrap();
+    assert!(r[0].ok && r[0].note.as_ref().unwrap().contains("cover was not sent"), "{:?}", r[0].error);
+    assert_eq!(t.game("Quest (USA).gba").devices, [dev]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finds_games_in_their_own_folders_on_the_console() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
+    for d in ["a/Saturn/Road", "b/Saturn/Road"] {
+        lib.put(&format!("{d}/Road_mixed.bin"), "data");
+        lib.put(&format!("{d}/Road_mixed.cue"), "FILE \"Road_mixed.bin\" BINARY\n");
+    }
+    lib.put("a/Saturn/Carpet.chd", "x");
+    scan(&t, &lib).await;
+    for f in ["Road/Road_mixed.cue", "Road/Road_mixed.bin", "Other/keep.chd", "Carpet.chd"] {
+        c.put(&format!("roms/Saturn/{f}"), "x");
+    }
+    let dev = connect(&t, &c, "Brick").await;
+    let on = |t: &TestApp| -> Vec<(i64, String)> {
+        let all = db::list_games(&t.state().db.lock().unwrap()).unwrap();
+        all.into_iter().filter(|g| g.devices.contains(&dev)).map(|g| (g.id, g.file_name)).collect()
+    };
+    let r = console_refresh(t.state()).await.unwrap();
+    assert_eq!((r.found, r.incomplete.len(), r.unknown), (2, 0, vec!["Saturn/Other/keep.chd".to_string()]), "a file twice in the library counts once");
+
+    // The copy that was marked stays the marked one.
+    let roads: Vec<i64> = db::list_games(&t.state().db.lock().unwrap()).unwrap().into_iter().filter(|g| g.file_name == "Road_mixed.cue").map(|g| g.id).collect();
+    for id in &roads {
+        set_on_device(t.state(), roads.clone(), dev, false).unwrap();
+        set_on_device(t.state(), vec![*id], dev, true).unwrap();
+        console_refresh(t.state()).await.unwrap();
+        assert_eq!(on(&t).into_iter().filter(|g| g.1 == "Road_mixed.cue").map(|g| g.0).collect::<Vec<_>>(), [*id]);
+    }
+
+    let marked = on(&t).into_iter().find(|g| g.1 == "Road_mixed.cue").unwrap().0;
+    let r = remove_from_console(t.state(), vec![marked]).await.unwrap();
+    assert_eq!((r.removed, r.files, r.errors.len()), (1, 2, 0));
+    assert_eq!(c.card.files(), ["roms/Saturn/Carpet.chd", "roms/Saturn/Other/keep.chd"]);
+    assert!(!c.card.path().join("roms/Saturn/Road").exists());
 }

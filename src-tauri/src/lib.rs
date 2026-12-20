@@ -1,3 +1,4 @@
+mod applog;
 mod db;
 mod discs;
 mod hare;
@@ -17,6 +18,7 @@ mod e2e;
 mod testing;
 
 use serde::Serialize;
+use applog::log;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -93,10 +95,14 @@ async fn scan_library<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>)
     let path = state.data_dir.join("library.db");
     tauri::async_runtime::spawn_blocking(move || {
         let mut conn = db::open(&path).map_err(err)?;
-        scan::scan_with(&mut conn, &roots, &mut |p| {
+        let r = scan::scan_with(&mut conn, &roots, &mut |p| {
             let _ = app.emit("scan-progress", p);
-        })
-        .map_err(err)
+        });
+        match &r {
+            Ok(r) => log!("scan of {roots:?}: {} games, {} new, {} missing, {} removed, offline {:?}", r.found, r.added, r.missing, r.removed, r.offline),
+            Err(e) => log!("scan FAILED: {e}"),
+        }
+        r.map_err(err)
     })
     .await
     .map_err(err)?
@@ -210,6 +216,7 @@ async fn console_connect(
     pin: String,
 ) -> Res<ConsoleInfo> {
     let s = hare::Session::connect(&host, &pin).await?;
+    log!("connected to {} (device {device_id})", s.base);
     let rom_folders = s.list("roms").await?.into_iter().filter(|e| e.dir).map(|e| e.name).collect();
     let device = {
         let conn = state.db.lock().unwrap();
@@ -230,6 +237,7 @@ async fn console_connect(
 
 #[tauri::command]
 async fn console_disconnect(state: State<'_, AppState>) -> Res<()> {
+    log!("disconnected");
     *state.console.lock().await = None;
     Ok(())
 }
@@ -238,24 +246,103 @@ async fn session(state: &State<'_, AppState>) -> Res<(i64, hare::Session)> {
     state.console.lock().await.clone().ok_or_else(|| "Console is not connected".to_string())
 }
 
+/// Asks the console whether the connection is still good. The page does this every few seconds.
+#[tauri::command]
+async fn console_check(state: State<'_, AppState>) -> Res<hare::Health> {
+    let (_, s) = session(&state).await?;
+    let h = s.check().await;
+    if h == hare::Health::Denied {
+        log!("{} no longer accepts this session: it was started again with a new PIN", s.base);
+    }
+    Ok(h)
+}
+
+#[derive(Serialize, Default, Debug)]
+struct OnConsole {
+    found: usize,
+    /// Library games with only some of their files there.
+    incomplete: Vec<String>,
+    /// Games there that the library does not have under that name.
+    unknown: Vec<String>,
+}
+
+/// Files next to games that are not games themselves.
+const NOT_GAMES: [&str; 18] = [
+    "bin", "img", "sub", "ccd", "raw", "txt", "xml", "db", "png", "jpg", "jpeg", "srm", "sav", "cfg", "dat", "json", "nfo", "old",
+];
+
+/// Files in a system's folder on the console and in the folders inside it, as ("Game/", "Game.cue").
+/// Games copied by hand often have a folder of their own.
+async fn games_in(s: &hare::Session, folder: &str) -> Res<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    let mut dirs = vec![String::new()];
+    while let Some(dir) = dirs.pop() {
+        let entries = match s.list(format!("roms/{folder}/{dir}").trim_end_matches('/')).await {
+            Ok(entries) => entries,
+            Err(e) if e.contains("not found") => continue,
+            Err(e) => return Err(e),
+        };
+        for e in entries.into_iter().filter(|e| !e.name.starts_with('.')) {
+            if !e.dir {
+                out.push((dir.clone(), e.name));
+            } else if dir.is_empty() {
+                dirs.push(format!("{}/", e.name));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Syncs which library games are on the connected console's card.
 #[tauri::command]
-async fn console_refresh(state: State<'_, AppState>) -> Res<usize> {
+async fn console_refresh(state: State<'_, AppState>) -> Res<OnConsole> {
     let (device, s) = session(&state).await?;
-    let folders: Vec<String> = {
-        let conn = state.db.lock().unwrap();
-        let mut st = conn
-            .prepare("SELECT DISTINCT system FROM games WHERE system IS NOT NULL AND system<>'Android'")
-            .map_err(err)?;
-        let rows = st.query_map([], |r| r.get(0)).map_err(err)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(err)?
-    };
-    let mut present: Vec<(String, String)> = Vec::new();
-    for f in &folders {
-        match s.list(&format!("roms/{f}")).await {
-            Ok(entries) => present.extend(entries.into_iter().filter(|e| !e.dir).map(|e| (f.clone(), e.name))),
-            Err(e) if e.contains("not found") => {}
-            Err(e) => return Err(e),
+    let mut games: HashMap<String, Vec<db::Game>> = HashMap::new();
+    for g in db::list_games(&state.db.lock().unwrap()).map_err(err)? {
+        if let Some(f) = g.system.clone().filter(|f| f != "Android") {
+            games.entry(f).or_default().push(g);
+        }
+    }
+    let mut r = OnConsole::default();
+    let mut there: Vec<i64> = Vec::new();
+    for (folder, games) in &games {
+        let mut files = games_in(&s, folder).await?;
+        // Playlists first: the discs they list are not games of their own.
+        files.sort_by_key(|(dir, f)| (!dir.is_empty(), !f.to_lowercase().ends_with(".m3u")));
+        let parts_of = |g: &db::Game| -> Vec<String> {
+            companion_files(Path::new(&g.path)).iter().filter_map(|p| Some(p.file_name()?.to_string_lossy().to_string())).collect()
+        };
+        let mut known: Vec<String> = Vec::new();
+        // The library may have the same file twice: then it is the copy that was sent or marked before.
+        let mut on: Vec<&db::Game> = Vec::new();
+        for (_, name) in &files {
+            if known.contains(name) {
+                continue;
+            }
+            let same = games.iter().filter(|g| g.file_name == *name);
+            if let Some(g) = same.max_by_key(|g| (g.devices.contains(&device), g.last_sent_at, !g.missing, -g.id)) {
+                known.push(name.clone());
+                known.extend(parts_of(g));
+                on.push(g);
+            }
+        }
+        there.extend(on.iter().map(|g| g.id));
+        let rest: Vec<&(String, String)> = files.iter().filter(|(_, f)| !known.contains(f)).collect();
+        let off: Vec<&db::Game> = games.iter().filter(|g| !on.iter().any(|o| o.file_name == g.file_name)).collect();
+        if !rest.is_empty() {
+            for g in &off {
+                if parts_of(g).iter().any(|n| rest.iter().any(|(_, f)| f == n)) {
+                    r.incomplete.push(g.title.clone());
+                }
+            }
+        }
+        let same = |f: &str| scan::strip_suffixes(saves::stem(f)).to_lowercase();
+        for (dir, f) in rest {
+            let ext = f.rsplit('.').next().unwrap_or("").to_lowercase();
+            if !NOT_GAMES.contains(&ext.as_str()) {
+                let ours = off.iter().find(|g| same(&g.file_name) == same(f));
+                r.unknown.push(format!("{folder}/{dir}{f}{}", ours.map(|g| format!(" (here it is {})", g.file_name)).unwrap_or_default()));
+            }
         }
     }
     let mut conn = state.db.lock().unwrap();
@@ -265,18 +352,12 @@ async fn console_refresh(state: State<'_, AppState>) -> Res<usize> {
         [device],
     )
     .map_err(err)?;
-    let mut n = 0;
-    for (f, name) in &present {
-        n += tx
-            .execute(
-                "INSERT OR IGNORE INTO game_devices(game_id, device_id)
-                 SELECT id, ?3 FROM games WHERE system=?1 AND file_name=?2",
-                rusqlite::params![f, name, device],
-            )
-            .map_err(err)?;
+    for id in there {
+        r.found += tx.execute("INSERT OR IGNORE INTO game_devices(game_id, device_id) VALUES(?1,?2)", [id, device]).map_err(err)?;
     }
     tx.commit().map_err(err)?;
-    Ok(n)
+    log!("on the console: {} library games; incomplete: {:?}; not in the library: {:?}", r.found, r.incomplete, r.unknown);
+    Ok(r)
 }
 
 #[derive(serde::Serialize)]
@@ -400,17 +481,29 @@ struct SendResult {
 async fn send_to_console<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, ids: Vec<i64>) -> Res<Vec<SendResult>> {
     let (device, s) = session(&state).await?;
     let mut results = Vec::new();
+    let mut gone = None;
     let count = ids.len();
     for (index, id) in ids.into_iter().enumerate() {
         let game = db::get_game(&state.db.lock().unwrap(), id).map_err(err)?;
-        let r = send_one(&app, &s, &game, index, count).await;
+        let r = match &gone {
+            Some(why) => Err(format!("Not sent: {why}")),
+            None => send_one(&app, &s, &game, index, count).await,
+        };
+        if r.is_err() && gone.is_none() {
+            // No use trying the other games on a console that is not there any more.
+            gone = match s.check().await {
+                hare::Health::Ok => None,
+                hare::Health::Offline => Some("the console went offline"),
+                hare::Health::Denied => Some("the console has a new PIN"),
+            };
+        }
         if r.is_ok() {
             let conn = state.db.lock().unwrap();
             conn.execute("UPDATE games SET last_sent_at=?1 WHERE id=?2", rusqlite::params![db::now(), id]).map_err(err)?;
             conn.execute("INSERT OR IGNORE INTO game_devices(game_id, device_id) VALUES(?1,?2)", [id, device])
                 .map_err(err)?;
         }
-        let note = if r.is_ok() { send_note(&game) } else { None };
+        let note = r.as_ref().ok().and_then(|cover| cover.clone().or_else(|| send_note(&game)));
         results.push(SendResult { id, title: game.title.clone(), ok: r.is_ok(), error: r.err(), note });
     }
     Ok(results)
@@ -428,7 +521,8 @@ fn send_note(g: &db::Game) -> Option<String> {
     matches!(ext.as_str(), "cia" | "zcia").then(|| "Now install it in Azahar (Install CIA), then it can be played.".into())
 }
 
-async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Game, index: usize, count: usize) -> Res<()> {
+/// Ok is a remark, if there is one.
+async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Game, index: usize, count: usize) -> Res<Option<String>> {
     let folder = g.system.clone().ok_or("No system set: pick one in the game panel")?;
     let main = PathBuf::from(&g.path);
     if !main.is_file() {
@@ -437,6 +531,8 @@ async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Gam
     let base_dir = main.parent().unwrap().to_path_buf();
     let mut files = companion_files(&main);
     files.push(main.clone()); // the playlist/cue goes last so the shelf never sees it half-uploaded
+    let bytes: u64 = files.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+    log!("sending \"{}\" to {}: {} files, {} MB, from {}", g.title, s.base, files.len(), bytes >> 20, main.display());
     s.mkdir(&format!("roms/{folder}")).await?;
     for f in &files {
         let rel = f.strip_prefix(&base_dir).unwrap_or(f).to_string_lossy().replace('\\', "/");
@@ -453,16 +549,19 @@ async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Gam
         })
         .await?;
     }
-    if let Some(cover) = &g.cover {
-        let cover = PathBuf::from(cover);
-        if cover.is_file() {
-            let stem = main.file_stem().unwrap().to_string_lossy();
-            let png = cover_png(&cover)?;
-            s.mkdir(&format!("roms/{folder}/.media")).await?;
-            s.put_bytes(&format!("roms/{folder}/.media/{stem}.png"), png).await?;
-        }
+    // The game is there and playable: without its cover it still counts as sent.
+    let cover = send_cover(s, g, &folder).await;
+    if let Err(e) = &cover {
+        log!("cover of \"{}\" NOT sent: {e}", g.title);
     }
-    Ok(())
+    Ok(cover.err().map(|e| format!("the game is there, but its cover was not sent: {e}")))
+}
+
+async fn send_cover(s: &hare::Session, g: &db::Game, folder: &str) -> Res<()> {
+    let Some(cover) = g.cover.as_ref().map(PathBuf::from).filter(|c| c.is_file()) else { return Ok(()) };
+    let png = cover_png(&cover)?;
+    s.mkdir(&format!("roms/{folder}/.media")).await?;
+    s.put_bytes(&format!("roms/{folder}/.media/{}.png", saves::stem(&g.file_name)), png).await
 }
 
 #[derive(Serialize, Default)]
@@ -487,6 +586,15 @@ async fn remove_from_console(state: State<'_, AppState>, ids: Vec<i64>) -> Res<R
         let main = PathBuf::from(&g.path);
         let base_dir = main.parent().map(Path::to_path_buf).unwrap_or_default();
         // The playlist/cue goes first, so the shelf never lists a game whose tracks are half gone.
+        let files = match games_in(&s, &folder).await {
+            Ok(f) => f,
+            Err(e) => {
+                res.errors.push(format!("{}: {e}", g.title));
+                continue;
+            }
+        };
+        // At the top, or in a folder of its own.
+        let at = files.iter().filter(|(_, f)| *f == g.file_name).map(|(d, _)| d.as_str()).min().unwrap_or("").to_string();
         let mut rels = vec![g.file_name.clone()];
         let mut subdirs = std::collections::BTreeSet::new();
         for f in companion_files(&main) {
@@ -500,7 +608,7 @@ async fn remove_from_console(state: State<'_, AppState>, ids: Vec<i64>) -> Res<R
         let mut gone = 0;
         let mut failed = false;
         for rel in &rels {
-            match s.delete(&format!("roms/{folder}/{rel}")).await {
+            match s.delete(&format!("roms/{folder}/{at}{rel}")).await {
                 Ok(true) => gone += 1,
                 Ok(false) => {}
                 Err(e) => {
@@ -513,10 +621,15 @@ async fn remove_from_console(state: State<'_, AppState>, ids: Vec<i64>) -> Res<R
         if failed {
             continue;
         }
+        let _ = s.delete(&format!("roms/{folder}/{at}.media/{stem}.png")).await;
         let _ = s.delete(&format!("roms/{folder}/.media/{stem}.png")).await;
         // Track folders the game brought along go if they are now empty (the console refuses otherwise).
         for d in subdirs.iter().rev() {
-            let _ = s.delete(&format!("roms/{folder}/{d}")).await;
+            let _ = s.delete(&format!("roms/{folder}/{at}{d}")).await;
+        }
+        if !at.is_empty() {
+            let _ = s.delete(&format!("roms/{folder}/{at}.media")).await;
+            let _ = s.delete(format!("roms/{folder}/{at}").trim_end_matches('/')).await;
         }
         state
             .db
@@ -663,6 +776,19 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     Ok(res)
 }
 
+// ---------- log ----------
+
+/// An error that the page showed to the user.
+#[tauri::command]
+fn log_shown(text: String) {
+    log!("shown: {}", text.chars().take(4000).collect::<String>());
+}
+
+#[tauri::command]
+fn log_path() -> Res<String> {
+    applog::path().map(|p| p.to_string_lossy().to_string()).ok_or_else(|| "There is no log".into())
+}
+
 // ---------- disc images ----------
 
 #[derive(Serialize)]
@@ -790,6 +916,11 @@ async fn join_tracks<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, 
         })
         .await
         .map_err(err)?;
+        match &out {
+            Ok(Some(j)) => log!("joined {file} -> {} (old files deleted: {}{})", j.cue.display(), j.deleted.0, j.note.iter().map(|n| format!(", {n}")).collect::<String>()),
+            Ok(None) => log!("joining {file} was stopped"),
+            Err(e) => log!("NOT joined {file}: {e}"),
+        }
         match out {
             Ok(Some(Joined { cue, note, deleted })) => {
                 res.done += 1;
@@ -1399,7 +1530,9 @@ pub fn run() {
                     std::process::exit(0);
                 }
             };
-            app.manage(AppState::open(data_dir)?);
+            applog::init(&data_dir);
+            log!("---- Retro Library {} started, library in {}", app.package_info().version, data_dir.display());
+            app.manage(AppState::open(data_dir).inspect_err(|e| log!("cannot open the library: {e}"))?);
             // The window starts hidden so the UI can paint before it appears; the page shows it.
             // Safety net in case the page fails to load.
             if let Some(win) = app.get_webview_window("main") {
@@ -1437,6 +1570,7 @@ pub fn run() {
             console_connect,
             console_disconnect,
             console_refresh,
+            console_check,
             console_apps,
             console_app_icon,
             import_console_apps,
@@ -1452,6 +1586,8 @@ pub fn run() {
             apply_transfer,
             delete_save_backup,
             save_backup_dir,
+            log_shown,
+            log_path,
             join_plan,
             join_tracks,
             cancel_join,

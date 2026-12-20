@@ -71,6 +71,7 @@ code { background: #0a0c0e; padding: 1px 5px; border-radius: 3px; color: var(--a
 .spacer { flex: 1; }
 .console-pill { white-space: nowrap; flex: none; }
 .console-pill.off { color: #b9bfc6; }
+.console-pill.lost { color: #ff8a70; }
 .console-pill.on { color: var(--ok); text-shadow: 0 0 6px #5ee08a; }
 
 /* ---------- layout ---------- */

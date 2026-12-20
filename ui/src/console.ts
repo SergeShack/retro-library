@@ -1,12 +1,12 @@
 // The network console dialog, and adding the Android games installed on a handheld.
-import { call } from "./api";
+import { call, consoleCalls, invoke } from "./api";
 import { $, el, onBusyClick, onEnter } from "./dom";
 import { notAGame } from "./emulators";
 import { reload, render } from "./render";
 import { backupSaves } from "./saves";
 import { devById, state } from "./state";
 import { toast } from "./toast";
-import type { ConsoleApp, ConsoleInfo } from "./types";
+import type { ConsoleApp, ConsoleInfo, Health, OnConsole } from "./types";
 
 const input = (id: string) => $<HTMLInputElement>(id);
 
@@ -15,6 +15,7 @@ export function setConsole(info: ConsoleInfo | null): void {
   const pill = $("#btn-console");
   pill.className = "console-pill " + (info ? "on" : "off");
   pill.textContent = info ? `● ${info.device.name}` : "● Console sync";
+  pill.title = "Network console";
   $("#console-off").hidden = !!info;
   $("#console-on").hidden = !info;
   if (info) {
@@ -25,6 +26,34 @@ export function setConsole(info: ConsoleInfo | null): void {
   }
   render();
 }
+
+// ---------- is it still there? ----------
+let misses = 0, checking = false;
+
+/** One missed answer can be the Wi-Fi; the second one in a row means the console is gone. */
+export async function checkConsole(): Promise<void> {
+  const con = state.console;
+  if (!con || checking || consoleCalls.active) return;
+  checking = true;
+  let health: Health = "offline";
+  try { health = await invoke("console_check"); } catch { /* offline */ } finally { checking = false; }
+  if (state.console !== con || consoleCalls.active) return;
+  if (health === "ok") { misses = 0; return; }
+  if (health === "offline" && ++misses < 2) return;
+  misses = 0;
+  await invoke("console_disconnect").catch(() => undefined);
+  setConsole(null);
+  const why = health === "denied" ? `"${con.device.name}" was opened again and has a new PIN` : `"${con.device.name}" went offline`;
+  const pill = $("#btn-console");
+  pill.classList.add("lost");
+  pill.title = why;
+  const open = document.querySelector("dialog[open]");
+  if (health === "denied" && (!open || open.id === "console-dlg")) openConsole();
+  toast(health === "denied" ? `${why}. Enter it to reconnect.` : `${why}.`, true);
+}
+
+/** Something sent to the console failed: that is one missed answer, find out about the next. */
+export function consoleTrouble(): void { misses = Math.max(misses, 1); void checkConsole(); }
 
 function fillConsoleForm(): void {
   const id = Number($<HTMLSelectElement>("#c-device").value);
@@ -42,7 +71,8 @@ export function openConsole(): void {
   fillConsoleForm();
   input("#c-pin").value = "";
   $("#c-msg").textContent = "";
-  $<HTMLDialogElement>("#console-dlg").showModal();
+  const dlg = $<HTMLDialogElement>("#console-dlg");
+  if (!dlg.open) dlg.showModal();
   $(state.console ? "#c-refresh" : input("#c-host").value ? "#c-pin" : "#c-host").focus();
 }
 
@@ -57,8 +87,11 @@ async function connectConsole(): Promise<void> {
     state.settings.last_device = String(info.device.id);
     void call("set_setting", { key: "last_device", value: String(info.device.id) });
     state.devices = await call("list_devices");
+    misses = 0;
     setConsole(info);
     toast(`Connected: ${info.device.name}`);
+    // What is on it may have changed since the last time. Takes a moment, so nobody waits for it.
+    void refreshGames().catch(() => undefined);
   } finally {
     btn.disabled = false; btn.textContent = "Connect";
   }
@@ -115,17 +148,28 @@ async function importStats(): Promise<void> {
   await reload();
 }
 
+function describe(r: OnConsole): string {
+  const some = (l: string[]) => l.slice(0, 5).join(", ") + (l.length > 5 ? ` and ${l.length - 5} more` : "");
+  return [`On "${state.console?.device.name}": ${r.found} library game${r.found === 1 ? "" : "s"}.`,
+    r.incomplete.length ? `Only partly there, send again: ${some(r.incomplete)}.` : "",
+    r.unknown.length ? `Also there, but not in the library under that name: ${some(r.unknown)}.` : ""].filter(Boolean).join("\n");
+}
+
 async function refreshGames(): Promise<void> {
-  const n = await call("console_refresh");
-  toast(`Found ${n} library games on "${state.console?.device.name}"`);
+  const r = await call("console_refresh");
+  toast(describe(r));
   await reload();
 }
 
 export function initConsole(): void {
+  consoleCalls.onError = consoleTrouble;
+  setInterval(() => void checkConsole(), 10_000);
   $("#btn-console").addEventListener("click", openConsole);
   $("#c-device").addEventListener("change", fillConsoleForm);
-  $("#c-connect").addEventListener("click", connectConsole);
-  onEnter(input("#c-pin"), connectConsole);
+  // call() has shown the error already.
+  const go = () => void connectConsole().catch(() => undefined);
+  $("#c-connect").addEventListener("click", go);
+  onEnter(input("#c-pin"), go);
   $("#c-disconnect").addEventListener("click", async () => { await call("console_disconnect"); setConsole(null); });
   onBusyClick("#c-refresh", "Checking…", refreshGames);
   onBusyClick("#c-apps", "Asking the handheld…", openApps);

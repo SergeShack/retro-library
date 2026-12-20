@@ -45,6 +45,10 @@ export async function startApp(games: Game[], answers: Backend = {}, answerDialo
         { name: "Android", folder: "Android", tag: "AND", color: "#3ddc84" }],
     }),
     show_main: () => null,
+    log_shown: () => null,
+    console_refresh: () => ({ found: 0, incomplete: [], unknown: [] }),
+    console_check: () => "ok",
+    console_disconnect: () => null,
     get_settings: () => ({}),
     set_setting: () => null,
     list_games: () => structuredClone(games),
@@ -61,7 +65,7 @@ export async function startApp(games: Game[], answers: Backend = {}, answerDialo
     const args = (payload ?? {}) as Record<string, unknown>;
     calls.push({ cmd, args });
     if (cmd.startsWith("plugin:dialog|")) return answerDialog;
-    if (cmd === "plugin:clipboard-manager|write_text") return null;
+    if (cmd === "plugin:clipboard-manager|write_text" || cmd === "plugin:opener|reveal_item_in_dir") return null;
     const handler = backend[cmd as keyof Commands] as ((a: unknown) => unknown) | undefined;
     if (!handler) throw new Error(`The test backend has no ${cmd}`);
     return handler(args);

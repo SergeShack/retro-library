@@ -246,6 +246,18 @@ export interface JoinItem {
   old_bytes: number;
 }
 
+/** hare.rs: Health. "denied" = opened again since, with a new PIN. */
+export type Health = "ok" | "offline" | "denied";
+
+/** lib.rs: OnConsole */
+export interface OnConsole {
+  found: number;
+  /** Titles of library games with only some of their files there. */
+  incomplete: string[];
+  /** "system/file" of games there that the library does not have under that name. */
+  unknown: string[];
+}
+
 /** lib.rs: OldTracks */
 export type OldTracks = "keep" | "move" | "delete";
 

@@ -1,5 +1,5 @@
 // The page itself: what is drawn and which commands the buttons send.
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SaveBackup, TransferPlan } from "../src/types";
 import { $, BRICK, cardOf, click, connect, DUO, emit, game, settle, startApp, texts, titles, type } from "./app";
 
@@ -188,10 +188,8 @@ describe("console", () => {
     await click("#btn-console");
     await click("#c-connect");
     expect([$("#c-msg").textContent, app.sent("console_connect").length]).toEqual(["Enter the address and PIN", 0]);
-    const failed = new Promise((r) => process.once("unhandledRejection", r));
     await type("#c-pin", "9999");
     await click("#c-connect");
-    expect(await failed).toBe("Wrong PIN");
     expect([$("#c-msg").textContent, $("#c-connect").textContent, $<HTMLButtonElement>("#c-connect").disabled]).toEqual(["Wrong PIN", "Connect", false]);
   });
 
@@ -334,5 +332,79 @@ describe("disc images", () => {
     await click(menuRow("Join disc tracks into one file…"));
     expect(app.sent("join_plan")).toEqual([{ ids: [5] }]);
     expect($("#toasts").textContent).toContain("every disc is already one file");
+  });
+});
+
+describe("log", () => {
+  it("records the errors that were shown and opens the file", async () => {
+    const app = await startApp(library(), { log_path: () => "C:\\data\\logs\\retro-library.log", console_connect: () => { throw new Error("disk gone"); } });
+    await connect();
+    expect(app.sent("log_shown").map((a) => a.text).join()).toContain("disk gone");
+    await click("#s-log");
+    expect(app.sent("log_path").length).toBe(1);
+    expect(app.calls.some((c) => c.cmd.includes("reveal_item_in_dir"))).toBe(true);
+  });
+});
+
+describe("connection to the console", () => {
+  const tick = () => { for (const f of timers) f(); return settle(); };
+  let timers: (() => void)[] = [];
+  beforeEach(() => {
+    timers = [];
+    vi.spyOn(globalThis, "setInterval").mockImplementation(((f: () => void, ms: number) => { if (ms === 10_000) timers.push(f); return 0; }) as never);
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+  const pill = () => [$("#btn-console").textContent, $("#btn-console").className];
+
+  it("tells what is on the console right after connecting", async () => {
+    const app = await startApp(library(), { console_refresh: () => ({ found: 2, incomplete: ["Enemy Zero"], unknown: ["Saturn/Doom.cue"] }) });
+    await connect();
+    expect(app.sent("console_refresh").length).toBe(1);
+    expect($("#toasts").textContent).toContain('On "Brick": 2 library games.');
+    expect($("#toasts").textContent).toContain("send again: Enemy Zero");
+  });
+
+  it("goes off after two missed answers, not one", async () => {
+    let health: "ok" | "offline" = "ok";
+    const app = await startApp(library(), { console_check: () => health });
+    await connect(); await tick();
+    health = "offline"; await tick();
+    health = "ok"; await tick();
+    health = "offline"; await tick();
+    expect(pill()).toEqual(["● Brick", "console-pill on"]);
+    await tick();
+    expect(pill()).toEqual(["● Console sync", "console-pill off lost"]);
+    expect($("#btn-console").title).toContain("went offline");
+    expect(app.sent("console_disconnect").length).toBe(1);
+    expect($<HTMLDialogElement>("#console-dlg").open).toBe(false);
+    const n = app.sent("console_check").length;
+    await tick();
+    expect(app.sent("console_check").length).toBe(n);
+  });
+
+  it("asks for the new PIN when the console was opened again", async () => {
+    await startApp(library(), { console_check: () => "denied" });
+    await connect(); await tick();
+    expect(pill()[0]).toBe("● Console sync");
+    expect($<HTMLDialogElement>("#console-dlg").open).toBe(true);
+    expect($<HTMLInputElement>("#c-host").value).toBe("10.0.0.5");
+    expect($<HTMLInputElement>("#c-pin").value).toBe("");
+    expect($("#c-msg").textContent).toContain("new PIN");
+  });
+
+  it("does not ask during an upload, and checks right after a failed one", async () => {
+    let finish = () => {};
+    const app = await startApp(library(), {
+      console_check: () => "offline",
+      send_to_console: ({ ids }) => new Promise((r) => { finish = () => r(ids.map((id) => ({ id, title: "Zelda", ok: false, error: "the connection broke", note: null }))); }),
+    });
+    await connect();
+    await click(cardOf("Zelda"), { ctrlKey: true });
+    await click("#btn-send-selected");
+    await tick(); await tick();
+    expect(app.sent("console_check").length).toBe(0);
+    finish(); await settle(); await settle();
+    expect(app.sent("console_check").length).toBe(1);
+    expect(pill()[0]).toBe("● Console sync");
   });
 });

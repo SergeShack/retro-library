@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::test::{mock_builder, mock_context, noop_assets, MockRuntime};
 use tauri::{Manager, State};
@@ -99,6 +99,8 @@ pub struct Console {
     pub host: String,
     /// Every request as "METHOD api path".
     pub log: Arc<Mutex<Vec<String>>>,
+    /// Set when Over The Hare was closed and opened again: earlier sessions are not known any more.
+    pub reopened: Arc<AtomicBool>,
 }
 
 impl Console {
@@ -108,14 +110,15 @@ impl Console {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let host = listener.local_addr().unwrap().to_string();
         let log: Arc<Mutex<Vec<String>>> = Default::default();
-        let (c, l) = (card.clone(), log.clone());
+        let reopened: Arc<AtomicBool> = Default::default();
+        let (c, l, again) = (card.clone(), log.clone(), reopened.clone());
         std::thread::spawn(move || {
             for s in listener.incoming().flatten() {
-                let (c, l) = (c.clone(), l.clone());
-                std::thread::spawn(move || serve(s, kind, &c, &l));
+                let (c, l, again) = (c.clone(), l.clone(), again.clone());
+                std::thread::spawn(move || serve(s, kind, &c, &l, &again));
             }
         });
-        Console { card, host, log }
+        Console { card, host, log, reopened }
     }
     pub fn put(&self, rel: &str, data: impl AsRef<[u8]>) {
         self.card.put(rel, data);
@@ -133,7 +136,7 @@ impl Drop for Console {
     }
 }
 
-fn serve(stream: TcpStream, kind: Kind, card: &TempDir, log: &Mutex<Vec<String>>) -> Option<()> {
+fn serve(stream: TcpStream, kind: Kind, card: &TempDir, log: &Mutex<Vec<String>>, reopened: &AtomicBool) -> Option<()> {
     let mut out = stream.try_clone().ok()?;
     let mut inp = BufReader::new(stream);
     let mut line = String::new();
@@ -154,7 +157,7 @@ fn serve(stream: TcpStream, kind: Kind, card: &TempDir, log: &Mutex<Vec<String>>
     inp.read_exact(&mut body).ok()?;
     log.lock().unwrap().push(format!("{method} {} {p}", api.trim_start_matches("/api/")));
 
-    let authed = headers.get("cookie").is_some_and(|c| c.contains("hare=t0ken"));
+    let authed = headers.get("cookie").is_some_and(|c| c.contains("hare=t0ken")) && !reopened.load(Ordering::Relaxed);
     let (code, reply) = if api == "/api/auth" {
         if body == PIN.as_bytes() { (200, vec![]) } else { (403, vec![]) }
     } else if !authed {

@@ -9,7 +9,7 @@ With --companion it answers like the Android app: /api/info and /api/saveplace
 Mirrors the bits the app uses: /api/auth, list, file (GET/PUT, Content-Length
 only, no chunked), mkdir. roms/ -> <dir>/Roms, states/ -> <dir>/.userdata/shared/.tortos
 """
-import json, os, sys, urllib.parse
+import json, os, secrets, sys, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
@@ -17,7 +17,7 @@ ROOT = os.path.abspath(sys.argv[2] if len(sys.argv) > 2 else "mock-sdcard")
 COMPANION = any(a.endswith("companion") for a in sys.argv)
 SAVEPLACE = "--companion" in sys.argv
 ROOTS = {"roms": "Roms", "saves": "Saves", "bios": "Bios", "states": ".userdata/shared/.tortos"}
-TOKEN = "t0ken"
+TOKEN = secrets.token_hex(8)  # a new one each start, like the real one
 
 def resolve(p):
     p = p.strip("/")

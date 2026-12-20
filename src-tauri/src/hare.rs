@@ -2,12 +2,21 @@
 //! Auth: POST /api/auth with the 4-digit PIN -> cookie `hare=<token>`.
 //! The server does not accept chunked bodies, so uploads always send Content-Length.
 
+use crate::applog::log;
 use futures_util::StreamExt;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::header::{CONTENT_LENGTH, COOKIE, SET_COOKIE};
 use serde::Deserialize;
 use std::path::Path;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// An upload may take as long as it needs, but not stand still for this long. The console itself
+/// hangs up after 20 seconds of silence.
+const STALL: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
+/// For the answer after the last byte: the card may still be writing.
+const FINISH: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 180 });
 
 const PATH_SET: &AsciiSet = &NON_ALPHANUMERIC.remove(b'/').remove(b'-').remove(b'_').remove(b'.').remove(b'~');
 
@@ -49,6 +58,30 @@ pub fn normalize_host(host: &str) -> String {
 
 fn enc(p: &str) -> String {
     utf8_percent_encode(p, PATH_SET).to_string()
+}
+
+/// Whether the console still answers this session.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Health {
+    Ok,
+    Offline,
+    /// It answers, but was started again since, with a new PIN.
+    Denied,
+}
+
+/// The error with its causes: reqwest itself only says "error sending request".
+fn why(e: &dyn std::error::Error) -> String {
+    let mut parts: Vec<String> = vec![];
+    let mut next = Some(e);
+    while let Some(e) = next {
+        let t = e.to_string();
+        if !parts.last().is_some_and(|p| p.contains(&t)) {
+            parts.push(t);
+        }
+        next = e.source();
+    }
+    parts.join(": ")
 }
 
 fn status_err(what: &str, code: reqwest::StatusCode) -> String {
@@ -99,6 +132,8 @@ impl Session {
         let client = reqwest::Client::builder()
             .no_proxy()
             .connect_timeout(Duration::from_secs(5))
+            // Less than the console's 20 seconds, so that a request never goes out on a connection it just closed.
+            .pool_idle_timeout(Duration::from_secs(10))
             .build()
             .map_err(|e| (true, e.to_string()))?;
         let resp = client
@@ -108,7 +143,7 @@ impl Session {
             .timeout(Duration::from_secs(10))
             .send()
             .await
-            .map_err(|e| (false, format!("Cannot reach the console at {base}: {e}. Is Over The Hare (TortOS) or the Retro Library Companion app (Android) open?")))?;
+            .map_err(|e| (false, format!("Cannot reach the console at {base}: {}. Is Over The Hare (TortOS) or the Retro Library Companion app (Android) open?", why(&e))))?;
         if !resp.status().is_success() {
             return Err((true, match resp.status().as_u16() {
                 401 | 403 => "Wrong PIN".to_string(),
@@ -130,6 +165,18 @@ impl Session {
         format!("{}/api/{api}?p={}", self.base, enc(path))
     }
 
+    pub async fn check(&self) -> Health {
+        let r = self.client.get(self.url("list", "roms")).header(COOKIE, &self.cookie).timeout(Duration::from_secs(6)).send().await;
+        match r {
+            Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED => Health::Denied,
+            Ok(_) => Health::Ok,
+            Err(e) => {
+                log!("{} does not answer: {}", self.base, why(&e));
+                Health::Offline
+            }
+        }
+    }
+
     pub async fn list(&self, path: &str) -> Result<Vec<Entry>, String> {
         let resp = self
             .client
@@ -138,7 +185,7 @@ impl Session {
             .timeout(Duration::from_secs(15))
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| why(&e))?;
         if !resp.status().is_success() {
             return Err(status_err(&format!("Listing {path}"), resp.status()));
         }
@@ -156,7 +203,7 @@ impl Session {
             .timeout(Duration::from_secs(10))
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| why(&e))?;
         Ok(())
     }
 
@@ -170,7 +217,7 @@ impl Session {
             .timeout(Duration::from_secs(20))
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| why(&e))?;
         match resp.status().as_u16() {
             200..=299 => Ok(true),
             404 => Ok(false),
@@ -191,7 +238,7 @@ impl Session {
             .timeout(Duration::from_secs(120))
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| why(&e))?;
         if resp.status().as_u16() == 404 {
             return Ok(None);
         }
@@ -211,7 +258,7 @@ impl Session {
             .timeout(Duration::from_secs(10))
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| why(&e))?;
         if !resp.status().is_success() {
             return Ok(false);
         }
@@ -236,7 +283,7 @@ impl Session {
             .timeout(Duration::from_secs(60))
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| why(&e))?;
         if !resp.status().is_success() {
             return Err(status_err(&format!("Upload {remote}"), resp.status()));
         }
@@ -244,18 +291,32 @@ impl Session {
     }
 
     /// Streams a local file with an explicit Content-Length, reporting progress.
-    pub async fn put_file<F>(&self, remote: &str, local: &Path, mut progress: F) -> Result<(), String>
+    pub async fn put_file<F>(&self, remote: &str, local: &Path, progress: F) -> Result<(), String>
+    where
+        F: FnMut(u64, u64) + Send + 'static,
+    {
+        let (start, sent) = (Instant::now(), Arc::new(AtomicU64::new(0)));
+        let r = self.put_stream(remote, local, progress, sent.clone()).await;
+        let (sent, secs) = (sent.load(Ordering::Relaxed) as f64 / 1048576.0, start.elapsed().as_secs_f64());
+        match &r {
+            Ok(()) => log!("sent {remote}: {sent:.1} MB in {secs:.0} s, {:.1} MB/s", sent / secs.max(0.001)),
+            Err(e) => log!("NOT sent after {sent:.1} MB and {secs:.0} s: {e}"),
+        }
+        r
+    }
+
+    async fn put_stream<F>(&self, remote: &str, local: &Path, mut progress: F, count: Arc<AtomicU64>) -> Result<(), String>
     where
         F: FnMut(u64, u64) + Send + 'static,
     {
         let file = tokio::fs::File::open(local).await.map_err(|e| format!("{}: {e}", local.display()))?;
         let total = file.metadata().await.map_err(|e| e.to_string())?.len();
-        let mut sent = 0u64;
         let mut last_report = 0u64;
         progress(0, total);
+        let counted = count.clone();
         let stream = tokio_util::io::ReaderStream::with_capacity(file, 256 * 1024).map(move |chunk| {
             if let Ok(c) = &chunk {
-                sent += c.len() as u64;
+                let sent = counted.fetch_add(c.len() as u64, Ordering::Relaxed) + c.len() as u64;
                 if sent - last_report >= 512 * 1024 || sent == total {
                     last_report = sent;
                     progress(sent, total);
@@ -263,28 +324,93 @@ impl Session {
             }
             chunk
         });
-        // Large ROMs over Wi-Fi: allow ~1 MB/s worst case plus slack.
-        let timeout = Duration::from_secs(60 + total / (1024 * 1024));
-        let resp = self
+        let request = self
             .client
             .put(self.url("file", remote))
             .header(COOKIE, &self.cookie)
             .header(CONTENT_LENGTH, total)
             .body(reqwest::Body::wrap_stream(stream))
-            .timeout(timeout)
-            .send()
-            .await
-            .map_err(|e| format!("Upload {remote}: {e}"))?;
+            .send();
+        let at = || format!("after {} of {} MB", count.load(Ordering::Relaxed) >> 20, total >> 20);
+        let resp = tokio::select! {
+            r = request => r.map_err(|e| format!("Upload {remote}: the connection broke {}. Is there room on the card, and is the console awake? ({})", at(), why(&e)))?,
+            _ = stalled(&count, total) => return Err(format!("Upload {remote}: the console stopped answering {}. Check its Wi-Fi and that it is awake.", at())),
+        };
         if !resp.status().is_success() {
-            return Err(status_err(&format!("Upload {remote}"), resp.status()));
+            let code = resp.status();
+            let said = tokio::time::timeout(Duration::from_secs(5), resp.text()).await.ok().and_then(|t| t.ok()).unwrap_or_default();
+            let said: String = said.trim().chars().take(200).collect();
+            return Err(status_err(&format!("Upload {remote}"), code) + &if said.is_empty() { said } else { format!(" ({said})") });
         }
         Ok(())
+    }
+}
+
+/// Returns once the count has not moved for too long.
+async fn stalled(count: &AtomicU64, total: u64) {
+    let (mut last, mut since) = (0, Instant::now());
+    loop {
+        tokio::time::sleep(STALL / 20).await;
+        let now = count.load(Ordering::Relaxed);
+        if now != last {
+            (last, since) = (now, Instant::now());
+        }
+        if since.elapsed() > if now >= total { FINISH } else { STALL } {
+            return;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A console that reads `take` bytes of the upload, then answers with `reply` or says nothing more.
+    fn odd_console(take: usize, reply: Option<&'static str>) -> Session {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let (mut got, mut buf) = (0, vec![0; 64 * 1024]);
+            while got < take {
+                // Slowly, but never standing still.
+                std::thread::sleep(Duration::from_millis(150));
+                match s.read(&mut buf) {
+                    Ok(n) if n > 0 => got += n,
+                    _ => return,
+                }
+            }
+            match reply {
+                Some("") => {}
+                Some(r) => { let _ = s.write_all(r.as_bytes()); }
+                None => std::thread::sleep(Duration::from_secs(8)),
+            }
+        });
+        Session { base, cookie: String::new(), client: reqwest::Client::builder().no_proxy().build().unwrap() }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_troubles() {
+        let t = crate::testing::TempDir::new();
+        let (small, big) = (t.put("small.bin", vec![1; 900 * 1024]), t.put("big.bin", vec![1; 64 << 20]));
+        let send = |s: Session, f: std::path::PathBuf| async move { s.put_file("roms/x.bin", &f, |_, _| {}).await };
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        let (slow, silent, broken, full, refused) = tokio::join!(
+            // 2 seconds and more, longer than STALL: slow is fine.
+            send(odd_console(900 * 1024, Some(ok)), small.clone()),
+            send(odd_console(1, None), big.clone()),
+            send(odd_console(1, Some("")), big.clone()),
+            send(odd_console(900 * 1024, Some("HTTP/1.1 507 X\r\nContent-Length: 4\r\n\r\nfull")), small.clone()),
+            send(odd_console(900 * 1024, Some("HTTP/1.1 400 X\r\nContent-Length: 8\r\n\r\nbad name")), small.clone()),
+        );
+        assert_eq!(slow, Ok(()));
+        let silent = silent.unwrap_err();
+        assert!(silent.contains("stopped answering after") && silent.contains("of 64 MB"), "{silent}");
+        assert!(broken.unwrap_err().contains("the connection broke after"));
+        assert!(full.unwrap_err().contains("no space left"));
+        assert!(refused.unwrap_err().contains("bad name"));
+    }
+
     #[test]
     fn encoding() {
         assert_eq!(enc("roms/NES/Contra (USA).zip"), "roms/NES/Contra%20%28USA%29.zip");

@@ -1,7 +1,7 @@
 // Things done to games: scanning folders, covers, scraping, sending to and deleting from the console.
 import { ask, open } from "@tauri-apps/plugin-dialog";
 import { call, coverSrc, on } from "./api";
-import { openConsole } from "./console";
+import { consoleTrouble, openConsole } from "./console";
 import { renderDetails } from "./details";
 import { $, present } from "./dom";
 import { fmtSize } from "./format";
@@ -125,7 +125,10 @@ export async function sendGames(selected: number[]): Promise<void> {
     for (const note of new Set(ok.map((r) => r.note))) {
       if (note) toast(`${ok.filter((r) => r.note === note).map((r) => `"${r.title}"`).join(", ")}: ${note}`);
     }
-    for (const b of res.filter((r) => !r.ok)) toast(`«${b.title}»: ${b.error}`, true);
+    const bad = res.filter((r) => !r.ok);
+    for (const b of bad.slice(0, 3)) toast(`«${b.title}»: ${b.error}`, true);
+    if (bad.length > 3) toast(`${bad.length - 3} more games were not sent`, true);
+    if (bad.length) consoleTrouble();
     await reload();
   } finally {
     state.sending = false;
