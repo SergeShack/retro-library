@@ -340,45 +340,16 @@ async fn import_console_apps(state: State<'_, AppState>, packages: Vec<String>) 
     Ok(added)
 }
 
-/// Files that must travel with a ROM: tracks of a .cue/.gdi, discs of an .m3u.
+/// Files that must travel with a ROM: tracks of a .cue/.gdi, discs of an .m3u and their tracks.
 fn companion_files(main: &Path) -> Vec<PathBuf> {
     let Some(dir) = main.parent() else { return vec![] };
-    let ext = main.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let Ok(text) = std::fs::read_to_string(main) else { return vec![] };
     let mut out = Vec::new();
-    match ext.as_str() {
-        "cue" => {
-            for line in text.lines() {
-                let l = line.trim();
-                if l.to_uppercase().starts_with("FILE") {
-                    if let (Some(a), Some(b)) = (l.find('"'), l.rfind('"')) {
-                        if b > a {
-                            out.push(dir.join(&l[a + 1..b]));
-                        }
-                    }
-                }
-            }
+    for name in scan::referenced(main) {
+        let p = dir.join(name);
+        if main.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u")) {
+            out.extend(companion_files(&p));
         }
-        "gdi" => {
-            for line in text.lines().skip(1) {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 5 {
-                    out.push(dir.join(parts[4].trim_matches('"')));
-                }
-            }
-        }
-        "m3u" => {
-            for line in text.lines() {
-                let l = line.trim();
-                if !l.is_empty() && !l.starts_with('#') {
-                    let p = dir.join(l);
-                    let mut nested = companion_files(&p);
-                    out.push(p);
-                    out.append(&mut nested);
-                }
-            }
-        }
-        _ => {}
+        out.push(p);
     }
     out.retain(|p| p.is_file());
     out

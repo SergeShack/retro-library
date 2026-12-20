@@ -113,7 +113,7 @@ fn is_companion(file: &Path, ext: &str) -> bool {
                     if p.file_stem() == file.file_stem() {
                         return true;
                     }
-                    if let Ok(txt) = std::fs::read_to_string(&p) {
+                    if let Some(txt) = read_sheet(&p) {
                         if txt.contains(&name) {
                             return true;
                         }
@@ -142,39 +142,29 @@ fn norm_key(name: &str) -> String {
     stem.to_string()
 }
 
-/// Files a descriptor points at (relative to its folder).
-fn referenced(path: &Path, ext: &str) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else { return vec![] };
-    let mut out = Vec::new();
-    match ext {
-        "cue" => {
-            for l in text.lines().map(str::trim) {
-                if l.len() > 4 && l[..4].eq_ignore_ascii_case("FILE") {
-                    if let (Some(a), Some(b)) = (l.find('"'), l.rfind('"')) {
-                        if b > a {
-                            out.push(l[a + 1..b].to_string());
-                        }
-                    }
-                }
-            }
-        }
-        "gdi" => {
-            for l in text.lines().skip(1) {
-                if let Some(f) = l.split_whitespace().nth(4) {
-                    out.push(f.trim_matches('"').to_string());
-                }
-            }
-        }
-        "m3u" => {
-            for l in text.lines().map(str::trim) {
-                if !l.is_empty() && !l.starts_with('#') {
-                    out.push(l.to_string());
-                }
-            }
-        }
-        _ => {}
+/// The text of a .cue/.gdi/.m3u. Old ones are often not UTF-8.
+fn read_sheet(path: &Path) -> Option<String> {
+    std::fs::read(path).ok().map(|b| String::from_utf8_lossy(&b).trim_start_matches('\u{feff}').to_string())
+}
+
+fn quoted(line: &str) -> Option<&str> {
+    let (a, b) = (line.find('"')?, line.rfind('"')?);
+    (b > a).then(|| &line[a + 1..b])
+}
+
+/// Files a .cue, .gdi or .m3u points at, relative to its folder. Empty for anything else.
+pub fn referenced(path: &Path) -> Vec<String> {
+    let ext = ext_of(path).unwrap_or_default();
+    if !matches!(ext.as_str(), "cue" | "gdi" | "m3u") {
+        return vec![];
     }
-    out
+    let text = read_sheet(path).unwrap_or_default();
+    let lines = text.lines().map(str::trim);
+    match ext.as_str() {
+        "cue" => lines.filter(|l| l.get(..4).is_some_and(|w| w.eq_ignore_ascii_case("FILE"))).filter_map(quoted).map(String::from).collect(),
+        "gdi" => lines.skip(1).filter_map(|l| quoted(l).or_else(|| l.split_whitespace().nth(4))).map(String::from).collect(),
+        _ => lines.filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect(),
+    }
 }
 
 fn dedupe_discs(mut cands: Vec<Cand>) -> Vec<Cand> {
@@ -189,14 +179,13 @@ fn dedupe_discs(mut cands: Vec<Cand>) -> Vec<Cand> {
         }
         let name = c.path.file_name().unwrap().to_string_lossy().to_string();
         let mut keys = vec![norm_key(&name)];
-        for r in referenced(&c.path, &c.ext) {
+        for r in referenced(&c.path) {
             let file = r.rsplit(['/', '\\']).next().unwrap_or(&r).to_string();
             keys.push(norm_key(&file));
             // An .m3u also claims its discs' own track files.
             if c.ext == "m3u" {
                 let disc = c.path.parent().unwrap().join(&r);
-                let dext = ext_of(&disc).unwrap_or_default();
-                keys.extend(referenced(&disc, &dext).iter().map(|f| norm_key(f)));
+                keys.extend(referenced(&disc).iter().map(|f| norm_key(f)));
             }
         }
         if keys.iter().any(|k| claimed.contains(k)) {
