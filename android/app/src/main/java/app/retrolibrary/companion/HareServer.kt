@@ -40,7 +40,7 @@ class HareServer(
     @Volatile var port: Int = 0; private set
 
     companion object {
-        const val VERSION = "0.2.0"
+        const val VERSION = "0.2.1"
         fun newPin(): String = (SecureRandom().nextInt(9000) + 1000).toString()
     }
 
@@ -256,7 +256,8 @@ class HareServer(
 
     private fun putFile(r: Req, p: String, out: OutputStream): Boolean {
         if (r.headers["content-length"] == null) return text(out, 411, "need Content-Length") .let { false }
-        val f = fs.real(p, forWrite = true)
+        // The body has to be read even when it is refused, or it would be taken for the next request.
+        val f = try { fs.real(p, forWrite = true) } catch (e: VirtualFs.BadPath) { drain(r); throw e }
         if (f == null) { drain(r); return text(out, 400, "cannot write there") }
         f.parentFile?.mkdirs()
         val tmp = File(f.parentFile, f.name + ".part")

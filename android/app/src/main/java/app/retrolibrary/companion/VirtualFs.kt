@@ -81,8 +81,17 @@ class VirtualFs(private val cfg: Config) {
 
     private fun systemsWithRoms(): List<String> = ALIASES.keys.filter { romDir(it) != null }
 
-    /** Stems of every ROM of one system (top level and one folder deeper, e.g. multi-disc sets). */
+    private val stemCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Set<String>>>()
+
+    /** Stems of every ROM of one system. Kept for a few seconds: one backup asks for them for every file. */
     private fun romStems(system: String): Set<String> {
+        val now = System.nanoTime()
+        stemCache[system]?.let { (at, stems) -> if (now - at < 5_000_000_000) return stems }
+        return readStems(system).also { stemCache[system] = now to it }
+    }
+
+    /** Top level and one folder deeper, e.g. multi-disc sets. */
+    private fun readStems(system: String): Set<String> {
         val dir = romDir(system) ?: return emptySet()
         val out = HashSet<String>()
         dir.listFiles()?.forEach { f ->
@@ -115,6 +124,24 @@ class VirtualFs(private val cfg: Config) {
         return false
     }
 
+    /**
+     * Games of two systems can have the same file name (Tetris on NES and on Game Boy). Drops the files
+     * lying in a folder that only holds saves of other systems; what cannot be told apart stays.
+     */
+    private fun withoutOthers(kind: String, sys: String, files: List<File>): List<File> {
+        if (files.isEmpty() || usesDrastic(sys)) return files
+        val others = systemsWithRoms().filter { it != sys && !usesDrastic(it) }.flatMapTo(HashSet()) { romStems(it) }
+        val shared = files.filter { owns(kind, it.name, others) }.toSet()
+        if (shared.isEmpty()) return files
+        val own = romStems(sys)
+        fun dirs(stems: Set<String>, not: Set<String>) = listOf("saves", "states").flatMapTo(HashSet()) { k ->
+            raFiles(raRoot(k)).filter { it.parentFile != raRoot(k) && owns(k, it.name, stems) && !owns(k, it.name, not) }
+                .map { it.parentFile!!.name }
+        }
+        val foreign = dirs(others, own) - dirs(own, others)
+        return files.filter { it !in shared || it.parentFile == raRoot(kind, sys) || it.parentFile!!.name !in foreign }
+    }
+
     private fun usesDrastic(system: String?) = system == "NDS" && cfg.drasticDir?.isDirectory == true
 
     /** Where saves or states of a system live: DraStic for DS when it is installed, else RetroArch. */
@@ -134,9 +161,9 @@ class VirtualFs(private val cfg: Config) {
         val root = raRoot(kind, sys)
         if (usesDrastic(sys)) return root
         val stems = romStems(sys)
-        fun used(k: String): File? = raRoot(k).listFiles()?.filter { it.isDirectory }?.mapNotNull { d ->
-            d.listFiles()?.filter { it.isFile && owns(k, it.name, stems) }?.maxOfOrNull { it.lastModified() }?.let { d to it }
-        }?.maxByOrNull { it.second }?.first
+        fun used(k: String): File? =
+            withoutOthers(k, sys, raFiles(raRoot(k)).filter { it.parentFile != raRoot(k) && owns(k, it.name, stems) })
+                .maxByOrNull { it.lastModified() }?.parentFile
         used(kind)?.let { return it }
         // Saves and states are sorted the same way.
         used(if (kind == "saves") "states" else "saves")?.let { return File(root, it.name) }
@@ -144,7 +171,10 @@ class VirtualFs(private val cfg: Config) {
         return if (files.none { it.isDirectory } || files.any { it.isFile && owns(kind, it.name, stems) }) root else null
     }
 
-    private fun existing(root: File, name: String) = raFiles(root).filter { it.name == name }.maxByOrNull { it.lastModified() }
+    private fun existing(kind: String, sys: String?, name: String): File? {
+        val same = raFiles(raRoot(kind, sys)).filter { it.name == name }
+        return (if (sys == null) same else withoutOthers(kind, sys, same)).maxByOrNull { it.lastModified() }
+    }
 
     /** Where a save (or state) of this game has to go to be picked up, and why a place is missing. */
     fun places(kind: String, system: String, stem: String): Pair<List<Place>, String?> {
@@ -154,7 +184,7 @@ class VirtualFs(private val cfg: Config) {
         var note: String? = null
         val drastic = usesDrastic(sys)
         val name = if (kind == "states") "$stem.state" else if (drastic) "$stem.dsv" else "$stem.srm"
-        val f = existing(raRoot(kind, sys), name) ?: coreDir(kind, sys)?.let { File(it, name) }
+        val f = existing(kind, sys, name) ?: coreDir(kind, sys)?.let { File(it, name) }
         if (f != null) out += Place(name, if (drastic) "DraStic" else "RetroArch", f)
         else note = "RetroArch keeps saves in a folder per core and has none for this system yet. " +
             "Start any game of this system in RetroArch once, quit it, and try again."
@@ -170,6 +200,7 @@ class VirtualFs(private val cfg: Config) {
     fun real(path: String, forWrite: Boolean = false): File? {
         val s = segments(path)
         if (s.isEmpty()) return null
+        if (forWrite && s[0] == "roms") stemCache.clear()
         return when (s[0]) {
             "roms" -> when {
                 s.size == 1 -> cfg.romsRoot
@@ -189,7 +220,7 @@ class VirtualFs(private val cfg: Config) {
                     else -> {
                         val name = s.last()
                         val sys = if (s.size >= 3) systemOf(s[1]) else null
-                        existing(root, name)
+                        existing(s[0], sys, name)
                             ?: if (sys != null && s[0] == "saves" && name.endsWith(".sav", true) && romDir(sys) != null) File(romDir(sys), name)
                             else File((if (sys != null && forWrite) coreDir(s[0], sys) else null) ?: root, name)
                     }
@@ -212,7 +243,7 @@ class VirtualFs(private val cfg: Config) {
                 val stems = romStems(sys)
                 val ds = usesDrastic(sys)
                 val side = if (kind == "saves") sideSaves(sys, stems) else emptyList()
-                return (raFiles(raRoot(kind, sys)).filter { owns(kind, it.name, stems, ds) }.sortedByDescending { it.lastModified() } + side)
+                return (withoutOthers(kind, sys, raFiles(raRoot(kind, sys)).filter { owns(kind, it.name, stems, ds) }).sortedByDescending { it.lastModified() } + side)
                     .distinctBy { it.name }
                     .map { Entry(it.name, "$kind/$sys/${it.name}", false, it.length(), it.lastModified() / 1000) }
                     .sortedBy { it.name.lowercase() }
