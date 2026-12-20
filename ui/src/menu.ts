@@ -1,4 +1,5 @@
 // Right-click menu on games.
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { call } from "./api";
 import { openCatalog } from "./catalog";
@@ -56,8 +57,9 @@ function item(label: string, { icon, onclick, disabled, checked, hint, danger, s
 }
 const separator = () => el("div", { class: "msep" });
 
+/** Through the app, not navigator.clipboard: WebView2 can ask for leave to read the clipboard for that. */
 async function copy(text: string): Promise<void> {
-  await navigator.clipboard.writeText(text);
+  try { await writeText(text); } catch (e) { toast(String(e), true); return; }
   toast("Copied");
 }
 

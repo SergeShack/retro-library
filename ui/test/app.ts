@@ -61,6 +61,7 @@ export async function startApp(games: Game[], answers: Backend = {}, answerDialo
     const args = (payload ?? {}) as Record<string, unknown>;
     calls.push({ cmd, args });
     if (cmd.startsWith("plugin:dialog|")) return answerDialog;
+    if (cmd === "plugin:clipboard-manager|write_text") return null;
     const handler = backend[cmd as keyof Commands] as ((a: unknown) => unknown) | undefined;
     if (!handler) throw new Error(`The test backend has no ${cmd}`);
     return handler(args);

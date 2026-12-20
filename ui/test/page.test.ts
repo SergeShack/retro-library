@@ -118,6 +118,18 @@ describe("context menu", () => {
     expect($("#ctx").hidden).toBe(true);
   });
 
+  it("copies titles without touching the web clipboard, which can ask to read it", async () => {
+    const web = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: web, readText: web, read: web, write: web }, configurable: true });
+    const app = await startApp(library());
+    await click(cardOf("Zelda"));
+    openMenu("Zelda");
+    await click(menuRow("Copy title"));
+    expect(app.calls.filter((c) => c.cmd.includes("clipboard")).map((c) => [c.cmd, c.args["text"]])).toEqual([["plugin:clipboard-manager|write_text", "Zelda"]]);
+    expect(web).not.toHaveBeenCalled();
+    expect(texts(".toast")).toEqual(["Copied"]);
+  });
+
   it("selects the game under the pointer and closes on Escape", async () => {
     await startApp(library());
     await click(cardOf("Zelda"));
