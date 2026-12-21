@@ -26,6 +26,8 @@ interface State {
   console: ConsoleInfo | null;
   sending: boolean;
   scraping: boolean;
+  /** Manuals are being downloaded. */
+  manuals: boolean;
   /** Disc images are being converted. */
   joining: boolean;
 }
@@ -35,7 +37,7 @@ export const state: State = {
   settings: {}, games: [], tags: [], roots: [], devices: [],
   filter: { kind: "all", value: null }, search: "", sort: "title",
   selected: new Set(), focus: null, lastClicked: null,
-  console: null, sending: false, scraping: false, joining: false,
+  console: null, sending: false, scraping: false, manuals: false, joining: false,
 };
 
 export const gameById = (id: number | null): Game | undefined => state.games.find((g) => g.id === id);

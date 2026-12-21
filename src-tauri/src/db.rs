@@ -141,6 +141,10 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         // A hash per file of a backup, in the order of `files`: tells what changed without reading it all again.
         conn.execute_batch("ALTER TABLE save_backups ADD COLUMN hashes TEXT NOT NULL DEFAULT ''; PRAGMA user_version = 6;")?;
     }
+    if v < 7 {
+        // The game's manual (a PDF on disk).
+        conn.execute_batch("ALTER TABLE games ADD COLUMN manual TEXT; PRAGMA user_version = 7;")?;
+    }
     Ok(())
 }
 
@@ -277,12 +281,14 @@ pub struct Game {
     /// What the emulator names saves by: a Nintendo 3DS title id or a PSP disc id.
     pub title_id: Option<String>,
     pub encrypted: bool,
+    /// Path of the game's manual (PDF).
+    pub manual: Option<String>,
 }
 
 const GAME_SELECT: &str = "SELECT g.id, g.path, g.file_name, g.title, g.system, g.size, g.rating, g.status, g.notes,
     g.cover, g.missing, g.on_console, g.last_sent_at, g.added_at,
     COALESCE(s.secs, 0), COALESCE(s.cnt, 0), s.last,
-    g.genre, g.developer, g.publisher, g.year, g.players, g.description, g.scraped_at, g.title_id, g.encrypted
+    g.genre, g.developer, g.publisher, g.year, g.players, g.description, g.scraped_at, g.title_id, g.encrypted, g.manual
   FROM games g
   LEFT JOIN (SELECT game_id, SUM(seconds) AS secs, COUNT(*) AS cnt, MAX(started_at) AS last
              FROM play_sessions WHERE game_id IS NOT NULL GROUP BY game_id) s ON s.game_id = g.id";
@@ -316,6 +322,7 @@ fn row_to_game(r: &rusqlite::Row) -> rusqlite::Result<Game> {
         scraped_at: r.get(23)?,
         title_id: r.get(24)?,
         encrypted: r.get(25)?,
+        manual: r.get(26)?,
     })
 }
 
@@ -483,7 +490,7 @@ mod tests {
         let c = open(&p).unwrap();
         c.execute("INSERT INTO games(path,file_name,title,system,added_at) VALUES('m','RR (USA)_mixed.cue','RR mixed','Saturn',0)", []).unwrap();
         // Back to what version 2 looked like.
-        c.execute_batch("ALTER TABLE games DROP COLUMN title_id; ALTER TABLE games DROP COLUMN encrypted; ALTER TABLE save_backups DROP COLUMN hashes; PRAGMA user_version = 2;").unwrap();
+        c.execute_batch("ALTER TABLE games DROP COLUMN title_id; ALTER TABLE games DROP COLUMN encrypted; ALTER TABLE save_backups DROP COLUMN hashes; ALTER TABLE games DROP COLUMN manual; PRAGMA user_version = 2;").unwrap();
         drop(c);
         let c = open(&p).unwrap();
         assert_eq!(c.query_row("SELECT title FROM games WHERE path='m'", [], |r| r.get::<_, String>(0)).unwrap(), "RR");

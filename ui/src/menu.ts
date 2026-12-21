@@ -6,7 +6,7 @@ import { openCatalog } from "./catalog";
 import { openJoin } from "./discs";
 import { el, present } from "./dom";
 import { STATUS_ICONS, STATUS_LABELS } from "./format";
-import { patchGames, pickCover, removeFromConsole, scrapeGames, sendGames } from "./games";
+import { downloadManuals, openManual, patchGames, pickCover, removeFromConsole, scrapeGames, searchManualOnline, sendGames } from "./games";
 import { ic, type IconName } from "./icons";
 import { reload, render } from "./render";
 import { backupSaves } from "./saves";
@@ -100,6 +100,10 @@ export function openGameMenu(e: MouseEvent, g: Game): void {
     item(`Find cover and info${n}`, { icon: "search", disabled: state.scraping, onclick: () => scrapeGames(ids, true) }),
     item("Pick cover from catalog…", { icon: "catalog", disabled: !g.system, onclick: () => openCatalog(g, ids) }),
     many ? null : item("Use cover from disk…", { icon: "image", onclick: () => pickCover(g) }),
+    apps ? null : many || !g.manual
+      ? item(`Download manual${many ? "s" : ""}${n}`, { icon: "book", disabled: state.manuals, onclick: () => downloadManuals(ids) })
+      : item("Open manual", { icon: "book", onclick: () => openManual(g) }),
+    many || apps ? null : item("Search manual online", { icon: "search", onclick: () => searchManualOnline(g) }),
     games.some((x) => /\.cue$/i.test(x.file_name)) ? item(`Join disc tracks into one file${n}…`, { icon: "disk", disabled: state.joining, onclick: () => openJoin(ids) }) : null,
     separator(),
     many ? null : item("Show in folder", { icon: "folder", onclick: () => revealItemInDir(g.path) }),

@@ -1,5 +1,6 @@
-// Things done to games: scanning folders, covers, scraping, sending to and deleting from the console.
+// Things done to games: scanning folders, covers, scraping, manuals, sending to and deleting from the console.
 import { ask, open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { call, coverSrc, on } from "./api";
 import { consoleTrouble, openConsole } from "./console";
 import { renderDetails } from "./details";
@@ -110,6 +111,60 @@ on("scrape-progress", (p) => {
   if (!p.cover && !p.meta) tally.miss++;
   hud.set({ done: p.done, total: p.total, sub: `Covers ${tally.covers} · Info ${tally.meta} · Not found ${tally.miss}` });
 });
+
+// ---------- manuals ----------
+let manualTally = { found: 0, miss: 0 };
+
+export async function downloadManuals(selected: number[]): Promise<void> {
+  const ids = selected.filter((id) => { const g = gameById(id); return g && !isApp(g); });
+  if (state.manuals || !ids.length) return;
+  state.manuals = true; renderDetails();
+  manualTally = { found: 0, miss: 0 };
+  hud.show("Manuals", { text: "Asking ScreenScraper…" });
+  let finished = false;
+  try {
+    const r = await call("download_manuals", { ids });
+    finished = true;
+    if (r.found) hud.done(r.found === 1 ? "1 manual" : `${r.found} manuals`); else hud.hide();
+    const one = r.total === 1 ? gameById(ids[0]!) : undefined;
+    if (one && r.found) toast(`The manual of "${one.title}" is downloaded.`);
+    else if (one && r.had) toast(`"${one.title}" already has a manual.`);
+    else if (one && r.not_found.length) toast(`ScreenScraper does not know "${one.title}". Try "Search manual online".`, true);
+    else if (one && r.no_manual.length) toast(`ScreenScraper has no manual for "${one.title}". Try "Search manual online".`, true);
+    else if (!one) {
+      let msg = `Manuals: ${r.found} downloaded`;
+      if (r.had) msg += `, ${r.had} already there`;
+      if (r.no_manual.length) msg += `\nNo manual on ScreenScraper: ${r.no_manual.length}` + (r.no_manual.length <= 5 ? ` (${r.no_manual.join(", ")})` : "");
+      if (r.not_found.length) msg += `\nGame not known to ScreenScraper: ${r.not_found.length}` + (r.not_found.length <= 5 ? ` (${r.not_found.join(", ")})` : "");
+      toast(msg);
+    }
+    if (r.errors.length) toast(r.errors.slice(0, 3).join("\n"), true);
+    if (r.stopped) toast(r.stopped, true);
+    await reload();
+  } finally {
+    state.manuals = false;
+    if (!finished) hud.hide();
+    renderDetails();
+  }
+}
+
+on("manual-progress", (p) => {
+  if (p.game_id == null) { hud.set({ done: p.done, total: p.total, text: p.title }); return; }
+  if (p.found) manualTally.found++; else manualTally.miss++;
+  hud.set({ done: p.done, total: p.total, sub: `Found ${manualTally.found} · Not found ${manualTally.miss}` });
+});
+
+export async function openManual(g: Game): Promise<void> {
+  try { await call("open_manual", { id: g.id }); }
+  catch { await reload(); }
+}
+
+/** Manual collections that ScreenScraper does not cover, searched by title in the browser. */
+export async function searchManualOnline(g: Game): Promise<void> {
+  const system = g.system ? ` ${g.system}` : "";
+  const q = encodeURIComponent(`${g.title}${system} manual`);
+  await openUrl(`https://archive.org/search?query=${q}`).catch((e: unknown) => toast(String(e), true));
+}
 
 // ---------- console ----------
 export async function sendGames(selected: number[]): Promise<void> {

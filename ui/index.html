@@ -126,6 +126,16 @@
       <h3 class="sec">Covers</h3>
       <label class="check"><input id="s-enhance" type="checkbox" /> Enhance faded covers</label>
       <p class="hint">Restores contrast on washed-out scans. Only changes how they look here, not the image files.</p>
+      <h3 class="sec">Manuals</h3>
+      <p class="hint">Game manuals (PDF) come from <code>screenscraper.fr</code> and are saved in a <code>manuals</code> folder next to the ROM. This needs a ScreenScraper developer id and password. Your own ScreenScraper login is optional and gives more requests a day. They are kept in <code>screenscraper.json</code> in the library's data folder.</p>
+      <div class="ss-grid">
+        <input id="ss-devid" placeholder="Developer id" autocomplete="off" />
+        <input id="ss-devpass" type="password" placeholder="Developer password" autocomplete="off" />
+        <input id="ss-user" placeholder="Your login (optional)" autocomplete="off" />
+        <input id="ss-pass" type="password" placeholder="Your password (optional)" autocomplete="off" />
+      </div>
+      <div class="ss-save"><button id="ss-save" type="button">Save</button><span id="ss-state" class="hint"></span></div>
+
       <h3 class="sec">Disc images</h3>
       <p class="hint">Some emulators only read discs whose tracks are all in one file (<code>Game_mixed.cue</code>). Games in separate tracks can be converted one by one from the right-click menu, or all at once here.</p>
       <button id="s-join" type="button" data-icon="disk"><span class="lbl">Join disc tracks into one file…</span></button>

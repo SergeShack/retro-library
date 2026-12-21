@@ -10,7 +10,7 @@ import { renderGrid } from "./grid";
 import { reload } from "./render";
 import { devColor, state } from "./state";
 import { toast } from "./toast";
-import type { Device, DeviceKind } from "./types";
+import type { Device, DeviceKind, ScreenScraperView } from "./types";
 
 /** Folders were added or removed: scan when the dialog closes. */
 let rootsChanged = false;
@@ -47,8 +47,31 @@ export function renderSettings(): void {
     : [el("div", { class: "empty-row", text: "No consoles yet" })]));
 }
 
+function showScreenScraper(v: ScreenScraperView): void {
+  $<HTMLInputElement>("#ss-devid").value = v.dev_id;
+  $<HTMLInputElement>("#ss-user").value = v.user;
+  for (const [id, has] of [["#ss-devpass", v.has_dev_password], ["#ss-pass", v.has_password]] as const) {
+    const input = $<HTMLInputElement>(id);
+    input.value = "";
+    input.placeholder = has ? "Saved (type to change)" : id === "#ss-pass" ? "Your password (optional)" : "Developer password";
+  }
+  $("#ss-state").textContent = v.dev_id && v.has_dev_password ? "Manuals can be downloaded." : "Not set up yet.";
+}
+
+async function saveScreenScraper(): Promise<void> {
+  const pass = (id: string) => $<HTMLInputElement>(id).value || null;
+  const login = $<HTMLInputElement>("#ss-user").value.trim();
+  showScreenScraper(await call("set_screenscraper", {
+    devId: $<HTMLInputElement>("#ss-devid").value, devPassword: pass("#ss-devpass"),
+    // No login: no password either.
+    user: login, password: login ? pass("#ss-pass") : "",
+  }));
+  toast("ScreenScraper settings saved");
+}
+
 export function openSettings(): void {
   $<HTMLInputElement>("#s-enhance").checked = enhanceOn();
+  void call("get_screenscraper").then(showScreenScraper);
   rootsChanged = false;
   renderSettings();
   $<HTMLDialogElement>("#settings-dlg").showModal();
@@ -75,6 +98,8 @@ export function initSettings(): void {
   $("#s-add-root").addEventListener("click", async () => { if (await addRoot()) rootsChanged = true; });
   $("#s-log").addEventListener("click", async () => revealItemInDir(await call("log_path")).catch((e: unknown) => toast(String(e), true)));
   $("#d-add").addEventListener("click", addDevice);
+  $("#ss-save").addEventListener("click", saveScreenScraper);
+  for (const id of ["#ss-devid", "#ss-devpass", "#ss-user", "#ss-pass"]) onEnter($<HTMLInputElement>(id), saveScreenScraper);
   onEnter($<HTMLInputElement>("#d-name"), addDevice);
   $("#settings-dlg").addEventListener("close", () => { if (rootsChanged) void scan(); });
 }

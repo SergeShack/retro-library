@@ -131,6 +131,56 @@ describe("details", () => {
   });
 });
 
+describe("manuals", () => {
+  it("downloads the manual of a game, then opens it", async () => {
+    const app = await startApp(library(), {
+      download_manuals: async ({ ids }) => {
+        await emit("manual-progress", { done: 0, total: 1, title: "Zelda", game_id: null, found: false });
+        Object.assign(app.games[0]!, { manual: "C:\\games\\manuals\\Zelda.pdf" });
+        return { total: ids.length, found: 1, had: 0, not_found: [], no_manual: [], errors: [], stopped: null };
+      },
+      open_manual: () => null,
+    });
+    await click(cardOf("Zelda"));
+    expect(texts("#details button")).not.toContain("Open manual");
+    await click($('#details button[title="Download the manual (ScreenScraper)"]'));
+    expect(app.sent("download_manuals")).toEqual([{ ids: [1] }]);
+    expect($("#toasts").textContent).toContain('The manual of "Zelda" is downloaded.');
+    expect(document.querySelector('#details button[title="Download the manual (ScreenScraper)"]')).toBeNull();
+    await click([...document.querySelectorAll("#details .manual-row button")][0]!);
+    expect(app.sent("open_manual")).toEqual([{ id: 1 }]);
+  });
+
+  it("tells when ScreenScraper has none and offers a search in the menu", async () => {
+    const app = await startApp(library(), {
+      download_manuals: () => ({ total: 1, found: 0, had: 0, not_found: [], no_manual: ["Metroid"], errors: [], stopped: null }),
+    });
+    openMenu("Metroid");
+    await click(menuRow("Download manual"));
+    expect(app.sent("download_manuals")).toEqual([{ ids: [3] }]);
+    expect($("#toasts").textContent).toContain('ScreenScraper has no manual for "Metroid"');
+    openMenu("Metroid");
+    await click(menuRow("Search manual online"));
+    const open = app.calls.find((c) => c.cmd === "plugin:opener|open_url");
+    expect(String(open?.args["url"])).toBe("https://archive.org/search?query=Metroid%20Game%20Boy%20Advance%20manual");
+  });
+
+  it("keeps saved passwords that were not typed again", async () => {
+    const app = await startApp(library(), {
+      get_screenscraper: () => ({ dev_id: "me", has_dev_password: true, user: "", has_password: false }),
+      set_screenscraper: ({ devId, user }) => ({ dev_id: devId, has_dev_password: true, user, has_password: true }),
+    });
+    await click("#btn-settings");
+    expect($<HTMLInputElement>("#ss-devid").value).toBe("me");
+    expect($<HTMLInputElement>("#ss-devpass").placeholder).toBe("Saved (type to change)");
+    await type("#ss-user", "player");
+    await type("#ss-pass", "pw");
+    await click("#ss-save");
+    expect(app.sent("set_screenscraper")).toEqual([{ devId: "me", devPassword: null, user: "player", password: "pw" }]);
+    expect($("#ss-state").textContent).toBe("Manuals can be downloaded.");
+  });
+});
+
 describe("Nintendo 3DS", () => {
   it("warns about an encrypted file and counts a save folder as one save", async () => {
     const files = ["saves/3DS/00040000001BFB00/00000001.metadata", "saves/3DS/00040000001BFB00/00000001/a/b.sav", "states/3DS/00040000001BFB00.01.cst"];

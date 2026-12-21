@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { toast } from "./toast";
 import type {
   AppInfo, BackupResult, CatalogHit, ConsoleApp, ConsoleInfo, Device, Game, GamePatch, RemoveResult, SaveBackup,
-  Health, JoinPlan, JoinProgress, JoinResult, OldTracks, OnConsole, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
+  Health, JoinPlan, JoinProgress, JoinResult, ManualProgress, ManualResult, OldTracks, ScreenScraperView, OnConsole, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
   TransferPlan, UploadProgress,
 } from "./types";
 
@@ -47,6 +47,13 @@ export interface Commands {
   catalog_search: [{ system: string; query: string }, CatalogHit[]];
   apply_catalog_cover: [{ ids: number[]; remote: string; name: string }, null];
 
+  get_screenscraper: [void, ScreenScraperView];
+  /** A null password stays as it is. */
+  set_screenscraper: [{ devId: string; devPassword: string | null; user: string; password: string | null }, ScreenScraperView];
+  download_manuals: [{ ids: number[] }, ManualResult];
+  /** Opens the PDF in the system viewer. */
+  open_manual: [{ id: number }, null];
+
   backup_saves: [{ ids: number[] }, BackupResult];
   list_save_backups: [{ gameId: number }, SaveBackup[]];
   plan_transfer: [{ backupId: number; withStates: boolean }, TransferPlan];
@@ -70,6 +77,7 @@ interface Events {
   "upload-progress": UploadProgress;
   "save-progress": SaveProgress;
   "join-progress": JoinProgress;
+  "manual-progress": ManualProgress;
 }
 
 type Command = keyof Commands;

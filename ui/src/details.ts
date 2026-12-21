@@ -5,7 +5,7 @@ import { openCatalog } from "./catalog";
 import { coverNode } from "./covers";
 import { $, el, present, type Child } from "./dom";
 import { fmtDate, fmtDuration, fmtSize, STATUS_ICONS, STATUS_LABELS } from "./format";
-import { pickCover, removeFromConsole, scrapeGames, sendGames, setCover } from "./games";
+import { downloadManuals, openManual, pickCover, removeFromConsole, scrapeGames, sendGames, setCover } from "./games";
 import { ibtn } from "./icons";
 import { reload, render } from "./render";
 import { savesBlock } from "./saves";
@@ -68,6 +68,7 @@ export function renderDetails(): void {
         metaRows(g),
         rating)),
     toolbar(g, ids, multi),
+    g.manual && !multi ? manualRow(g, g.manual) : null,
     el("div", { class: "two" }, field("Status", status), field("System", system)),
     state.devices.length ? field("Installed on", deviceToggles(g, ids)) : null,
     field("Tags (Enter to add)", tagChips(g)),
@@ -106,11 +107,20 @@ function toolbar(g: Game, ids: number[], multi: boolean): HTMLElement {
       ? ibtn("trash", { class: "danger", title: `Delete from "${con.name}" (saves stay)`, onclick: () => removeFromConsole(ids) })
       : null,
     ibtn("search", { title: "Find cover and info (libretro)", disabled: state.scraping, onclick: () => scrapeGames(ids, true) }),
+    multi || !g.manual ? ibtn("book", { title: multi ? "Download the manuals (ScreenScraper)" : "Download the manual (ScreenScraper)",
+      disabled: state.manuals, onclick: () => downloadManuals(ids) }) : null,
     ibtn("catalog", { title: "Pick a cover from the libretro catalog…", disabled: !g.system, onclick: () => openCatalog(g, ids) }),
     ibtn("image", { title: "Use a cover image from disk…", onclick: () => pickCover(g) }),
     removeCover,
     ibtn("folder", { title: "Show file in folder",
       onclick: () => revealItemInDir(g.path).catch((e: unknown) => toast(String(e), true)) }));
+}
+
+function manualRow(g: Game, path: string): HTMLElement {
+  return el("div", { class: "toolbar-row manual-row" },
+    ibtn("book", { class: "grow", title: path, onclick: () => openManual(g) }, "Open manual"),
+    ibtn("folder", { title: "Show the manual in its folder",
+      onclick: () => revealItemInDir(path).catch((e: unknown) => toast(String(e), true)) }));
 }
 
 function deviceToggles(g: Game, ids: number[]): HTMLElement {

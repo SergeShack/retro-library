@@ -73,6 +73,8 @@ export interface Game {
   /** Nintendo 3DS title id or PSP disc id. */
   title_id: string | null;
   encrypted: boolean;
+  /** Path of the manual (PDF). */
+  manual: string | null;
 }
 
 /** db.rs: GamePatch */
@@ -141,6 +143,34 @@ export interface ScrapeResult {
   meta: number;
   not_found: string[];
   errors: string[];
+}
+
+/** manuals.rs: CredsView. The passwords never come to the page. */
+export interface ScreenScraperView {
+  dev_id: string;
+  has_dev_password: boolean;
+  user: string;
+  has_password: boolean;
+}
+
+/** lib.rs: ManualResult */
+export interface ManualResult {
+  total: number;
+  found: number;
+  had: number;
+  not_found: string[];
+  no_manual: string[];
+  errors: string[];
+  stopped: string | null;
+}
+
+/** lib.rs: ManualProgress */
+export interface ManualProgress {
+  done: number;
+  total: number;
+  title: string;
+  game_id: number | null;
+  found: boolean;
 }
 
 /** scrape.rs: CatalogHit */

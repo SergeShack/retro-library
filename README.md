@@ -38,6 +38,15 @@ into a single portable `.exe`.
   `metadat/`. PlayStation also has descriptions. No keys or accounts needed.
   Catalogs are cached for a week in `RetroLibraryData/scrape-cache`.
 
+- **Manuals** (the book button in the game panel, or "Download manual" on the right-click menu for one or many games):
+  game manuals in PDF from [ScreenScraper](https://www.screenscraper.fr). A game is found by its file name, size and, for files up to
+  64 MB, CRC32; the manual of the region in the file name is preferred, then USA, World, Europe. It is saved as
+  `manuals/<file name>.pdf` next to the ROM (in `RetroLibraryData/manuals/<system>/` if that folder cannot be written), and
+  "Open manual" shows it in the system's PDF viewer. Manuals already in `manuals/` or next to the ROM are picked up by the scan.
+  "Search manual online" looks the game up on archive.org for what ScreenScraper does not have.
+  This needs a ScreenScraper developer id and password (⚙ Setup → Manuals); a personal ScreenScraper login is optional
+  and raises the daily quota. They are kept in `RetroLibraryData/screenscraper.json`, never in the repository.
+
 - **Connection.** While a console is connected the app asks every 10 seconds whether it is still there. If it went offline,
   or Over The Hare was opened again with a new PIN, the button says so instead of staying green.
 - **Disc images in one file.** Some emulators read only discs with all tracks in one `.bin`. "Join disc tracks into one file"
@@ -67,7 +76,7 @@ into a single portable `.exe`.
 
 ## Where the data lives
 
-Next to the exe in `RetroLibraryData/` (`library.db` and `covers/`). If that place
+Next to the exe in `RetroLibraryData/` (`library.db`, `covers/` and the ScreenScraper keys in `screenscraper.json`). If that place
 is not writable (for example, the exe is in Program Files), in `%APPDATA%\app.retrolibrary.desktop`.
 
 ## Building
@@ -126,6 +135,7 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/applog.rs` — the log in `RetroLibraryData/logs` (three files of 1 MB; ⚙ Setup → Show log file)
 - `src-tauri/src/stats.rs` — reads sessions from the TortOS `library.db`
 - `src-tauri/src/scrape.rs` — libretro scraping (a port of the TortOS `artscrape.c` rules)
+- `src-tauri/src/manuals.rs` — game manuals from ScreenScraper
 - `ui/index.html`, `ui/style.css`, `ui/fonts/` — page, styles, fonts
 - `ui/src/` — interface code in TypeScript, no framework. `api.ts` lists every Rust command and
   event with its types, `types.ts` mirrors the Rust structs, `state.ts` holds the app state,

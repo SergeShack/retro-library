@@ -3,6 +3,7 @@ mod db;
 mod discs;
 mod hare;
 mod instance;
+mod manuals;
 mod saves;
 mod scan;
 mod scrape;
@@ -774,6 +775,125 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     }
     res.errors.dedup();
     Ok(res)
+}
+
+// ---------- manuals ----------
+
+#[tauri::command]
+fn get_screenscraper(state: State<AppState>) -> manuals::CredsView {
+    (&manuals::Creds::load(&state.data_dir)).into()
+}
+
+/// A password left out (null) stays as it was.
+#[tauri::command]
+fn set_screenscraper(state: State<AppState>, dev_id: String, dev_password: Option<String>, user: String, password: Option<String>) -> Res<manuals::CredsView> {
+    let mut c = manuals::Creds::load(&state.data_dir);
+    c.dev_id = dev_id.trim().to_string();
+    c.user = user.trim().to_string();
+    if let Some(p) = dev_password {
+        c.dev_password = p;
+    }
+    if let Some(p) = password {
+        c.password = p;
+    }
+    c.save(&state.data_dir)?;
+    Ok((&c).into())
+}
+
+#[derive(Serialize, Clone)]
+struct ManualProgress {
+    done: usize,
+    total: usize,
+    title: String,
+    /// Set once a game is finished.
+    game_id: Option<i64>,
+    found: bool,
+}
+
+#[derive(Serialize, Default)]
+struct ManualResult {
+    total: usize,
+    found: usize,
+    /// Games that already had one.
+    had: usize,
+    /// ScreenScraper does not know these games.
+    not_found: Vec<String>,
+    /// Known games without a manual.
+    no_manual: Vec<String>,
+    errors: Vec<String>,
+    /// Why the rest was not even tried (quota, credentials).
+    stopped: Option<String>,
+}
+
+#[tauri::command]
+async fn download_manuals<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, ids: Vec<i64>) -> Res<ManualResult> {
+    let creds = manuals::Creds::load(&state.data_dir);
+    if !creds.ready() {
+        return Err("Enter your ScreenScraper developer id and password in Setup first.".into());
+    }
+    let games: Vec<db::Game> = {
+        let conn = state.db.lock().unwrap();
+        db::list_games(&conn).map_err(err)?.into_iter().filter(|g| ids.contains(&g.id) && g.system.as_deref() != Some("Android")).collect()
+    };
+    let client = manuals::client();
+    let mut res = ManualResult { total: games.len(), ..Default::default() };
+    for (done, g) in games.iter().enumerate() {
+        let _ = app.emit("manual-progress", ManualProgress { done, total: res.total, title: g.title.clone(), game_id: None, found: false });
+        let mut found = false;
+        if g.manual.as_deref().is_some_and(|m| Path::new(m).is_file()) {
+            res.had += 1;
+        } else if g.missing {
+            res.errors.push(format!("{}: the game file is not found", g.title));
+        } else {
+            let rom = Path::new(&g.path);
+            let system = g.system.clone().unwrap_or_default();
+            let crc = {
+                let rom = rom.to_path_buf();
+                tokio::task::spawn_blocking(move || manuals::crc32(&rom)).await.ok().flatten()
+            };
+            let lookup = manuals::Lookup { file_name: &g.file_name, size: g.size.max(0) as u64, crc, system: manuals::system_id(&system) };
+            match manuals::fetch(&client, manuals::BASE, &creds, &lookup).await {
+                Ok(pdf) => match manuals::store(&pdf, &manuals::target(rom, &state.data_dir, &system)) {
+                    Ok(path) => {
+                        let path = path.to_string_lossy().to_string();
+                        log!("manual: {} -> {path}", g.title);
+                        state.db.lock().unwrap().execute("UPDATE games SET manual=?2 WHERE id=?1", rusqlite::params![g.id, path]).map_err(err)?;
+                        res.found += 1;
+                        found = true;
+                    }
+                    Err(e) => res.errors.push(format!("{}: cannot save the manual: {e}", g.title)),
+                },
+                Err(manuals::Miss::NoGame) => res.not_found.push(g.title.clone()),
+                Err(manuals::Miss::NoManual(_)) => res.no_manual.push(g.title.clone()),
+                Err(manuals::Miss::Error(e)) => {
+                    log!("manual: {}: {e}", g.title);
+                    res.errors.push(format!("{}: {e}", g.title));
+                }
+                Err(manuals::Miss::Fatal(e)) => {
+                    log!("manual: stopped: {e}");
+                    res.stopped = Some(e);
+                    break;
+                }
+            }
+        }
+        let _ = app.emit("manual-progress", ManualProgress { done: done + 1, total: res.total, title: g.title.clone(), game_id: Some(g.id), found });
+    }
+    Ok(res)
+}
+
+/// Opens the manual in the system's PDF viewer. A manual that is gone is forgotten.
+#[tauri::command]
+fn open_manual(app: AppHandle, state: State<AppState>, id: i64) -> Res<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let manual: Option<String> = {
+        let conn = state.db.lock().unwrap();
+        conn.query_row("SELECT manual FROM games WHERE id=?1", [id], |r| r.get(0)).map_err(err)?
+    };
+    let Some(path) = manual.filter(|m| Path::new(m).is_file()) else {
+        state.db.lock().unwrap().execute("UPDATE games SET manual=NULL WHERE id=?1", [id]).map_err(err)?;
+        return Err("The manual file is gone. Download it again.".into());
+    };
+    app.opener().open_path(path, None::<&str>).map_err(err)
 }
 
 // ---------- log ----------
@@ -1650,6 +1770,10 @@ pub fn run() {
             send_to_console,
             import_stats,
             scrape_games,
+            get_screenscraper,
+            set_screenscraper,
+            download_manuals,
+            open_manual,
             catalog_search,
             apply_catalog_cover,
             backup_saves,

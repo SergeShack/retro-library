@@ -15,7 +15,7 @@ export function game(id: number, title: string, more: Partial<Game> = {}): Game 
     id, title, path: `C:\\games\\${title}.sfc`, file_name: `${title}.sfc`, system: "SNES", size: 1024, rating: 0,
     status: "not_played", notes: "", cover: null, missing: false, devices: [], last_sent_at: null, added_at: id, tags: [],
     play_seconds: 0, play_sessions: 0, last_played: null, genre: null, developer: null, publisher: null, year: null,
-    players: null, description: null, scraped_at: null, title_id: null, encrypted: false, ...more,
+    players: null, description: null, scraped_at: null, title_id: null, encrypted: false, manual: null, ...more,
   };
 }
 
@@ -63,6 +63,7 @@ export async function startApp(games: Game[], answers: Backend = {}, answerDialo
     list_devices: () => [BRICK, DUO],
     list_roots: () => ["C:\\games"],
     list_save_backups: () => [],
+    get_screenscraper: () => ({ dev_id: "", has_dev_password: false, user: "", has_password: false }),
     update_game: ({ id, patch }) => structuredClone(Object.assign(find(id), patch)),
     set_game_tags: ({ id, tags }) => structuredClone(Object.assign(find(id), { tags })),
     console_connect: ({ deviceId, host }) => ({ device: deviceId === DUO.id ? DUO : BRICK, base: `http://${host}`, rom_folders: ["SNES"] }),
@@ -72,7 +73,7 @@ export async function startApp(games: Game[], answers: Backend = {}, answerDialo
     const args = (payload ?? {}) as Record<string, unknown>;
     calls.push({ cmd, args });
     if (cmd.startsWith("plugin:dialog|")) return answerDialog;
-    if (cmd === "plugin:clipboard-manager|write_text" || cmd === "plugin:opener|reveal_item_in_dir") return null;
+    if (cmd === "plugin:clipboard-manager|write_text" || cmd === "plugin:opener|reveal_item_in_dir" || cmd === "plugin:opener|open_url") return null;
     const handler = backend[cmd as keyof Commands] as ((a: unknown) => unknown) | undefined;
     if (!handler) throw new Error(`The test backend has no ${cmd}`);
     return handler(args);
