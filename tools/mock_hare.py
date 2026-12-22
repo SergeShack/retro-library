@@ -86,6 +86,8 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path, p, _ = self.parse()
+        if path == "/" and not COMPANION:
+            return self.reply(200, b"<!doctype html><title>Over The Hare</title>Mock console", "text/html")
         if not self.authed():
             return
         if path == "/api/info" and COMPANION:

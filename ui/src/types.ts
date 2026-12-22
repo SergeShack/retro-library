@@ -326,3 +326,11 @@ export interface JoinResult {
   cancelled: boolean;
   problems: string[];
 }
+
+/** A console's own page (Over The Hare, or Down To The Wire over USB). */
+export interface ConsolePage { name: string; url: string }
+export interface Nearby {
+  /** A console is on the USB cable, whether or not its page is open. */
+  cable: boolean;
+  pages: ConsolePage[];
+}

@@ -42,7 +42,7 @@ interface ItemOptions {
   sub?: HTMLElement[];
 }
 
-function item(label: string, { icon, onclick, disabled, checked, hint, danger, sub }: ItemOptions = {}): HTMLElement {
+export function item(label: string, { icon, onclick, disabled, checked, hint, danger, sub }: ItemOptions = {}): HTMLElement {
   const row = el("div", { class: "mi" + (disabled ? " off" : "") + (danger ? " danger" : "") + (sub ? " has-sub" : "") },
     el("span", { class: "mi-ic" }, checked ? el("span", { class: "check", text: "✓" }) : icon ? ic(icon) : null),
     el("span", { class: "mi-l", text: label }),
@@ -78,7 +78,7 @@ export function openGameMenu(e: MouseEvent, g: Game): void {
   const status = same("status"), rating = same("rating");
   const apps = games.every(isApp);
 
-  ctx.replaceChildren(...[
+  showMenu(e.clientX, e.clientY, [
     el("div", { class: "mhead", text: many ? `${games.length} games` : g.title }),
     apps ? null : item(con ? `Send to ${con.name}${n}` : "Send to console", { icon: "upload", disabled: !con || state.sending,
       onclick: () => sendGames(ids), hint: con ? "" : "not connected" }),
@@ -110,10 +110,14 @@ export function openGameMenu(e: MouseEvent, g: Game): void {
     item(many ? "Copy titles" : "Copy title", { icon: "copy", onclick: () => copy(games.map((x) => x.title).join("\n")) }),
     item(many ? "Copy file paths" : "Copy file path", { icon: "copy", onclick: () => copy(games.map((x) => x.path).join("\n")) }),
   ].filter(present));
+}
+
+export function showMenu(left: number, top: number, rows: HTMLElement[]): void {
+  ctx.replaceChildren(...rows);
   ctx.hidden = false;
   // Keep the menu on screen; open submenus to the left near the right edge.
   const w = ctx.offsetWidth, h = ctx.offsetHeight;
-  const x = Math.min(e.clientX, innerWidth - w - 6), y = Math.min(e.clientY, innerHeight - h - 6);
+  const x = Math.min(left, innerWidth - w - 6), y = Math.min(top, innerHeight - h - 6);
   ctx.style.left = x + "px"; ctx.style.top = Math.max(6, y) + "px";
   ctx.classList.toggle("flip", x + w + 200 > innerWidth);
 }

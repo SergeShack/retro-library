@@ -4,6 +4,7 @@ mod discs;
 mod hare;
 mod instance;
 mod manuals;
+mod nearby;
 mod saves;
 mod scan;
 mod scrape;
@@ -256,6 +257,25 @@ async fn console_check(state: State<'_, AppState>) -> Res<hare::Health> {
         log!("{} no longer accepts this session: it was started again with a new PIN", s.base);
     }
     Ok(h)
+}
+
+/// Consoles whose page can be opened in the browser now. See nearby.rs for which come first.
+#[tauri::command]
+async fn find_consoles(state: State<'_, AppState>) -> Res<nearby::Nearby> {
+    let connected = state.console.lock().await.clone();
+    let devices = db::list_devices(&state.db.lock().unwrap()).map_err(err)?;
+    let connected = connected.map(|(id, s)| nearby::Place {
+        name: devices.iter().find(|d| d.id == id).map_or_else(|| "TortOS".into(), |d| d.name.clone()),
+        host: s.base,
+    });
+    let saved = devices
+        .into_iter()
+        .filter(|d| d.kind == "tortos" && !d.host.trim().is_empty())
+        .map(|d| nearby::Place { name: d.name, host: d.host })
+        .collect();
+    let found = nearby::find(nearby::on_cable(), connected, saved).await?;
+    log!("looked for consoles: USB cable {}, pages {:?}", found.cable, found.pages.iter().map(|p| &p.url).collect::<Vec<_>>());
+    Ok(found)
 }
 
 #[derive(Serialize, Default, Debug)]
@@ -1774,6 +1794,7 @@ pub fn run() {
             console_disconnect,
             console_refresh,
             console_check,
+            find_consoles,
             console_apps,
             console_app_icon,
             import_console_apps,

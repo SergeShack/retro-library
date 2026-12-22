@@ -160,6 +160,8 @@ fn serve(stream: TcpStream, kind: Kind, card: &TempDir, log: &Mutex<Vec<String>>
     let authed = headers.get("cookie").is_some_and(|c| c.contains("hare=t0ken")) && !reopened.load(Ordering::Relaxed);
     let (code, reply) = if api == "/api/auth" {
         if body == PIN.as_bytes() { (200, vec![]) } else { (403, vec![]) }
+    } else if api == "/" && kind == Kind::TortOs {
+        (200, b"<!doctype html>".to_vec())
     } else if !authed {
         (401, vec![])
     } else if method != "GET" && length.is_none() {

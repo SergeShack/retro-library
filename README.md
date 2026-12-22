@@ -48,6 +48,10 @@ into a single portable `.exe`.
   This needs a ScreenScraper developer id and password (⚙ Setup → Manuals); a personal ScreenScraper login is optional
   and raises the daily quota. They are kept in `RetroLibraryData/screenscraper.json`, never in the repository.
 
+- **Open console** (top bar) opens the console's own page in the browser: Down To The Wire of the console on the USB cable,
+  or Over The Hare of the connected console or the saved ones on Wi-Fi; if several are found, it asks which. The page has to be
+  open on the console, and asks for the PIN from its screen. USB needs Windows 11: Windows 10 may have no driver for it.
+
 - **Connection.** While a console is connected the app asks every 10 seconds whether it is still there. If it went offline,
   or Over The Hare was opened again with a new PIN, the button says so instead of staying green.
 - **Disc images in one file.** Some emulators read only discs with all tracks in one `.bin`. "Join disc tracks into one file"
@@ -129,6 +133,7 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/saves.rs`, `transfer.rs` — save backups and moving them between consoles
 - `src-tauri/src/instance.rs` — data folder and the one-app-per-library lock
 - `src-tauri/src/hare.rs` — Over The Hare client (`/api/auth`, `list`, `file`, `mkdir`)
+- `src-tauri/src/nearby.rs` — finding the page of a console on the USB cable or Wi-Fi
 - `src-tauri/src/titles.rs` — title id and encryption of Nintendo 3DS files
 - `src-tauri/src/psp.rs` — disc id of PSP images
 - `src-tauri/src/discs.rs` — joining the tracks of disc images

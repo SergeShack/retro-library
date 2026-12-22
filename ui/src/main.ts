@@ -8,6 +8,7 @@ import { addRootAndScan, scan, scrapeGames, sendGames } from "./games";
 import { isSortKey, renderGrid } from "./grid";
 import { initIcons } from "./icons";
 import { initMenu } from "./menu";
+import { initNearby } from "./nearby";
 import { reload, render } from "./render";
 import { initSaves } from "./saves";
 import { initSettings } from "./settings";
@@ -45,6 +46,7 @@ async function start(): Promise<void> {
 initIcons();
 initTopBar();
 initConsole();
+initNearby();
 initSettings();
 initCatalog();
 initSaves();

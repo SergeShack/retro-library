@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { toast } from "./toast";
 import type {
   AppInfo, BackupResult, CatalogHit, ConsoleApp, ConsoleInfo, Device, Game, GamePatch, RemoveResult, SaveBackup,
-  Health, JoinPlan, JoinProgress, JoinResult, ManualProgress, ManualResult, OldTracks, ScreenScraperView, OnConsole, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
+  Health, JoinPlan, JoinProgress, JoinResult, ManualProgress, ManualResult, Nearby, OldTracks, ScreenScraperView, OnConsole, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
   TransferPlan, UploadProgress,
 } from "./types";
 
@@ -36,6 +36,7 @@ export interface Commands {
   console_disconnect: [void, null];
   console_refresh: [void, OnConsole];
   console_check: [void, Health];
+  find_consoles: [void, Nearby];
   console_apps: [void, ConsoleApp[]];
   console_app_icon: [{ package: string }, number[] | null];
   import_console_apps: [{ packages: string[] }, number];

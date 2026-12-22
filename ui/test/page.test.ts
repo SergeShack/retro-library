@@ -482,3 +482,37 @@ describe("connection to the console", () => {
     expect(pill()[0]).toBe("● Console sync");
   });
 });
+
+describe("open console", () => {
+  const usb = { name: "USB", url: "http://10.42.0.1" }, brick = { name: "Brick", url: "http://10.0.0.5" };
+  const opened = (app: { calls: { cmd: string; args: Record<string, unknown> }[] }) =>
+    app.calls.filter((c) => c.cmd === "plugin:opener|open_url").map((c) => c.args["url"]);
+
+  it("opens the only page at once", async () => {
+    const app = await startApp(library(), { find_consoles: () => ({ cable: true, pages: [usb] }) });
+    await click("#btn-open-console");
+    expect(opened(app)).toEqual([usb.url]);
+  });
+
+  it("asks which one when there are several", async () => {
+    const app = await startApp(library(), { find_consoles: () => ({ cable: false, pages: [usb, brick] }) });
+    await click("#btn-open-console");
+    expect(opened(app)).toEqual([]);
+    await click([...document.querySelectorAll("#ctx .mi")].find((r) => r.textContent?.startsWith("Brick"))!);
+    expect(opened(app)).toEqual([brick.url]);
+    expect($("#ctx").hidden).toBe(true);
+  });
+
+  it("says what to do on the console when there is no page", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let cable = true;
+    const app = await startApp(library(), { find_consoles: () => ({ cable, pages: [] }) });
+    await click("#btn-open-console");
+    cable = false;
+    await click("#btn-open-console");
+    const [plugged, none] = app.sent("log_shown").map((a) => a.text);
+    expect(plugged).toContain("on the USB cable, but its page is not open");
+    expect(none).toContain("No TortOS console found");
+    expect(opened(app)).toEqual([]);
+  });
+});
