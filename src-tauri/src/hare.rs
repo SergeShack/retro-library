@@ -161,6 +161,11 @@ impl Session {
         Ok(Session { base, cookie, client })
     }
 
+    /// The session itself, without the cookie's name.
+    pub fn token(&self) -> &str {
+        self.cookie.trim_start_matches("hare=")
+    }
+
     fn url(&self, api: &str, path: &str) -> String {
         format!("{}/api/{api}?p={}", self.base, enc(path))
     }

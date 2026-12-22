@@ -488,6 +488,27 @@ describe("open console", () => {
   const opened = (app: { calls: { cmd: string; args: Record<string, unknown> }[] }) =>
     app.calls.filter((c) => c.cmd === "plugin:opener|open_url").map((c) => c.args["url"]);
 
+  it("opens the connected console in its own window, not in the browser", async () => {
+    const app = await startApp(library(), { open_console_page: () => true });
+    await connect();
+    await click("#btn-open-console");
+    expect(app.sent("open_console_page").length).toBe(1);
+    expect(app.sent("find_consoles").length).toBe(0);
+    expect(opened(app)).toEqual([]);
+  });
+
+  it("looks for others when the connected one has no page", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let pages = [usb];
+    const app = await startApp(library(), { open_console_page: () => false, find_consoles: () => ({ cable: false, pages }) });
+    await connect();
+    await click("#btn-open-console");
+    expect(opened(app)).toEqual([usb.url]);
+    pages = [];
+    await click("#btn-open-console");
+    expect(app.sent("log_shown").at(-1)?.text).toContain('"Brick" has no page to open');
+  });
+
   it("opens the only page at once", async () => {
     const app = await startApp(library(), { find_consoles: () => ({ cable: true, pages: [usb] }) });
     await click("#btn-open-console");

@@ -87,22 +87,28 @@ async fn pages_at(client: &reqwest::Client, places: &[Place]) -> Vec<Page> {
     pages
 }
 
-/// The console on the cable comes first, then the connected one, then every one with a saved address.
-pub async fn find(cable: Vec<Place>, connected: Option<Place>, saved: Vec<Place>) -> Result<Nearby, String> {
-    let client = reqwest::Client::builder()
+fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
         .no_proxy()
         // Windows takes 2 seconds to find out that nobody listens on a port.
         .timeout(Duration::from_secs(3))
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+}
+
+pub async fn has_page(base: &str) -> Result<bool, String> {
+    Ok(is_console(&client()?, base).await)
+}
+
+/// The console on the cable, or else every one with a saved address.
+pub async fn find(cable: Vec<Place>, saved: Vec<Place>) -> Result<Nearby, String> {
+    let client = client()?;
     let on_cable = !cable.is_empty();
-    for places in [cable, connected.into_iter().collect(), saved] {
-        let pages = pages_at(&client, &places).await;
-        if !pages.is_empty() {
-            return Ok(Nearby { cable: on_cable, pages });
-        }
+    let mut pages = pages_at(&client, &cable).await;
+    if pages.is_empty() {
+        pages = pages_at(&client, &saved).await;
     }
-    Ok(Nearby { cable: on_cable, pages: vec![] })
+    Ok(Nearby { cable: on_cable, pages })
 }
 
 #[cfg(test)]
@@ -130,25 +136,24 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn cable_then_connected_then_saved() {
+    async fn cable_then_saved() {
         let (usb, a, b) = (Console::start(Kind::TortOs), Console::start(Kind::TortOs), Console::start(Kind::TortOs));
         let saved = || vec![place("A", &a.host), place("B", &b.host), place("A again", &a.host), place("Off", &closed())];
 
-        let n = find(vec![place("USB", &usb.host)], Some(place("A", &a.host)), saved()).await.unwrap();
+        let n = find(vec![place("USB", &usb.host)], saved()).await.unwrap();
         assert_eq!(n, Nearby { cable: true, pages: vec![Page { name: "USB".into(), url: format!("http://{}", usb.host) }] });
 
-        let n = find(vec![], Some(place("B", &format!("http://{}", b.host))), saved()).await.unwrap();
-        assert_eq!((n.cable, names(&n)), (false, vec!["B"]));
-
         // Plugged in, but only the Wi-Fi ones have the page open.
-        let n = find(vec![place("USB", &closed())], None, saved()).await.unwrap();
+        let n = find(vec![place("USB", &closed())], saved()).await.unwrap();
         assert_eq!((n.cable, names(&n)), (true, vec!["A", "B"]));
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn skips_what_is_not_a_console_page() {
-        let duo = Console::start(Kind::Companion);
-        let n = find(vec![], Some(place("Duo", &duo.host)), vec![place("Off", &closed())]).await.unwrap();
+        let (duo, brick) = (Console::start(Kind::Companion), Console::start(Kind::TortOs));
+        let n = find(vec![], vec![place("Duo", &duo.host), place("Off", &closed())]).await.unwrap();
         assert_eq!(n, Nearby::default());
+        assert!(!has_page(&format!("http://{}", duo.host)).await.unwrap());
+        assert!(has_page(&format!("http://{}", brick.host)).await.unwrap());
     }
 }

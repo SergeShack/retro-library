@@ -1,4 +1,5 @@
-// The "Open console" button: the page of the console on the USB cable or on Wi-Fi, in the browser.
+// The "Open console" button: the connected console's own page in a window of the app, already signed in.
+// With none connected, the page of the console on the USB cable or on Wi-Fi, in the browser.
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { call } from "./api";
 import { $, onBusyClick } from "./dom";
@@ -14,12 +15,14 @@ async function openPage(p: ConsolePage): Promise<void> {
 
 function whyNot(cable: boolean): string {
   if (cable) return "A console is on the USB cable, but its page is not open. On the console, choose MENU → Down To The Wire.";
+  if (state.console) return `"${state.console.device.name}" has no page to open. Only TortOS consoles have one.`;
   const saved = state.devices.some((d) => d.kind === "tortos" && d.host);
   return "No TortOS console found. Plug it in with a USB cable and choose MENU → Down To The Wire on it, or MENU → Over The Hare for Wi-Fi."
     + (saved ? "" : " For Wi-Fi, also enter the console's address in Setup.");
 }
 
 async function openNearby(): Promise<void> {
+  if (state.console && await call("open_console_page")) return;
   const { cable, pages } = await call("find_consoles");
   const [first] = pages;
   if (!first) { toast(whyNot(cable), true); return; }

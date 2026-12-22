@@ -37,6 +37,8 @@ export interface Commands {
   console_refresh: [void, OnConsole];
   console_check: [void, Health];
   find_consoles: [void, Nearby];
+  /** The connected console's page in its own window, signed in. False when it has none. */
+  open_console_page: [void, boolean];
   console_apps: [void, ConsoleApp[]];
   console_app_icon: [{ package: string }, number[] | null];
   import_console_apps: [{ packages: string[] }, number];

@@ -5,6 +5,7 @@ mod hare;
 mod instance;
 mod manuals;
 mod nearby;
+mod page_window;
 mod saves;
 mod scan;
 mod scrape;
@@ -259,21 +260,30 @@ async fn console_check(state: State<'_, AppState>) -> Res<hare::Health> {
     Ok(h)
 }
 
+/// Opens the page of the connected console in a window of the app, already signed in.
+/// False when it has none, like the Android companion.
+#[tauri::command]
+async fn open_console_page(app: AppHandle, state: State<'_, AppState>) -> Res<bool> {
+    let (id, s) = session(&state).await?;
+    if !nearby::has_page(&s.base).await? {
+        return Ok(false);
+    }
+    let name = db::get_device(&state.db.lock().unwrap(), id).map_err(err)?.name;
+    page_window::open(&app, &s, &name)?;
+    log!("opened the page of {}", s.base);
+    Ok(true)
+}
+
 /// Consoles whose page can be opened in the browser now. See nearby.rs for which come first.
 #[tauri::command]
 async fn find_consoles(state: State<'_, AppState>) -> Res<nearby::Nearby> {
-    let connected = state.console.lock().await.clone();
     let devices = db::list_devices(&state.db.lock().unwrap()).map_err(err)?;
-    let connected = connected.map(|(id, s)| nearby::Place {
-        name: devices.iter().find(|d| d.id == id).map_or_else(|| "TortOS".into(), |d| d.name.clone()),
-        host: s.base,
-    });
     let saved = devices
         .into_iter()
         .filter(|d| d.kind == "tortos" && !d.host.trim().is_empty())
         .map(|d| nearby::Place { name: d.name, host: d.host })
         .collect();
-    let found = nearby::find(nearby::on_cable(), connected, saved).await?;
+    let found = nearby::find(nearby::on_cable(), saved).await?;
     log!("looked for consoles: USB cable {}, pages {:?}", found.cable, found.pages.iter().map(|p| &p.url).collect::<Vec<_>>());
     Ok(found)
 }
@@ -1744,6 +1754,14 @@ pub fn run() {
                 None => resp.status(404).body(Vec::new()).unwrap(),
             }
         })
+        // The console's page does not keep the app running.
+        .on_window_event(|win, event| {
+            if win.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(page) = win.app_handle().get_webview_window(page_window::LABEL) {
+                    let _ = page.destroy();
+                }
+            }
+        })
         .setup(|app| {
             let data_dir = pick_data_dir(app.handle())?;
             match instance::claim(&data_dir) {
@@ -1795,6 +1813,7 @@ pub fn run() {
             console_refresh,
             console_check,
             find_consoles,
+            open_console_page,
             console_apps,
             console_app_icon,
             import_console_apps,
