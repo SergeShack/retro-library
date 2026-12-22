@@ -24,7 +24,8 @@ into a single portable `.exe`.
 - **TortOS console:**
   - connect with the address and PIN from the Over The Hare screen;
   - send one or several games (Ctrl/Shift+click) to `Roms/<system>/`
-    with progress, and the game is marked as installed on that console right away; for `.cue`/`.gdi`/`.m3u` all tracks/discs are sent too;
+    with progress, and the game is marked as installed on that console right away; for `.cue`/`.gdi`/`.m3u` all tracks/discs are sent too,
+    for `.ccd` its `.img` and `.sub`, for `.mds` its `.mdf`; if one of them is missing, the game is not sent and the app says which file it needs;
   - the cover goes to `Roms/<system>/.media/<name>.png` (jpg/webp are converted to png);
   - "Refresh the list of games on this console" (checks the marks against what is really on the card);
   - stats import: downloads `library.db` from the console and extracts sessions

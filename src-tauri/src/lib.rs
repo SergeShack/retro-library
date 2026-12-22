@@ -268,8 +268,8 @@ struct OnConsole {
 }
 
 /// Files next to games that are not games themselves.
-const NOT_GAMES: [&str; 18] = [
-    "bin", "img", "sub", "ccd", "raw", "txt", "xml", "db", "png", "jpg", "jpeg", "srm", "sav", "cfg", "dat", "json", "nfo", "old",
+const NOT_GAMES: [&str; 19] = [
+    "bin", "img", "sub", "ccd", "mdf", "raw", "txt", "xml", "db", "png", "jpg", "jpeg", "srm", "sav", "cfg", "dat", "json", "nfo", "old",
 ];
 
 /// Files in a system's folder on the console and in the folders inside it, as ("Game/", "Game.cue").
@@ -431,18 +431,25 @@ async fn import_console_apps(state: State<'_, AppState>, packages: Vec<String>) 
     Ok(added)
 }
 
-/// Files that must travel with a ROM: tracks of a .cue/.gdi, discs of an .m3u and their tracks.
+/// Files that must travel with a ROM: tracks of a .cue/.gdi, the disc of a .ccd/.mds, discs of an
+/// .m3u and their tracks. Only those that are there.
 fn companion_files(main: &Path) -> Vec<PathBuf> {
+    let mut out = needed_files(main);
+    out.retain(|p| p.is_file());
+    out
+}
+
+/// The same, with those that are missing.
+fn needed_files(main: &Path) -> Vec<PathBuf> {
     let Some(dir) = main.parent() else { return vec![] };
     let mut out = Vec::new();
     for name in scan::referenced(main) {
         let p = dir.join(name);
         if main.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u")) {
-            out.extend(companion_files(&p));
+            out.extend(needed_files(&p));
         }
         out.push(p);
     }
-    out.retain(|p| p.is_file());
     out
 }
 
@@ -530,7 +537,10 @@ async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Gam
         return Err(format!("File not found: {}", main.display()));
     }
     let base_dir = main.parent().unwrap().to_path_buf();
-    let mut files = companion_files(&main);
+    let mut files = needed_files(&main);
+    if let Some(f) = files.iter().find(|f| !f.is_file()) {
+        return Err(format!("Not sent, a file of this game is missing: {}", f.display()));
+    }
     files.push(main.clone()); // the playlist/cue goes last so the shelf never sees it half-uploaded
     let bytes: u64 = files.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
     log!("sending \"{}\" to {}: {} files, {} MB, from {}", g.title, s.base, files.len(), bytes >> 20, main.display());

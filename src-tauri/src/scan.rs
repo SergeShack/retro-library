@@ -166,9 +166,31 @@ fn quoted(line: &str) -> Option<&str> {
     (b > a).then(|| &line[a + 1..b])
 }
 
-/// Files a .cue, .gdi or .m3u points at, relative to its folder. Empty for anything else.
+/// The files of a CloneCD (.ccd) or Alcohol (.mds) image: they have its name and another extension.
+/// The disc itself is listed even if it is missing, the subchannel data (.sub) only if it is there.
+fn image_parts(path: &Path, disc: &str, extra: Option<&str>) -> Vec<String> {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let names: Vec<String> = path.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    let find = |ext: &str| {
+        let want = format!("{stem}.{ext}");
+        let lower = want.to_lowercase();
+        names.iter().find(|n| **n == want).or_else(|| names.iter().find(|n| n.to_lowercase() == lower)).cloned().ok_or(want)
+    };
+    let mut out = vec![find(disc).unwrap_or_else(|missing| missing)];
+    out.extend(extra.and_then(|e| find(e).ok()));
+    out
+}
+
+/// Files a .cue, .gdi, .m3u, .ccd or .mds needs, relative to its folder. Empty for anything else.
 pub fn referenced(path: &Path) -> Vec<String> {
     let ext = ext_of(path).unwrap_or_default();
+    match ext.as_str() {
+        "ccd" => return image_parts(path, "img", Some("sub")),
+        "mds" => return image_parts(path, "mdf", None),
+        _ => {}
+    }
     if !matches!(ext.as_str(), "cue" | "gdi" | "m3u") {
         return vec![];
     }

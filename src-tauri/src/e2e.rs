@@ -107,6 +107,47 @@ async fn sends_every_track_of_unusual_sheets() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn sends_disc_images_that_come_in_several_files() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
+    for f in ["Cyberia (EU).ccd", "Cyberia (EU).img", "Cyberia (EU).sub", "Bug.mds", "Bug.MDF", "NoSub.ccd", "NoSub.img", "Half.ccd", "Half.sub", "Tracks.cue"] {
+        lib.put(&format!("Saturn/{f}"), f);
+    }
+    lib.put("Saturn/Tracks.cue", "FILE \"Tracks 1.bin\" BINARY\n");
+    lib.put("Saturn/Set/Set.m3u", "Set 1.ccd\n");
+    lib.put("Saturn/Set/Set 1.ccd", "sheet");
+    lib.put("Saturn/Set/Set 1.img", "disc");
+    let r = scan(&t, &lib).await;
+    assert_eq!(r.found, 6, "{r:?}");
+    connect(&t, &c, "Brick").await;
+
+    let good: Vec<i64> = ["Cyberia (EU).ccd", "Bug.mds", "NoSub.ccd", "Set.m3u"].iter().map(|f| t.game(f).id).collect();
+    let sent = send_to_console(t.handle(), t.state(), good.clone()).await.unwrap();
+    assert!(sent.iter().all(|r| r.ok), "{:?}", sent.iter().map(|r| &r.error).collect::<Vec<_>>());
+    assert_eq!(
+        c.card.files(),
+        ["Bug.MDF", "Bug.mds", "Cyberia (EU).ccd", "Cyberia (EU).img", "Cyberia (EU).sub", "NoSub.ccd", "NoSub.img", "Set 1.ccd", "Set 1.img", "Set.m3u"]
+            .map(|f| format!("roms/Saturn/{f}"))
+    );
+    let puts: Vec<String> = c.log.lock().unwrap().iter().filter(|l| l.starts_with("PUT") && l.contains("Cyberia")).cloned().collect();
+    assert!(puts.last().unwrap().ends_with(".ccd"), "the sheet goes last: {puts:?}");
+    let on = console_refresh(t.state()).await.unwrap();
+    assert_eq!((on.found, on.incomplete.len(), on.unknown), (4, 0, vec![]));
+
+    // Without the disc itself nothing is sent, and the game is not marked as sent.
+    let before = c.card.files();
+    for (game, missing) in [("Half.ccd", "Half.img"), ("Tracks.cue", "Tracks 1.bin")] {
+        let r = send_to_console(t.handle(), t.state(), vec![t.game(game).id]).await.unwrap();
+        assert!(!r[0].ok && r[0].error.as_ref().unwrap().ends_with(missing), "{:?}", r[0].error);
+        assert!(t.game(game).devices.is_empty());
+    }
+    assert_eq!(c.card.files(), before);
+
+    let r = remove_from_console(t.state(), good).await.unwrap();
+    assert_eq!((r.removed, r.files, r.errors.len()), (4, 10, 0));
+    assert!(c.card.files().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn connection_and_sending_errors() {
     let (t, lib, id) = gba_app().await;
     let c = Console::start(Kind::TortOs);
