@@ -1,11 +1,44 @@
 # Retro Library
 
-A desktop app for a retro game library: tags, ratings, statuses, covers
-and sending games to a [TortOS](https://github.com/thwonp/TortOS) console through its
-built-in "Over The Hare" server. Made with Tauri 2 (Rust + TypeScript), builds
-into a single portable `.exe`.
+A Windows app for a retro game collection: covers, tags, ratings and play statuses, plus sending games
+to your handheld over Wi-Fi or USB and backing up its saves. One portable program, no installer, no account.
 
-## Features (prototype)
+![The library with covers, statuses and consoles](docs/library.jpg)
+
+- **Finds your games** in the folders you point it at, and gets covers and info from libretro.
+- **Keeps track** of what you are playing, what you finished, and which console each game is on.
+- **Sends games** and their covers to a handheld with [TortOS](https://tortos.games/) or
+  [plorpOS](https://github.com/thwonp/plorpOS) through its built-in "Over The Hare" server, and imports play time from it.
+  TortOS also works over a USB cable ("Down To The Wire").
+- **Backs up saves** and save states to the PC, restores them, and moves saves between consoles.
+- **Android handhelds** work too, over Wi-Fi, with a small companion app (RetroArch, Azahar, PPSSPP and DraStic saves).
+
+It does not come with games and does not download them: it works with the files you already have.
+
+## Download
+
+Get `RetroLibrary-win64.zip` from the [latest release](../../releases/latest), unpack it to any folder and run
+`RetroLibrary.exe`. Keep `WebView2Loader.dll` next to it. Works on 64-bit Windows 10 and 11.
+
+The program is not signed, so Windows SmartScreen may warn about it on the first start: **More info → Run anyway**.
+You can also [build it yourself](#building).
+
+For an Android handheld, install `RetroLibraryCompanion.apk` from the same release on the handheld.
+
+## Quick start
+
+1. **⚙ Setup**: add your ROM folders, with one subfolder per system (`snes`, `Mega Drive`, `psx`, `gba`…).
+2. **Scan**, then **Scrape** to get covers and info.
+3. To connect a handheld, open **MENU > Over The Hare** on it (**MENU > Down To The Wire** on the USB cable;
+   on plorpOS, **MENU > Network Services > Over The Hare**), or start the companion app. Then
+   press **Console sync** and type the address and the PIN from its screen.
+
+<img src="docs/console.jpg" width="420" alt="The console window: refresh games, import play stats, back up saves">
+
+This is an early version (0.1), made for TortOS on Anbernic handhelds and for a Retroid with Android; other devices
+should work but have not been tried. [Bug reports](../../issues) are welcome: **⚙ Setup → Show log file** has the details.
+
+## Features in detail
 
 - **Several ROM folders** (⚙ Setup). All are scanned together; if a drive
   is disconnected, its games stay in the library untouched.
@@ -51,7 +84,7 @@ into a single portable `.exe`.
 - **Open console** (top bar) opens the page of the connected TortOS console, Over The Hare or Down To The Wire, in a window
   of the app without asking for the PIN again. With no console connected it looks for one on the USB cable, then at the saved
   addresses, and opens its page in the browser, which asks for the PIN; if several are found, it asks which. The page has to be
-  open on the console. USB needs Windows 11: Windows 10 may have no driver for it.
+  open on the console. USB works on Windows 11 and has been used on Windows 10 too, though TortOS warns that Windows 10 may have no driver for it.
 
 - **Connection.** While a console is connected the app asks every 10 seconds whether it is still there. If it went offline,
   or Over The Hare was opened again with a new PIN, the button says so instead of staying green.
@@ -150,3 +183,19 @@ and connect to `127.0.0.1:8099` in the app.
 - `ui/src/` — interface code in TypeScript, no framework. `api.ts` lists every Rust command and
   event with its types, `types.ts` mirrors the Rust structs, `state.ts` holds the app state,
   `render.ts` redraws from it; the rest is one file per part of the window
+
+## Credits
+
+- [TortOS](https://tortos.games/) by Eric Reinsmidt and its fork [plorpOS](https://github.com/thwonp/plorpOS) by Thwonp:
+  the server this app talks to, and the cover matching rules in `scrape.rs` (MIT)
+- [libretro-thumbnails](https://github.com/libretro-thumbnails) and [libretro-database](https://github.com/libretro/libretro-database):
+  covers and game info
+- [ScreenScraper](https://www.screenscraper.fr): game manuals
+- [Tauri](https://tauri.app); fonts [Chakra Petch](https://fonts.google.com/specimen/Chakra+Petch) and
+  [Russo One](https://fonts.google.com/specimen/Russo+One) (SIL Open Font License)
+
+Game titles, covers and trademarks belong to their owners. This project is not affiliated with them.
+
+## License
+
+[GPL-3.0](LICENSE), copyright (c) 2026 Serge S. Licenses of the bundled libraries are in `THIRD-PARTY-LICENSES.txt` in the release.
