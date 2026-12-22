@@ -104,7 +104,7 @@ export function openGameMenu(e: MouseEvent, g: Game): void {
       ? item(`Download manual${many ? "s" : ""}${n}`, { icon: "book", disabled: state.manuals, onclick: () => downloadManuals(ids) })
       : item("Open manual", { icon: "book", onclick: () => openManual(g) }),
     many || apps ? null : item("Search manual online", { icon: "search", onclick: () => searchManualOnline(g) }),
-    games.some((x) => /\.cue$/i.test(x.file_name)) ? item(`Join disc tracks into one file${n}…`, { icon: "disk", disabled: state.joining, onclick: () => openJoin(ids) }) : null,
+    games.some((x) => /\.(cue|ccd)$/i.test(x.file_name)) ? item(`Convert disc to _mixed (.bin + .cue)${n}…`, { icon: "disk", disabled: state.joining, onclick: () => openJoin(ids) }) : null,
     separator(),
     many ? null : item("Show in folder", { icon: "folder", onclick: () => revealItemInDir(g.path) }),
     item(many ? "Copy titles" : "Copy title", { icon: "copy", onclick: () => copy(games.map((x) => x.title).join("\n")) }),

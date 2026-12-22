@@ -350,14 +350,14 @@ describe("disc images", () => {
   it("converts the ticked discs, shows progress and can be stopped", async () => {
     let finish = () => {};
     const app = await startApp(library(), {
-      join_plan: () => ({ items: [item(1, "Zero (Disc 1).cue"), item(2, "Zero (Disc 2).cue"), item(3, "Doom_mixed.cue", { kind: "fix", bytes: 0 })], already: 4, skipped: ["Bad.cue: x.bin is missing"] }),
+      join_plan: () => ({ items: [item(1, "Zero (Disc 1).cue"), item(2, "Zero (Disc 2).ccd", { tracks: 1 }), item(3, "Doom_mixed.cue", { kind: "fix", bytes: 0 })], already: 4, skipped: ["Bad.cue: x.bin is missing"] }),
       join_tracks: () => new Promise((r) => { finish = () => r({ done: 1, deleted_files: 0, deleted_bytes: 0, cancelled: true, problems: [] }); }),
       cancel_join: () => null,
     });
     await click("#s-join");
     expect(app.sent("join_plan")).toEqual([{ ids: [] }]);
     expect(texts("#join-list .app-name")).toEqual(["Zero (Disc 1)", "Zero (Disc 2)", "Doom_mixed"]);
-    expect(texts("#join-list .app-pkg")).toEqual(["2 tracks · 1 MB", "2 tracks · 1 MB", "correct track marks"].map((t) => t.replace("1 MB", "1024 KB")));
+    expect(texts("#join-list .app-pkg")).toEqual(["2 tracks · 1 MB", "CloneCD · 1 track · 1 MB", "correct track marks"].map((t) => t.replace("1 MB", "1024 KB")));
     expect($("#join-skipped").textContent).toContain("Bad.cue: x.bin is missing");
     await click(document.querySelectorAll("#join-list input")[1]!);
     expect($("#join-total").textContent).toMatch(/^2 of 3 chosen/);
@@ -381,11 +381,11 @@ describe("disc images", () => {
     let app = await startApp(library(), answers);
     await click("#s-join");
     expect(texts("#join-list .app-name")).toEqual(["Zero"]);
-    expect($("#join-old-hint").textContent).toContain("2 discs were joined earlier");
+    expect($("#join-old-hint").textContent).toContain("2 discs were converted earlier");
     await type("#join-old", "delete", "change");
     expect(app.sent("set_setting")).toContainEqual({ key: "join_old", value: "delete" });
     expect(texts("#join-list .app-name")).toEqual(["Zero", "Doom_mixed", "Bug_mixed"]);
-    expect(texts("#join-list .app-pkg")[2]).toBe("joined earlier · old .cue");
+    expect(texts("#join-list .app-pkg")[2]).toBe("converted earlier · old .cue");
     expect($("#join-total").textContent).toContain("24 files to delete");
     await click("#join-go");
     expect(app.sent("join_tracks")).toEqual([]);
@@ -398,14 +398,17 @@ describe("disc images", () => {
     expect($("#toasts").textContent).toContain("Moved to the Recycle Bin: 23 files");
   });
 
-  it("offers it in the menu only for .cue games", async () => {
-    const app = await startApp([...library(), game(5, "Saturn Game", { file_name: "Saturn Game.cue" })], { join_plan: () => ({ items: [], already: 1, skipped: [] }) });
+  it("offers it in the menu only for .cue and .ccd games", async () => {
+    const app = await startApp([...library(), game(5, "Saturn Game", { file_name: "Saturn Game.cue" }), game(6, "Clone", { file_name: "Clone.CCD" })], { join_plan: () => ({ items: [], already: 1, skipped: [] }) });
     openMenu("Zelda");
-    expect(texts("#ctx .mi-l").some((t) => t.startsWith("Join disc"))).toBe(false);
+    expect(texts("#ctx .mi-l").some((t) => t.startsWith("Convert disc"))).toBe(false);
     openMenu("Saturn Game");
-    await click(menuRow("Join disc tracks into one file…"));
+    await click(menuRow("Convert disc to _mixed (.bin + .cue)…"));
     expect(app.sent("join_plan")).toEqual([{ ids: [5] }]);
     expect($("#toasts").textContent).toContain("every disc is already one file");
+    openMenu("Clone");
+    await click(menuRow("Convert disc to _mixed (.bin + .cue)…"));
+    expect(app.sent("join_plan")[1]).toEqual({ ids: [6] });
   });
 });
 

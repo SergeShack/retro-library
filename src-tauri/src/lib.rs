@@ -1,5 +1,6 @@
 mod applog;
 mod db;
+mod ccd;
 mod discs;
 mod hare;
 mod instance;
@@ -959,7 +960,7 @@ struct JoinItem {
     /// Size of the new file.
     bytes: u64,
     kind: discs::Job,
-    /// What can be deleted: the separate tracks with their .cue, and the .cue.old of a correction.
+    /// What can be deleted: the separate tracks with their .cue (or the CloneCD files), and the .cue.old of a correction.
     old_files: usize,
     old_bytes: u64,
 }
@@ -1003,13 +1004,13 @@ struct JoinResult {
     problems: Vec<String>,
 }
 
-/// Which of these games (all if `ids` is empty) are discs with a file per track. Changes nothing.
+/// Which of these games (all if `ids` is empty) are discs with a file per track or CloneCD images. Changes nothing.
 #[tauri::command]
 async fn join_plan(state: State<'_, AppState>, ids: Vec<i64>) -> Res<JoinPlan> {
     let games = db::list_games(&state.db.lock().unwrap()).map_err(err)?;
-    let is_cue = |g: &db::Game| g.file_name.to_lowercase().ends_with(".cue");
+    let is_disc = |g: &db::Game| [".cue", ".ccd"].iter().any(|e| g.file_name.to_lowercase().ends_with(e));
     let games: Vec<db::Game> =
-        games.into_iter().filter(|g| !g.missing && if ids.is_empty() { is_cue(g) } else { ids.contains(&g.id) }).collect();
+        games.into_iter().filter(|g| !g.missing && if ids.is_empty() { is_disc(g) } else { ids.contains(&g.id) }).collect();
     tauri::async_runtime::spawn_blocking(move || {
         let mut r = JoinPlan::default();
         for g in games {

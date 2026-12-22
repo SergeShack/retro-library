@@ -55,12 +55,13 @@ into a single portable `.exe`.
 
 - **Connection.** While a console is connected the app asks every 10 seconds whether it is still there. If it went offline,
   or Over The Hare was opened again with a new PIN, the button says so instead of staying green.
-- **Disc images in one file.** Some emulators read only discs with all tracks in one `.bin`. "Join disc tracks into one file"
+- **Disc images in one file.** Some emulators read only discs with all tracks in one `.bin`. "Convert disc to _mixed"
   (right-click on games, or ⚙ Setup for the whole library) makes `Game_mixed.cue` and `Game_mixed.bin` from a `.cue` with a file
-  per track. The separate tracks stay, move to a `.original` subfolder, or go to the Recycle Bin once every byte of them
-  was found in the joined file; this also works for discs joined earlier. It also corrects the track marks in `_mixed.cue` files
-  made by Multibin2bin, which loses the hour past 60 minutes; the old sheet is kept as `.cue.old`, and goes to the
-  Recycle Bin along with the tracks if you choose to delete them.
+  per track, or from a CloneCD image (`.ccd`, `.img`, `.sub`). The old files stay, move to a `.original` subfolder, or go to the
+  Recycle Bin once every byte of the tracks was found in the new file; this also works for discs converted earlier. Of a `.sub`
+  only the pauses between tracks get into the `.cue`; a few copy-protected PlayStation games need the rest of it. The app also
+  corrects the track marks in `_mixed.cue` files made by Multibin2bin, which loses the hour past 60 minutes; the old sheet is
+  kept as `.cue.old`, and goes to the Recycle Bin along with the tracks if you choose to delete them.
 - **Saves** (the Saves section in the game panel and "💾 Back up all saves" in the console window):
   battery saves from `Saves/<system>/` and save states from `.tortos/<system>/` are copied
   to `RetroLibraryData/save-backups/<system>/<rom>/<date-time>/` with the same paths as on the console.
@@ -139,6 +140,7 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/titles.rs` — title id and encryption of Nintendo 3DS files
 - `src-tauri/src/psp.rs` — disc id of PSP images
 - `src-tauri/src/discs.rs` — joining the tracks of disc images
+- `src-tauri/src/ccd.rs` — a .cue for CloneCD images
 - `src-tauri/src/recycle.rs` — the Windows Recycle Bin
 - `src-tauri/src/applog.rs` — the log in `RetroLibraryData/logs` (three files of 1 MB; ⚙ Setup → Show log file)
 - `src-tauri/src/stats.rs` — reads sessions from the TortOS `library.db`

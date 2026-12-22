@@ -2,6 +2,8 @@
 //! emulators read nothing else. The tracks are put one after another as they are, and every INDEX
 //! moves by the length of the tracks before it.
 //!
+//! A CloneCD image (.ccd) becomes the same: its .img is copied, and ccd.rs writes the sheet.
+//!
 //! Multibin2bin, a popular tool for the same job, writes wrong marks: past 60 minutes it loses the
 //! hour (62:29:02 becomes 02:29:02), and it ignores the frames of a track's own pregap. Such .cue
 //! files are recognized and can be corrected; the .bin next to them is fine.
@@ -13,7 +15,7 @@ use std::path::{Path, PathBuf};
 const SECTOR: u64 = 2352;
 const HOUR: u64 = 60 * 60 * 75;
 /// How a data sector begins; audio never does.
-const SYNC: [u8; 12] = [0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0];
+pub const SYNC: [u8; 12] = [0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0];
 const SUFFIX: &str = "_mixed";
 /// Where the separate tracks go if they are not to stay. The scan passes by folders with a dot.
 pub const ORIGINALS: &str = ".original";
@@ -28,18 +30,20 @@ pub enum Job {
     Tracks,
 }
 
-/// The .cue with a file per track, and those files.
+/// The .cue with a file per track, and those files; or the .ccd with its .img.
 #[derive(Debug)]
 pub struct Originals {
     cue: PathBuf,
     parts: Vec<(PathBuf, u64)>,
+    /// The .sub of a CloneCD image. Nothing of it is in the new file but the marks of the pauses.
+    sub: Option<PathBuf>,
     pub bytes: u64,
 }
 
 impl Originals {
     /// The .cue comes last: while it is there, the tracks can still be found.
     fn paths(&self) -> impl Iterator<Item = &PathBuf> {
-        self.parts.iter().map(|(p, _)| p).chain([&self.cue])
+        self.parts.iter().map(|(p, _)| p).chain(&self.sub).chain([&self.cue])
     }
 }
 
@@ -148,11 +152,45 @@ fn restore_hours(text: &str, is_data: &mut dyn FnMut(u64) -> bool) -> Option<Str
 struct Sheet {
     text: String,
     parts: Vec<(PathBuf, u64)>,
+    sub: Option<PathBuf>,
     bytes: u64,
+}
+
+impl Sheet {
+    fn originals(self, cue: &Path) -> (String, Option<Originals>) {
+        (self.text, Some(Originals { cue: cue.into(), parts: self.parts, sub: self.sub, bytes: self.bytes }))
+    }
+}
+
+fn has_ext(p: &Path, ext: &str) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+/// Whether there is something to convert.
+fn is_separate(image: &Path) -> bool {
+    if has_ext(image, "ccd") { image.is_file() } else { referenced(image).len() > 1 }
+}
+
+fn ccd_sheet(ccd: &Path, bin_name: &str) -> Result<Sheet, Skip> {
+    let mut files = referenced(ccd).into_iter();
+    let name = files.next().unwrap_or_default();
+    let (img, sub) = (ccd.with_file_name(&name), files.next().map(|f| ccd.with_file_name(f)));
+    let bytes = match std::fs::metadata(&img) {
+        Ok(m) if m.is_file() => m.len(),
+        _ => return cannot(format!("{name} is missing")),
+    };
+    if bytes == 0 || bytes % SECTOR != 0 {
+        return cannot(format!("{name} is damaged: its size is not a whole number of sectors"));
+    }
+    let text = crate::ccd::sheet(&read(ccd)?, &img, sub.as_deref(), bin_name, msf).map_err(Skip::Cannot)?;
+    Ok(Sheet { text, parts: vec![(img, bytes)], sub, bytes })
 }
 
 /// The one-file version of a .cue.
 fn join_sheet(cue: &Path, bin_name: &str) -> Result<Sheet, Skip> {
+    if has_ext(cue, "ccd") {
+        return ccd_sheet(cue, bin_name);
+    }
     let dir = cue.parent().unwrap_or(Path::new(""));
     let mut names = referenced(cue).into_iter();
     let (mut text, mut parts) = (String::new(), Vec::<(PathBuf, u64)>::new());
@@ -193,23 +231,23 @@ fn join_sheet(cue: &Path, bin_name: &str) -> Result<Sheet, Skip> {
             _ => text += &format!("{}\r\n", l.trim_end()),
         }
     }
-    Ok(Sheet { text, parts, bytes: before + size })
+    Ok(Sheet { text, parts, sub: None, bytes: before + size })
 }
 
 /// What to do with a game's image.
 pub fn plan(image: &Path) -> Result<Plan, Skip> {
-    let is_cue = image.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue"));
-    let (Some(dir), Some(stem), true) = (image.parent(), image.file_stem().map(|s| s.to_string_lossy().to_string()), is_cue) else {
-        return cannot("only .cue images have separate tracks");
+    let is_cue = has_ext(image, "cue");
+    let is_disc = is_cue || has_ext(image, "ccd");
+    let (Some(dir), Some(stem), true) = (image.parent(), image.file_stem().map(|s| s.to_string_lossy().to_string()), is_disc) else {
+        return cannot("only .cue and .ccd images can be converted");
     };
-    if let Some(base) = stem.strip_suffix(SUFFIX) {
-        let name = format!("{base}.cue");
-        let source = [dir.join(&name), dir.join(ORIGINALS).join(&name)].into_iter().find(|p| referenced(p).len() > 1);
+    if let Some(base) = stem.strip_suffix(SUFFIX).filter(|_| is_cue) {
+        let places = [dir.to_path_buf(), dir.join(ORIGINALS)];
+        let source = ["cue", "ccd"].iter().flat_map(|e| places.iter().map(move |d| d.join(format!("{base}.{e}")))).find(|p| is_separate(p));
         return fix(image, source.as_deref());
     }
     let (out_cue, bin_name) = (dir.join(format!("{stem}{SUFFIX}.cue")), format!("{stem}{SUFFIX}.bin"));
-    let tracks = referenced(image).len();
-    if tracks < 2 {
+    if !is_separate(image) {
         return Err(Skip::Already);
     }
     if out_cue.exists() {
@@ -220,8 +258,14 @@ pub fn plan(image: &Path) -> Result<Plan, Skip> {
         return cannot(format!("{bin_name} is already there, but without its .cue"));
     }
     let s = join_sheet(image, &bin_name)?;
-    let originals = Some(Originals { cue: image.into(), parts: s.parts, bytes: s.bytes });
-    Ok(Plan { job: Job::Join, out_cue, out_bin, text: s.text, originals, wrong_sheet: None, bytes: s.bytes, tracks })
+    let bytes = s.bytes;
+    let (text, originals) = s.originals(image);
+    let tracks = track_count(&text);
+    Ok(Plan { job: Job::Join, out_cue, out_bin, text, originals, wrong_sheet: None, bytes, tracks })
+}
+
+fn track_count(text: &str) -> usize {
+    text.lines().filter(|l| words(l).0 == "TRACK").count()
 }
 
 /// Checks the marks of an existing one-file .cue: against the separate tracks if they are still
@@ -235,7 +279,10 @@ fn fix(mixed: &Path, source: Option<&Path>) -> Result<Plan, Skip> {
     let Some(old_marks) = marks(&old) else { return cannot("its _mixed.cue cannot be read") };
     let sheet = source.and_then(|cue| Some((cue, join_sheet(cue, bin).ok()?))).filter(|(_, s)| s.bytes == size);
     let (from_tracks, originals) = match sheet {
-        Some((cue, s)) => (Some(s.text), Some(Originals { cue: cue.into(), parts: s.parts, bytes: s.bytes })),
+        Some((cue, s)) => {
+            let (text, originals) = s.originals(cue);
+            (Some(text), originals)
+        }
         None => (None, None),
     };
     let text = from_tracks.or_else(|| {
@@ -256,7 +303,7 @@ fn fix(mixed: &Path, source: Option<&Path>) -> Result<Plan, Skip> {
     if new.iter().any(|at| at * SECTOR > size) {
         return cannot("the marks in its _mixed.cue are wrong, and the separate tracks are needed to correct them");
     }
-    let tracks = text.lines().filter(|l| words(l).0 == "TRACK").count();
+    let tracks = track_count(&text);
     let job = if good { Job::Tracks } else { Job::Fix };
     Ok(Plan { job, out_cue: mixed.into(), out_bin, text, originals, wrong_sheet, bytes: 0, tracks })
 }
@@ -635,6 +682,87 @@ mod tests {
         // Without the tracks there is nothing to compare with.
         t.put("G_mixed.cue", &bad);
         assert_eq!(plan(&mixed).unwrap_err(), Skip::Already);
+    }
+
+    /// Subchannel data of a sector, as CloneCD writes it.
+    fn sub(track: u8, index: u8) -> Vec<u8> {
+        let mut s = vec![0; 96];
+        s[12..15].copy_from_slice(&[1, track, index]);
+        let crc = !s[12..22].iter().fold(0u16, |crc, b| (0..8).fold(crc ^ (*b as u16) << 8, |c, _| if c & 0x8000 != 0 { c << 1 ^ 0x1021 } else { c << 1 }));
+        s[22..24].copy_from_slice(&crc.to_be_bytes());
+        s
+    }
+
+    /// 10 sectors of data, then two audio tracks. The second starts with a pause of 4, the third with none.
+    fn clone_cd() -> (TempDir, PathBuf, String) {
+        let t = TempDir::new();
+        let mut data = sectors(10, 7);
+        for s in data.chunks_mut(SECTOR as usize) {
+            s[..12].copy_from_slice(&SYNC);
+            s[15] = 1;
+        }
+        t.put("G.img", [data, sectors(20, 2)].concat());
+        let mut q: Vec<Vec<u8>> = (0..30).map(|i| match i { 0..=9 => sub(1, 1), 10..=13 => sub(2, 0), 14..=24 => sub(2, 1), _ => sub(3, 1) }).collect();
+        q[12][13] ^= 0x40; // a reading error, as real images have them
+        t.put("G.sub", q.concat());
+        let entry = |n: u8, point: &str, control: u8, at: i32| format!("[Entry {n}]\r\nSession=1\r\nPoint={point}\r\nADR=0x01\r\nControl=0x0{control}\r\nALBA=-150\r\nPLBA={at}\r\n");
+        let text = format!("[CloneCD]\r\nVersion=3\r\n[Disc]\r\nTocEntries=6\r\nSessions=1\r\nDataTracksScrambled=0\r\n[Session 1]\r\nPreGapMode=2\r\n{}{}{}{}{}",
+            entry(0, "0xa0", 4, 4350), entry(1, "0xa2", 0, 30), entry(2, "0x01", 4, 0), entry(3, "0x02", 0, 14), entry(4, "0x03", 2, 25));
+        let ccd = t.put("G.ccd", &text);
+        (t, ccd, text)
+    }
+    const CCD_CUE: &str = "FILE \"G_mixed.bin\" BINARY\r\n  TRACK 01 MODE1/2352\r\n    INDEX 01 00:00:00\r\n\
+        \x20 TRACK 02 AUDIO\r\n    INDEX 00 00:00:10\r\n    INDEX 01 00:00:14\r\n  TRACK 03 AUDIO\r\n    FLAGS DCP\r\n    INDEX 01 00:00:25\r\n";
+
+    #[test]
+    fn converts_clone_cd() {
+        let (t, ccd, _) = clone_cd();
+        let p = plan(&ccd).unwrap();
+        assert_eq!((p.job, p.tracks, p.bytes, p.old_files()), (Job::Join, 3, 30 * SECTOR, (3, 30 * SECTOR)));
+        assert_eq!(p.text, CCD_CUE);
+        assert_eq!(run(&p, &mut |_| true), Ok(true));
+        assert!(t.read("G_mixed.bin") == t.read("G.img") && t.read("G_mixed.cue") == CCD_CUE.as_bytes());
+        assert_eq!(plan(&ccd).unwrap().job, Job::Tracks);
+
+        // Another sheet for the same .img keeps it.
+        t.put("G.cue", "FILE \"G.img\" BINARY\n");
+        assert!(put_originals_away(&p).unwrap_err().contains("G.cue uses them too"));
+        std::fs::remove_file(t.path().join("G.cue")).unwrap();
+        put_originals_away(&p).unwrap();
+        assert_eq!(t.files(), [".original/G.ccd", ".original/G.img", ".original/G.sub", "G_mixed.bin", "G_mixed.cue"]);
+        let p = plan(&p.out_cue).unwrap();
+        assert_eq!(p.job, Job::Tracks);
+        assert_eq!(delete_old_files(&p, &remove, &mut |_| true), Ok(true));
+        assert_eq!(t.files(), ["G_mixed.bin", "G_mixed.cue"]);
+        assert_eq!(plan(&p.out_cue).unwrap_err(), Skip::Already);
+    }
+
+    #[test]
+    fn clone_cd_variants() {
+        let (t, ccd, text) = clone_cd();
+        let made = || plan(&ccd).map(|p| p.text);
+        let no_pause = CCD_CUE.replace("    INDEX 00 00:00:10\r\n", "");
+        t.put("G.sub", sub(2, 0));
+        assert_eq!(made().unwrap(), no_pause, "a .sub of another length is not used");
+        std::fs::remove_file(t.path().join("G.sub")).unwrap();
+        assert_eq!(made().unwrap(), no_pause);
+        t.put("G.ccd", format!("{text}[TRACK 2]\r\nMODE=0\r\nISRC=ABCDE1234567\r\nINDEX 0=11\r\nINDEX 1=14\r\n"));
+        assert_eq!(made().unwrap(), CCD_CUE.replace("    INDEX 00 00:00:10", "    ISRC ABCDE1234567\r\n    INDEX 00 00:00:11"));
+
+        let why = |text: String| {
+            t.put("G.ccd", text);
+            match made() { Err(Skip::Cannot(w)) => w, x => panic!("{x:?}") }
+        };
+        assert!(why(text.replace("Sessions=1", "Sessions=2")).contains("several sessions"));
+        assert!(why(text.replace("Scrambled=0", "Scrambled=1")).contains("scrambled"));
+        assert!(why(text.replace("PLBA=30", "PLBA=31")).contains("shorter than the disc"));
+        assert!(why(text.replace("PLBA=25", "PLBA=14")).contains("tracks in its .ccd are wrong"));
+        assert!(why("x".into()).contains("cannot be read"));
+        assert!(why(text.replace("Control=0x02", "Control=0x04")).contains("track 3 is not raw data"));
+        t.put("G.img", [0; 100]);
+        assert!(why(text.clone()).contains("damaged"));
+        std::fs::remove_file(t.path().join("G.img")).unwrap();
+        assert!(why(text.clone()).contains("G.img is missing"));
     }
 
     #[test]

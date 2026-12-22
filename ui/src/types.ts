@@ -279,7 +279,7 @@ export interface JoinItem {
   bytes: number;
   /** Join the tracks, fix the marks of an existing one-file image, or nothing but old files to clear away. */
   kind: "join" | "fix" | "tracks";
-  /** What can be deleted: the separate tracks with their .cue, and the .cue.old of a correction. old_bytes counts the tracks. */
+  /** What can be deleted: the separate tracks with their .cue (or the CloneCD files), and the .cue.old of a correction. old_bytes counts the tracks. */
   old_files: number;
   old_bytes: number;
 }

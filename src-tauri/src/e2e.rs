@@ -571,6 +571,27 @@ async fn joins_the_tracks_of_discs() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn converts_clone_cd_images() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
+    lib.put("Saturn/Blue.ccd", "[Disc]\nSessions=1\n[Entry 0]\nPoint=0x01\nControl=0x00\nPLBA=0\n");
+    lib.put("Saturn/Blue.img", vec![5; 2352 * 3]);
+    lib.put("Saturn/Blue.sub", vec![0; 96 * 3]);
+    scan(&t, &lib).await;
+    let id = t.game("Blue.ccd").id;
+    let p = join_plan(t.state(), vec![]).await.unwrap();
+    assert_eq!(p.items.iter().map(|i| (i.id, i.tracks, i.kind, i.old_files)).collect::<Vec<_>>(), [(id, 1, discs::Job::Join, 3)]);
+    let r = join_tracks(t.handle(), t.state(), vec![id], OldTracks::Keep).await.unwrap();
+    assert_eq!((r.done, r.problems), (1, vec![]));
+    // The library stays with the new image although the .ccd is still there, and sends that one.
+    let r = scan_library(t.handle(), t.state()).await.unwrap();
+    assert_eq!((r.found, r.added, r.removed), (1, 0, 0));
+    assert_eq!(t.game("Blue_mixed.cue").id, id);
+    connect(&t, &c, "Brick").await;
+    assert!(send_to_console(t.handle(), t.state(), vec![id]).await.unwrap()[0].ok);
+    assert_eq!(c.card.files(), ["roms/Saturn/Blue_mixed.bin", "roms/Saturn/Blue_mixed.cue"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn notices_a_console_that_is_gone() {
     let (t, lib, id) = gba_app().await;
     lib.put("gba/Other.gba", "rom");

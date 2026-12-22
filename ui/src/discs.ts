@@ -1,4 +1,4 @@
-// Disc images with a file per track, made into one .bin: choosing them, and the progress.
+// Disc images with a file per track and CloneCD images, made into one .bin with a .cue: choosing them, and the progress.
 import { ask } from "@tauri-apps/plugin-dialog";
 import { call, on } from "./api";
 import { $, el } from "./dom";
@@ -37,8 +37,8 @@ export async function openJoin(ids: number[]): Promise<void> {
   const draw = () => {
     list.replaceChildren(...shown().map((i) => row(i, !off.has(i.id), deleting())));
     $("#join-old-hint").textContent = deleting()
-      ? "Every track is first compared with the joined file, and stays if anything differs. The .cue.old files of corrected discs go too. Disk space is freed once you empty the Recycle Bin."
-      : left.length ? `${left.length} disc${left.length === 1 ? " was" : "s were"} joined earlier but still ${left.length === 1 ? "has" : "have"} old files (separate tracks or .cue.old, ${fmtSize(oldOf(left).bytes)}). Choose Delete to clear them away.` : "";
+      ? "Every track (or .img) is first compared with the new file, and stays if anything differs. The .sub of a CloneCD image goes too; a few copy-protected PlayStation games need it. The .cue.old files of corrected discs go too. Disk space is freed once you empty the Recycle Bin."
+      : left.length ? `${left.length} disc${left.length === 1 ? " was" : "s were"} converted earlier but still ${left.length === 1 ? "has" : "have"} old files (separate tracks, CloneCD files or .cue.old, ${fmtSize(oldOf(left).bytes)}). Choose Delete to clear them away.` : "";
     total();
   };
   list.onchange = (e) => {
@@ -56,7 +56,7 @@ export async function openJoin(ids: number[]): Promise<void> {
   go.onclick = async () => {
     const c = chosen(), how = isOld(old.value) ? old.value : "keep", gone = oldOf(c);
     if (how === "delete" && gone.files && !await ask(
-      `Move ${files(gone.files)} (${fmtSize(gone.bytes)}) to the Recycle Bin?\n\nThese are separate tracks with their .cue, and .cue.old files. The joined images stay.`,
+      `Move ${files(gone.files)} (${fmtSize(gone.bytes)}) to the Recycle Bin?\n\nThese are separate tracks with their .cue, CloneCD files (.ccd, .img, .sub) and .cue.old files. The _mixed images stay.`,
       { title: "Delete old files", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel" })) return;
     $<HTMLDialogElement>("#join-dlg").close();
     await join(c.map((i) => i.id), how);
@@ -66,10 +66,10 @@ export async function openJoin(ids: number[]): Promise<void> {
 }
 
 function row(i: JoinItem, checked: boolean, deleting: boolean): HTMLElement {
-  const what = { join: `${i.tracks} tracks · ${fmtSize(i.bytes)}`, fix: "correct track marks", tracks: "joined earlier" }[i.kind];
+  const what = { join: `${/\.ccd$/i.test(i.file) ? "CloneCD · " : ""}${i.tracks} track${i.tracks === 1 ? "" : "s"} · ${fmtSize(i.bytes)}`, fix: "correct track marks", tracks: "converted earlier" }[i.kind];
   return el("label", { class: "app-row join-row", title: i.file },
     el("input", { type: "checkbox", value: i.id, checked }),
-    el("span", { class: "app-name", text: i.file.replace(/\.cue$/i, "") }),
+    el("span", { class: "app-name", text: i.file.replace(/\.(cue|ccd)$/i, "") }),
     el("span", { class: "app-pkg", text: what + (deleting && i.kind !== "join" && i.old_files ? ` · ${i.old_bytes ? `old tracks ${fmtSize(i.old_bytes)}` : "old .cue"}` : "") }));
 }
 
