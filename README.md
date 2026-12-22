@@ -36,7 +36,9 @@ For an Android handheld, install `RetroLibraryCompanion.apk` from the same relea
 <img src="docs/console.jpg" width="420" alt="The console window: refresh games, import play stats, back up saves">
 
 This is the first public version, made for TortOS on Anbernic handhelds and for a Retroid with Android; other devices
-should work but have not been tried. [Bug reports](../../issues/new/choose) are welcome: attach the log from **⚙ Setup → Show log file**.
+should work but have not been tried. [Bug reports](../../issues/new/choose) are welcome: press **⚙ Setup → Report a problem** and
+drag the saved `retro-library-report.log` into the form. Your user name and network addresses are taken out of it, but game
+titles and folder names stay, so look through it first.
 
 ## Features in detail
 
@@ -176,6 +178,7 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/ccd.rs` — a .cue for CloneCD images
 - `src-tauri/src/recycle.rs` — the Windows Recycle Bin
 - `src-tauri/src/applog.rs` — the log in `RetroLibraryData/logs` (three files of 1 MB; ⚙ Setup → Show log file)
+- `src-tauri/src/report.rs` — the copy of the log for bug reports, without names and addresses
 - `src-tauri/src/stats.rs` — reads sessions from the TortOS `library.db`
 - `src-tauri/src/scrape.rs` — libretro scraping (a port of the TortOS `artscrape.c` rules)
 - `src-tauri/src/manuals.rs` — game manuals from ScreenScraper

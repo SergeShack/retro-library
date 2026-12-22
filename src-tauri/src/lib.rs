@@ -14,6 +14,7 @@ mod stats;
 mod transfer;
 mod psp;
 mod recycle;
+mod report;
 mod systems;
 mod titles;
 #[cfg(test)]
@@ -950,6 +951,12 @@ fn log_path() -> Res<String> {
     applog::path().map(|p| p.to_string_lossy().to_string()).ok_or_else(|| "There is no log".into())
 }
 
+/// Saves the copy of the log for a bug report and says where it is.
+#[tauri::command]
+fn log_report() -> Res<String> {
+    applog::report().map(|p| p.to_string_lossy().to_string())
+}
+
 // ---------- disc images ----------
 
 #[derive(Serialize)]
@@ -1836,6 +1843,7 @@ pub fn run() {
             save_backup_dir,
             log_shown,
             log_path,
+            log_report,
             join_plan,
             join_tracks,
             cancel_join,

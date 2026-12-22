@@ -1,5 +1,5 @@
 // The Setup dialog: game folders, consoles, covers, the log.
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { call } from "./api";
 import { setConsole } from "./console";
 import { enhanceOn } from "./covers";
@@ -77,6 +77,13 @@ export function openSettings(): void {
   $<HTMLDialogElement>("#settings-dlg").showModal();
 }
 
+/** Nothing is sent: the user attaches the saved copy of the log to the form in the browser. */
+async function reportProblem(): Promise<void> {
+  const failed = (e: unknown) => toast(String(e), true);
+  await call("log_report").then(revealItemInDir).catch(failed);
+  await openUrl(`https://github.com/SergeShack/retro-library/issues/new?template=bug_report.yml&version=${encodeURIComponent(state.info.version)}`).catch(failed);
+}
+
 async function addDevice(): Promise<void> {
   const name = $<HTMLInputElement>("#d-name");
   const value = name.value.trim();
@@ -97,6 +104,7 @@ export function initSettings(): void {
   });
   $("#s-add-root").addEventListener("click", async () => { if (await addRoot()) rootsChanged = true; });
   $("#s-log").addEventListener("click", async () => revealItemInDir(await call("log_path")).catch((e: unknown) => toast(String(e), true)));
+  $("#s-report").addEventListener("click", reportProblem);
   $("#d-add").addEventListener("click", addDevice);
   $("#ss-save").addEventListener("click", saveScreenScraper);
   for (const id of ["#ss-devid", "#ss-devpass", "#ss-user", "#ss-pass"]) onEnter($<HTMLInputElement>(id), saveScreenScraper);

@@ -197,6 +197,7 @@ code { background: #0a0c0e; padding: 1px 5px; border-radius: 3px; color: var(--a
 .ss-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0; }
 .ss-save { display: flex; align-items: center; gap: 10px; }
 .ss-save .hint { margin: 0; }
+.log-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .details .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .details .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 12px; }
 .details .stats .cell { background: #0a0c0e; border: 1px solid #000; border-radius: 3px; padding: 5px 8px; display: flex; flex-direction: column;

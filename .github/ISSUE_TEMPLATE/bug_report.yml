@@ -37,5 +37,5 @@ body:
     attributes:
       label: Log
       description: |
-        In the Windows app: ⚙ Setup → Show log file. Drag `retro-library.log` here, or paste the lines from around the time of the problem.
-        The log has no PINs or passwords, but it does show folder paths (which may contain your Windows user name), game titles and the local address of your handheld. This page is public, so look through it and remove what you don't want to share.
+        In the Windows app: ⚙ Setup → Report a problem. It saves `retro-library-report.log` and shows it in its folder: drag that file here.
+        Your Windows user name and network addresses are taken out of it, and PINs and passwords are never logged. Game titles and folder names are still visible. This page is public, so look through the file and remove what you don't want to share.

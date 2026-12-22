@@ -72,6 +72,8 @@ export interface Commands {
   /** Puts an error that was shown into the log. */
   log_shown: [{ text: string }, null];
   log_path: [void, string];
+  /** Saves a copy of the log without names and addresses. */
+  log_report: [void, string];
 }
 
 interface Events {

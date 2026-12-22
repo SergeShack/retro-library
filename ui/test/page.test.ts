@@ -421,6 +421,26 @@ describe("log", () => {
     expect(app.sent("log_path").length).toBe(1);
     expect(app.calls.some((c) => c.cmd.includes("reveal_item_in_dir"))).toBe(true);
   });
+
+  const FORM = "https://github.com/SergeShack/retro-library/issues/new?template=bug_report.yml&version=test";
+  const opened = (app: Awaited<ReturnType<typeof startApp>>) =>
+    app.calls.filter((c) => c.cmd.startsWith("plugin:opener|")).map((c) => c.args["url"] ?? c.args["paths"]);
+
+  it("shows the copy for a report and opens the form", async () => {
+    const copy = "C:\\data\\logs\\retro-library-report.log";
+    const app = await startApp(library(), { log_report: () => copy });
+    await click("#btn-settings");
+    await click("#s-report");
+    expect(opened(app)).toEqual([[copy], FORM]);
+  });
+
+  it("opens the form even if the copy cannot be saved", async () => {
+    const app = await startApp(library(), { log_report: () => { throw new Error("disk full"); } });
+    await click("#btn-settings");
+    await click("#s-report");
+    expect(opened(app)).toEqual([FORM]);
+    expect($("#settings-dlg .msg").textContent).toContain("disk full");
+  });
 });
 
 describe("connection to the console", () => {

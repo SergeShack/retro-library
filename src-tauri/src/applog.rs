@@ -35,6 +35,12 @@ pub fn path() -> Option<PathBuf> {
     Some(LOG.get()?.lock().ok()?.file(0))
 }
 
+/// Writes the copy for a bug report next to the log, see report.rs.
+pub fn report() -> Result<PathBuf, String> {
+    let log = LOG.get().ok_or("There is no log")?.lock().unwrap_or_else(|e| e.into_inner());
+    log.report(&crate::report::own_names())
+}
+
 struct Log {
     dir: PathBuf,
 }
@@ -43,6 +49,21 @@ impl Log {
     /// 0 is the current file, then the older ones.
     fn file(&self, n: u32) -> PathBuf {
         self.dir.join(if n == 0 { format!("{NAME}.log") } else { format!("{NAME}.{n}.log") })
+    }
+
+    /// The previous file and the current one, cleaned.
+    fn report(&self, names: &[String]) -> Result<PathBuf, String> {
+        let mut text = String::new();
+        for n in [1, 0] {
+            match std::fs::read(self.file(n)) {
+                Ok(b) => text += &String::from_utf8_lossy(&b),
+                Err(e) if n == 1 && e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("Cannot read the log: {e}")),
+            }
+        }
+        let to = self.dir.join(format!("{NAME}-report.log"));
+        std::fs::write(&to, crate::report::make(&text, names, MAX as usize)).map_err(|e| format!("Cannot save the copy of the log: {e}"))?;
+        Ok(to)
     }
 
     /// A log that cannot be written must not get in the way of anything.
@@ -96,5 +117,27 @@ mod tests {
         assert_eq!(t.read("logs/retro-library.log"), b"T  next\r\n");
         assert!(t.read("logs/retro-library.1.log").starts_with(b"4") && t.read("logs/retro-library.2.log").starts_with(b"3"));
         assert!(now().len() > 5);
+    }
+
+    #[test]
+    fn report_is_a_clean_copy() {
+        let t = TempDir::new();
+        let l = Log { dir: t.path().join("logs") };
+        assert!(l.report(&[]).unwrap_err().starts_with("Cannot read the log"));
+        let (old, new) = ("T  connected to http://192.168.1.5:8080\r\n", "T  library in C:\\Users\\Ann\\Games\r\n");
+        t.put("logs/retro-library.log", new);
+        l.report(&[]).unwrap();
+        assert_eq!(t.read("logs/retro-library-report.log"), b"T  library in C:\\Users\\<user>\\Games\r\n");
+        t.put("logs/retro-library.1.log", old);
+        assert_eq!(l.report(&[]).unwrap(), t.path().join("logs").join("retro-library-report.log"));
+        assert_eq!(
+            String::from_utf8(t.read("logs/retro-library-report.log")).unwrap(),
+            "T  connected to http://<address>:8080\r\nT  library in C:\\Users\\<user>\\Games\r\n"
+        );
+        assert_eq!((t.read("logs/retro-library.1.log"), t.read("logs/retro-library.log")), (old.into(), new.into()));
+        t.put("logs/retro-library.1.log", "x\r\n".repeat(MAX as usize / 2));
+        l.report(&[]).unwrap();
+        let r = t.read("logs/retro-library-report.log");
+        assert!(r.len() <= MAX as usize && r.ends_with(b"Games\r\n"));
     }
 }
