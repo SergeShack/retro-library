@@ -1,0 +1,41 @@
+name: Something does not work
+description: Report a problem with Retro Library or the Android companion
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you got instead. Screenshots help.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release you downloaded. It is also in the log, on the "started" line.
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows
+      options:
+        - Windows 11
+        - Windows 10
+    validations:
+      required: true
+  - type: input
+    id: console
+    attributes:
+      label: Handheld and its system
+      description: Only if the problem is about a handheld. Say whether it was on Wi-Fi or USB.
+      placeholder: RG353VS, TortOS, USB
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        In the Windows app: ⚙ Setup → Show log file. Drag `retro-library.log` here, or paste the lines from around the time of the problem.
+        The log has no PINs or passwords, but it does show folder paths (which may contain your Windows user name), game titles and the local address of your handheld. This page is public, so look through it and remove what you don't want to share.

@@ -35,8 +35,8 @@ For an Android handheld, install `RetroLibraryCompanion.apk` from the same relea
 
 <img src="docs/console.jpg" width="420" alt="The console window: refresh games, import play stats, back up saves">
 
-This is an early version (0.1), made for TortOS on Anbernic handhelds and for a Retroid with Android; other devices
-should work but have not been tried. [Bug reports](../../issues) are welcome: **⚙ Setup → Show log file** has the details.
+This is the first public version, made for TortOS on Anbernic handhelds and for a Retroid with Android; other devices
+should work but have not been tried. [Bug reports](../../issues/new/choose) are welcome: attach the log from **⚙ Setup → Show log file**.
 
 ## Features in detail
 
