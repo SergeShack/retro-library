@@ -25,7 +25,8 @@ You can also [build it yourself](#building).
 
 **Mac (beta):** get the `.dmg` from the [releases page](../../releases), open it and drag Retro Library to Applications.
 One file for Apple silicon and Intel, macOS 13 or newer. The app is not notarized by Apple, so macOS blocks the first start:
-press **Done**, then **System Settings → Privacy & Security → Open Anyway**. When it asks to find devices on the local network,
+press **Done**, then **System Settings → Privacy & Security → Open Anyway**. If it only says that the application can't be opened,
+run `xattr -dr com.apple.quarantine "/Applications/Retro Library.app"` in Terminal and start it again. When it asks to find devices on the local network,
 allow it: without that it cannot reach a handheld.
 
 For an Android handheld, install `RetroLibraryCompanion.apk` from the same release on the handheld.
