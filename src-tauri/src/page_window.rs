@@ -41,7 +41,11 @@ pub fn open(app: &AppHandle, s: &Session, name: &str) -> Result<(), String> {
         win.set_focus().map_err(err)?;
     } else {
         let opener = app.clone();
-        WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url))
+        let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(url));
+        // Unlike Windows, a Mac downloads nothing unless told to. They go to Downloads.
+        #[cfg(target_os = "macos")]
+        let window = window.on_download(|_, _| true);
+        window
             .title(title)
             .inner_size(1040.0, 760.0)
             // Otherwise files cannot be dropped on the page on Windows.

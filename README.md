@@ -1,6 +1,6 @@
 # Retro Library
 
-A Windows app for a retro game collection: covers, tags, ratings and play statuses, plus sending games
+An app for Windows and macOS (beta) for a retro game collection: covers, tags, ratings and play statuses, plus sending games
 to your handheld over Wi-Fi or USB and backing up its saves. One portable program, no installer, no account.
 
 ![The library with covers, statuses and consoles](docs/library.jpg)
@@ -22,6 +22,11 @@ Get `RetroLibrary-win64.zip` from the [latest release](../../releases/latest), u
 
 The program is not signed, so Windows SmartScreen may warn about it on the first start: **More info → Run anyway**.
 You can also [build it yourself](#building).
+
+**Mac (beta):** get the `.dmg` from the [releases page](../../releases), open it and drag Retro Library to Applications.
+One file for Apple silicon and Intel, macOS 13 or newer. The app is not notarized by Apple, so macOS blocks the first start:
+press **Done**, then **System Settings → Privacy & Security → Open Anyway**. When it asks to find devices on the local network,
+allow it: without that it cannot reach a handheld.
 
 For an Android handheld, install `RetroLibraryCompanion.apk` from the same release on the handheld.
 
@@ -93,7 +98,7 @@ titles and folder names stay, so look through it first.
 - **Disc images in one file.** Some emulators read only discs with all tracks in one `.bin`. "Convert disc to _mixed"
   (right-click on games, or ⚙ Setup for the whole library) makes `Game_mixed.cue` and `Game_mixed.bin` from a `.cue` with a file
   per track, or from a CloneCD image (`.ccd`, `.img`, `.sub`). The old files stay, move to a `.original` subfolder, or go to the
-  Recycle Bin once every byte of the tracks was found in the new file; this also works for discs converted earlier. Of a `.sub`
+  Recycle Bin (the Trash on a Mac) once every byte of the tracks was found in the new file; this also works for discs converted earlier. Of a `.sub`
   only the pauses between tracks get into the `.cue`; a few copy-protected PlayStation games need the rest of it. The app also
   corrects the track marks in `_mixed.cue` files made by Multibin2bin, which loses the hour past 60 minutes; the old sheet is
   kept as `.cue.old`, and goes to the Recycle Bin along with the tracks if you choose to delete them.
@@ -121,6 +126,8 @@ titles and folder names stay, so look through it first.
 Next to the exe in `RetroLibraryData/` (`library.db`, `covers/` and the ScreenScraper keys in `screenscraper.json`). If that place
 is not writable (for example, the exe is in Program Files), in `%APPDATA%\app.retrolibrary.desktop`.
 
+On a Mac always in `~/Library/Application Support/app.retrolibrary.desktop`, so a new version of the app does not touch it.
+
 ## Building
 
 You need [Rust](https://rustup.rs) and Node.js 22+. Windows needs WebView2 (Windows 10/11 already has it).
@@ -128,7 +135,7 @@ You need [Rust](https://rustup.rs) and Node.js 22+. Windows needs WebView2 (Wind
 ```
 npm install
 npm run dev        # run in development mode
-npm run build      # src-tauri/target/release/retro-library.exe
+npm run build      # src-tauri/target/release/retro-library(.exe)
 npm run typecheck  # check the interface code without building
 ```
 
@@ -136,6 +143,9 @@ npm run typecheck  # check the interface code without building
 
 Only one window opens per library: a second start shows the one that is already running.
 `RETROLIBRARY_DATA_DIR` (a full path) makes the app use another data folder.
+
+The Mac app is built on GitHub (`.github/workflows/macos.yml`): a `v*` tag makes a draft release with the `.dmg`, and a run
+started by hand keeps it with the run. On a Mac: `npx tauri build --bundles dmg`.
 
 ## Tests
 
@@ -176,7 +186,7 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/psp.rs` — disc id of PSP images
 - `src-tauri/src/discs.rs` — joining the tracks of disc images
 - `src-tauri/src/ccd.rs` — a .cue for CloneCD images
-- `src-tauri/src/recycle.rs` — the Windows Recycle Bin
+- `src-tauri/src/recycle.rs` — the Windows Recycle Bin and the Trash of a Mac
 - `src-tauri/src/applog.rs` — the log in `RetroLibraryData/logs` (three files of 1 MB; ⚙ Setup → Show log file)
 - `src-tauri/src/report.rs` — the copy of the log for bug reports, without names and addresses
 - `src-tauri/src/stats.rs` — reads sessions from the TortOS `library.db`

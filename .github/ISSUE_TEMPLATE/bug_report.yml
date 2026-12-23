@@ -18,12 +18,14 @@ body:
     validations:
       required: true
   - type: dropdown
-    id: windows
+    id: system
     attributes:
-      label: Windows
+      label: Computer
       options:
         - Windows 11
         - Windows 10
+        - Mac with Apple silicon
+        - Mac with an Intel processor
     validations:
       required: true
   - type: input
@@ -37,5 +39,5 @@ body:
     attributes:
       label: Log
       description: |
-        In the Windows app: ⚙ Setup → Report a problem. It saves `retro-library-report.log` and shows it in its folder: drag that file here.
-        Your Windows user name and network addresses are taken out of it, and PINs and passwords are never logged. Game titles and folder names are still visible. This page is public, so look through the file and remove what you don't want to share.
+        In the app on the computer: ⚙ Setup → Report a problem. It saves `retro-library-report.log` and shows it in its folder: drag that file here.
+        Your user name and network addresses are taken out of it, and PINs and passwords are never logged. Game titles and folder names are still visible. This page is public, so look through the file and remove what you don't want to share.

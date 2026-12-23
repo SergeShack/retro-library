@@ -1,4 +1,4 @@
-//! The Windows Recycle Bin. Files that it would not take are left alone, never deleted for good.
+//! The Windows Recycle Bin and the Trash of a Mac. Files that it would not take are left alone, never deleted for good.
 
 /// Tests must not fill the Recycle Bin of whoever runs them.
 #[cfg(test)]
@@ -6,9 +6,62 @@ pub fn recycle(files: &[std::path::PathBuf]) -> Result<(), String> {
     files.iter().try_for_each(std::fs::remove_file).map_err(|e| e.to_string())
 }
 
-#[cfg(all(not(windows), not(test)))]
+#[cfg(all(not(windows), not(target_os = "macos"), not(test)))]
 pub fn recycle(_files: &[std::path::PathBuf]) -> Result<(), String> {
-    Err("the Recycle Bin is only supported on Windows".into())
+    Err("the Recycle Bin is only supported on Windows and macOS".into())
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+pub use mac::recycle;
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use objc2_foundation::{NSFileManager, NSURL};
+    use std::path::{Path, PathBuf};
+
+    /// Moves the files to the Trash, and puts them back if one of them would not go. A drive without a Trash is an error.
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn recycle(files: &[PathBuf]) -> Result<(), String> {
+        let mut gone: Vec<(&Path, PathBuf)> = vec![];
+        for f in files {
+            match trash(f) {
+                Ok(to) => gone.extend(to.map(|to| (f.as_path(), to))),
+                Err(e) => {
+                    // An app may not always take things out of the Trash.
+                    let stuck = gone.iter().filter(|(from, to)| std::fs::rename(to, from).is_err()).count();
+                    let note = if stuck > 0 { format!("; {stuck} other files are in the Trash already") } else { String::new() };
+                    return Err(format!("macOS did not move {} to the Trash: {e}{note}", f.display()));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Where the file is now: the Trash renames what it already has.
+    pub fn trash(f: &Path) -> Result<Option<PathBuf>, String> {
+        let url = NSURL::from_file_path(f).ok_or("the path cannot be used")?;
+        let mut to = None;
+        NSFileManager::defaultManager()
+            .trashItemAtURL_resultingItemURL_error(&url, Some(&mut to))
+            .map_err(|e| e.localizedDescription().to_string())?;
+        Ok(to.and_then(|u| u.to_file_path()))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn trash_keeps_the_file() {
+        let t = crate::testing::TempDir::new();
+        t.put("retro-library-test.bin", "abc");
+        let f = t.path().join("retro-library-test.bin");
+        let to = trash(&f).unwrap().expect("a place in the Trash");
+        assert!(!f.exists() && to != f);
+        // macOS may keep a terminal out of the Trash; the file is 3 bytes.
+        if let Ok(b) = std::fs::read(&to) {
+            assert_eq!(b, b"abc");
+            let _ = std::fs::remove_file(to);
+        }
+        assert!(trash(&f).is_err());
+    }
 }
 
 #[cfg(all(windows, not(test)))]

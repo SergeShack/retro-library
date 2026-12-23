@@ -1,0 +1,87 @@
+# Tests and builds the Mac app, one .dmg for Apple silicon and Intel.
+# Started by hand, it keeps the .dmg with the run. For a v* tag it adds the .dmg to a draft release:
+# nothing is public until the draft is published.
+name: macOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [macos] # to try changes before they go to main
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      TARGETS: aarch64-apple-darwin x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add $TARGETS
+      - run: npm ci
+      - run: npm test
+
+      - name: Licenses
+        run: |
+          python3 tools/licenses.py src-tauri/THIRD-PARTY-LICENSES.txt $TARGETS
+          cp LICENSE src-tauri/LICENSE
+      - name: Build
+        run: >
+          npx tauri build --ci --target universal-apple-darwin --bundles app,dmg
+          --config '{"bundle":{"resources":["LICENSE","THIRD-PARTY-LICENSES.txt"]}}'
+
+      - name: Check the app
+        run: |
+          cd src-tauri/target/universal-apple-darwin/release/bundle
+          app="macos/Retro Library.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          lipo "$app/Contents/MacOS/"* -verify_arch arm64 x86_64
+          plutil -p "$app/Contents/Info.plist"
+          ls "$app/Contents/Resources"
+          # It has to start, open its library in the right place, and stay up.
+          open "$app"
+          sleep 15
+          pgrep -fl "Retro Library.app/Contents/MacOS"
+          cat "$HOME/Library/Application Support/app.retrolibrary.desktop/logs/retro-library.log"
+          screencapture -x "$RUNNER_TEMP/screen.png" || true
+          mkdir "$RUNNER_TEMP/out"
+          cp dmg/*.dmg "$RUNNER_TEMP/out/RetroLibrary-macos-universal.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RetroLibrary-macos
+          path: ${{ runner.temp }}/out/*.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screen
+          path: ${{ runner.temp }}/screen.png
+          if-no-files-found: ignore
+
+  # Apart from the build, so that only this short job may write to the repository.
+  draft:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: RetroLibrary-macos
+      - name: Add to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Retro Library ${TAG#v}" --notes "Draft"
+          gh release upload "$TAG" *.dmg --clobber

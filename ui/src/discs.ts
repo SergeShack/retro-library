@@ -2,7 +2,7 @@
 import { ask } from "@tauri-apps/plugin-dialog";
 import { call, on } from "./api";
 import { $, el } from "./dom";
-import { fmtSize } from "./format";
+import { fmtSize, trashName } from "./format";
 import { hud } from "./hud";
 import { reload } from "./render";
 import { state } from "./state";
@@ -22,6 +22,7 @@ export async function openJoin(ids: number[]): Promise<void> {
     return;
   }
   const go = $<HTMLButtonElement>("#join-go"), old = $<HTMLSelectElement>("#join-old"), list = $("#join-list");
+  $("#join-old option[value=delete]").textContent = `Delete (to the ${trashName()})`;
   const work = plan.items.filter((i) => i.kind !== "tracks"), left = plan.items.filter((i) => i.kind === "tracks");
   const deleting = () => old.value === "delete";
   /** Discs joined earlier are only of interest when their old files are to go. */
@@ -37,7 +38,7 @@ export async function openJoin(ids: number[]): Promise<void> {
   const draw = () => {
     list.replaceChildren(...shown().map((i) => row(i, !off.has(i.id), deleting())));
     $("#join-old-hint").textContent = deleting()
-      ? "Every track (or .img) is first compared with the new file, and stays if anything differs. The .sub of a CloneCD image goes too; a few copy-protected PlayStation games need it. The .cue.old files of corrected discs go too. Disk space is freed once you empty the Recycle Bin."
+      ? `Every track (or .img) is first compared with the new file, and stays if anything differs. The .sub of a CloneCD image goes too; a few copy-protected PlayStation games need it. The .cue.old files of corrected discs go too. Disk space is freed once you empty the ${trashName()}.`
       : left.length ? `${left.length} disc${left.length === 1 ? " was" : "s were"} converted earlier but still ${left.length === 1 ? "has" : "have"} old files (separate tracks, CloneCD files or .cue.old, ${fmtSize(oldOf(left).bytes)}). Choose Delete to clear them away.` : "";
     total();
   };
@@ -56,7 +57,7 @@ export async function openJoin(ids: number[]): Promise<void> {
   go.onclick = async () => {
     const c = chosen(), how = isOld(old.value) ? old.value : "keep", gone = oldOf(c);
     if (how === "delete" && gone.files && !await ask(
-      `Move ${files(gone.files)} (${fmtSize(gone.bytes)}) to the Recycle Bin?\n\nThese are separate tracks with their .cue, CloneCD files (.ccd, .img, .sub) and .cue.old files. The _mixed images stay.`,
+      `Move ${files(gone.files)} (${fmtSize(gone.bytes)}) to the ${trashName()}?\n\nThese are separate tracks with their .cue, CloneCD files (.ccd, .img, .sub) and .cue.old files. The _mixed images stay.`,
       { title: "Delete old files", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel" })) return;
     $<HTMLDialogElement>("#join-dlg").close();
     await join(c.map((i) => i.id), how);
@@ -81,7 +82,7 @@ async function join(ids: number[], oldTracks: OldTracks): Promise<void> {
     const r = await call("join_tracks", { ids, oldTracks });
     if (r.done && !r.cancelled) { finished = true; hud.done(`${r.done} disc${r.done === 1 ? "" : "s"} ready`); }
     toast([`${r.cancelled ? "Stopped. " : ""}Ready: ${r.done} of ${ids.length}.`,
-      r.deleted_files ? `Moved to the Recycle Bin: ${files(r.deleted_files)}, ${fmtSize(r.deleted_bytes)}.` : "",
+      r.deleted_files ? `Moved to the ${trashName()}: ${files(r.deleted_files)}, ${fmtSize(r.deleted_bytes)}.` : "",
       ...r.problems].filter(Boolean).join("\n"), !!r.problems.length);
     await reload();
   } finally {

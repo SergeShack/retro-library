@@ -93,9 +93,20 @@ fn now() -> String {
     format!("{y}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}.{ms:03}")
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 fn now() -> String {
-    crate::db::now().to_string()
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+    let secs = (ms / 1000) as libc::time_t;
+    // SAFETY: both pointers are to live locals; `t` is only read after it was filled in.
+    let t = unsafe {
+        let mut t: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&secs, &mut t);
+        t
+    };
+    format!(
+        "{}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+        t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, ms % 1000
+    )
 }
 
 #[cfg(test)]
@@ -116,7 +127,8 @@ mod tests {
         assert_eq!(t.files(), ["logs/retro-library.1.log", "logs/retro-library.2.log", "logs/retro-library.log"]);
         assert_eq!(t.read("logs/retro-library.log"), b"T  next\r\n");
         assert!(t.read("logs/retro-library.1.log").starts_with(b"4") && t.read("logs/retro-library.2.log").starts_with(b"3"));
-        assert!(now().len() > 5);
+        let (n, digits) = (now(), |s: &str| s.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect::<String>());
+        assert_eq!(digits(&n), "0000-00-00 00:00:00.000", "{n}");
     }
 
     #[test]

@@ -396,6 +396,13 @@ describe("disc images", () => {
     await click("#join-go");
     expect(app.sent("join_tracks")).toEqual([{ ids: [1, 2, 3], oldTracks: "delete" }]);
     expect($("#toasts").textContent).toContain("Moved to the Recycle Bin: 23 files");
+
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)");
+    app = await startApp(library(), { ...answers, get_settings: () => ({ join_old: "delete" }) }, "Delete");
+    await click("#s-join");
+    expect(texts("#join-old option")[2]).toBe("Delete (to the Trash)");
+    await click("#join-go");
+    expect($("#toasts").textContent).toContain("Moved to the Trash: 23 files");
   });
 
   it("offers it in the menu only for .cue and .ccd games", async () => {

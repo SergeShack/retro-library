@@ -23,3 +23,6 @@ export function fmtSize(b: number): string {
   if (b > 1 << 20) return (b / (1 << 20)).toFixed(1) + " MB";
   return Math.max(1, Math.round(b / 1024)) + " KB";
 }
+
+/** Where deleted files go, as this system calls it. */
+export const trashName = (): string => (navigator.userAgent.includes("Macintosh") ? "Trash" : "Recycle Bin");
