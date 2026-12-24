@@ -183,6 +183,20 @@
     </form>
   </dialog>
 
+  <dialog id="combine-dlg">
+    <form method="dialog" class="dlg wide">
+      <h3>Combine into one game</h3>
+      <p class="hint">Makes an <code>.m3u</code> playlist next to the discs. Ratings, tags, notes, play time and save backups of all of them go to the new game. The disc files stay as they are.</p>
+      <label>Name<input id="combine-name" autocomplete="off" /></label>
+      <label>Order of the discs</label>
+      <div id="combine-list" class="apps-list"></div>
+      <div class="row">
+        <button value="cancel">Cancel</button>
+        <button id="combine-go" class="primary" type="button"><span class="lbl">Combine</span></button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="join-dlg">
     <form method="dialog" class="dlg wide">
       <h3>Convert discs to _mixed (.bin + .cue)</h3>

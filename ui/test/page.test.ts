@@ -460,6 +460,66 @@ describe("disc images", () => {
   });
 });
 
+describe("games on several discs", () => {
+  const discs = () => [...library(), game(5, "xeno rus2", { system: "PlayStation", file_name: "xeno_rus2.CUE" }), game(6, "xeno rus", { system: "PlayStation", file_name: "xeno_rus.CUE" })];
+  const pick = async (...names: string[]) => { for (const [i, n] of names.entries()) await click(cardOf(n), { ctrlKey: i > 0 }); };
+
+  it("combines chosen discs in the chosen order", async () => {
+    const app = await startApp(discs(), { combine_discs: ({ ids, name }) => {
+      if (name === "bad") throw new Error("choose another name");
+      app.games.splice(app.games.findIndex((g) => g.id === ids[1]), 1);
+      Object.assign(app.games.find((g) => g.id === ids[0])!, { title: name, file_name: `${name}.m3u`, discs: 2, combined: true });
+      return null;
+    } });
+    await pick("xeno rus2", "xeno rus");
+    openMenu("xeno rus");
+    await click(menuRow("Combine into one game (2)…"));
+    expect($<HTMLInputElement>("#combine-name").value).toBe("xeno rus");
+    expect(texts("#combine-list .app-name")).toEqual(["xeno_rus.CUE", "xeno_rus2.CUE"]);
+    await click(document.querySelector('#combine-list button[title="Move down"]')!);
+    expect(texts("#combine-list .app-name")).toEqual(["xeno_rus2.CUE", "xeno_rus.CUE"]);
+    await click(document.querySelectorAll('#combine-list button[title="Move up"]')[1]!);
+    await type("#combine-name", "bad");
+    await click("#combine-go");
+    expect([$<HTMLDialogElement>("#combine-dlg").open, $("#toasts").textContent]).toEqual([true, expect.stringContaining("choose another name")]);
+    await type("#combine-name", "Xeno");
+    await click("#combine-go");
+    expect(app.sent("combine_discs")[1]).toEqual({ ids: [6, 5], name: "Xeno" });
+    expect($<HTMLDialogElement>("#combine-dlg").open).toBe(false);
+    expect(titles()).toEqual(["Aladdin", "Metroid", "Pocket Game", "Xeno", "Zelda"]);
+    expect([cardOf("Xeno").querySelector(".discs")?.textContent, cardOf("Zelda").querySelector(".discs")]).toEqual(["2", null]);
+  });
+
+  it("splits only what was combined by hand, after a confirmation", async () => {
+    const games = () => [game(1, "Hand", { file_name: "Hand.m3u", discs: 2, combined: true }), game(2, "Auto", { file_name: "Auto.m3u", discs: 2 })];
+    let app = await startApp(games(), { split_discs: () => null });
+    openMenu("Auto");
+    expect(texts("#ctx .mi-l").some((t) => t.startsWith("Split"))).toBe(false);
+    openMenu("Hand");
+    await click(menuRow("Split into separate discs…"));
+    expect(app.sent("split_discs")).toEqual([]);
+    app = await startApp(games(), { split_discs: () => null }, "Split");
+    openMenu("Hand");
+    await click(menuRow("Split into separate discs…"));
+    expect(app.sent("split_discs")).toEqual([{ id: 1 }]);
+  });
+
+  it("offers it only for discs of one system", async () => {
+    await startApp([...discs(), game(7, "Blue", { system: "Saturn", file_name: "Blue.cue" })]);
+    for (const names of [["Zelda", "Aladdin"], ["xeno rus", "Blue"], ["xeno rus"]]) {
+      await pick(...names);
+      openMenu(names[0]!);
+      expect(texts("#ctx .mi-l").some((t) => t.startsWith("Combine")), names.join()).toBe(false);
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    }
+  });
+
+  it("suggests a name", async () => {
+    const { commonTitle } = await import("../src/combine");
+    expect([["xeno rus", "xeno rus2"], ["Policenauts SegaSat D1", "Policenauts SegaSat D2"], ["Alpha", "Beta"]].map(commonTitle)).toEqual(["xeno rus", "Policenauts SegaSat", "Alpha"]);
+  });
+});
+
 describe("log", () => {
   it("records the errors that were shown and opens the file", async () => {
     const app = await startApp(library(), { log_path: () => "C:\\data\\logs\\retro-library.log", console_connect: () => { throw new Error("disk gone"); } });

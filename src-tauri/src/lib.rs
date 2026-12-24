@@ -114,6 +114,23 @@ async fn scan_library<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>)
     .map_err(err)?
 }
 
+/// Makes one game of discs the user chose, in this order.
+#[tauri::command]
+fn combine_discs(state: State<AppState>, ids: Vec<i64>, name: String) -> Res<()> {
+    let mut conn = state.db.lock().unwrap();
+    let roots: Vec<PathBuf> = db::list_roots(&conn).map_err(err)?.into_iter().map(PathBuf::from).collect();
+    let r = playlists::combine(&mut conn, &roots, &ids, &name);
+    log!("combining {} discs into {name:?}: {r:?}", ids.len());
+    r
+}
+
+#[tauri::command]
+fn split_discs(state: State<AppState>, id: i64) -> Res<()> {
+    let r = playlists::split(&mut state.db.lock().unwrap(), id);
+    log!("splitting game {id} into discs: {r:?}");
+    r
+}
+
 #[tauri::command]
 fn list_roots(state: State<AppState>) -> Res<Vec<String>> {
     db::list_roots(&state.db.lock().unwrap()).map_err(err)
@@ -1930,6 +1947,8 @@ pub fn run() {
             get_settings,
             set_setting,
             scan_library,
+            combine_discs,
+            split_discs,
             list_roots,
             add_root,
             remove_root,

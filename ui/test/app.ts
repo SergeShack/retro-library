@@ -15,7 +15,7 @@ export function game(id: number, title: string, more: Partial<Game> = {}): Game 
     id, title, path: `C:\\games\\${title}.sfc`, file_name: `${title}.sfc`, system: "SNES", size: 1024, rating: 0,
     status: "not_played", notes: "", cover: null, missing: false, devices: [], last_sent_at: null, added_at: id, tags: [],
     play_seconds: 0, play_sessions: 0, last_played: null, genre: null, developer: null, publisher: null, year: null,
-    players: null, description: null, scraped_at: null, title_id: null, encrypted: false, manual: null, ...more,
+    players: null, description: null, scraped_at: null, title_id: null, encrypted: false, manual: null, combined: false, discs: 0, ...more,
   };
 }
 

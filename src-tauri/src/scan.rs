@@ -79,7 +79,7 @@ fn ext_of(p: &Path) -> Option<String> {
 
 /// Decide which system a file belongs to: nearest ancestor folder whose name
 /// matches a system, otherwise a unique extension.
-fn detect_system(root: &Path, file: &Path, ext: &str) -> Option<&'static System> {
+pub fn detect_system(root: &Path, file: &Path, ext: &str) -> Option<&'static System> {
     let mut dir = file.parent();
     while let Some(d) = dir {
         if !d.starts_with(root) {
@@ -259,7 +259,7 @@ fn join_discs(conn: &Connection, root: &Path, groups: &mut Vec<Vec<Cand>>, ours:
             crate::applog::log!("no playlist {}: {e}", l.path.display());
             continue;
         }
-        let size = crate::companion_files(&l.path).iter().filter_map(|f| f.metadata().ok()).map(|m| m.len() as i64).sum();
+        let size = playlists::size_with_files(&l.path);
         made.push(Cand { path: l.path, ext: "m3u".into(), sys: cands[l.discs[0]].sys, size });
         inside.extend(l.discs.iter().map(|i| cands[*i].path.clone()));
     }
@@ -307,9 +307,9 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
     let mut renamed: HashSet<i64> = HashSet::new();
     {
         let mut ins = tx.prepare(
-            "INSERT INTO games(path, file_name, title, system, size, cover, added_at, title_id, encrypted, manual)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-             ON CONFLICT(path) DO UPDATE SET size=excluded.size, missing=0, title_id=excluded.title_id, encrypted=excluded.encrypted,
+            "INSERT INTO games(path, file_name, title, system, size, cover, added_at, title_id, encrypted, manual, discs)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(path) DO UPDATE SET size=excluded.size, missing=0, title_id=excluded.title_id, encrypted=excluded.encrypted, discs=excluded.discs,
                cover=COALESCE(games.cover, excluded.cover), manual=COALESCE(excluded.manual, games.manual)",
         )?;
         // A root that isn't there (unplugged drive) is skipped, and its games are left alone.
@@ -357,7 +357,7 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
             if is_companion(path, &ext) {
                 continue;
             }
-            if ext == "m3u" && playlists::is_ours(&tx, path)? {
+            if ext == "m3u" && playlists::is_ours(&tx, path)? && !playlists::by_hand(&tx, path)? {
                 ours.push(path.to_path_buf());
                 continue;
             }
@@ -426,7 +426,7 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
                     is_new = false;
                 }
                 let manual = crate::manuals::find_existing(path).or_else(|| discs.iter().find_map(|d| crate::manuals::find_existing(d))).map(|m| m.to_string_lossy().to_string());
-                ins.execute(params![p, file_name, clean_title(&stem), c.sys.folder, c.size, cover, now, title_id, encrypted, manual])?;
+                ins.execute(params![p, file_name, clean_title(&stem), c.sys.folder, c.size, cover, now, title_id, encrypted, manual, discs.len() as i64])?;
                 if is_new {
                     res.added += 1;
                 }

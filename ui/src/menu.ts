@@ -3,6 +3,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { call } from "./api";
 import { openCatalog } from "./catalog";
+import { canCombine, openCombine, splitDiscs } from "./combine";
 import { openJoin } from "./discs";
 import { el, present } from "./dom";
 import { STATUS_ICONS, STATUS_LABELS } from "./format";
@@ -109,6 +110,8 @@ export function openGameMenu(e: MouseEvent, g: Game): void {
       ? item(`Download manual${many ? "s" : ""}${n}`, { icon: "book", disabled: state.manuals, onclick: () => downloadManuals(ids) })
       : item("Open manual", { icon: "book", onclick: () => openManual(g) }),
     many || apps ? null : item("Search manual online", { icon: "search", onclick: () => searchManualOnline(g) }),
+    canCombine(games) ? item(`Combine into one game${n}…`, { icon: "disc", onclick: () => openCombine(games) }) : null,
+    !many && g.combined ? item("Split into separate discs…", { icon: "disc", onclick: () => splitDiscs(g) }) : null,
     games.some((x) => /\.(cue|ccd|m3u)$/i.test(x.file_name)) ? item(`Convert disc to _mixed (.bin + .cue)${n}…`, { icon: "disk", disabled: state.joining, onclick: () => openJoin(ids) }) : null,
     separator(),
     many ? null : item("Show in folder", { icon: "folder", onclick: () => revealItemInDir(g.path) }),

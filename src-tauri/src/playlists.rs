@@ -195,7 +195,7 @@ pub fn write(conn: &Connection, path: &Path, text: &str) -> Result<(), String> {
     if !std::fs::read(path).is_ok_and(|b| b == text.as_bytes()) {
         std::fs::write(path, text).map_err(|e| e.to_string())?;
     }
-    conn.execute("INSERT OR REPLACE INTO playlists(path, text) VALUES(?1,?2)", params![path.to_string_lossy(), text]).map_err(err)?;
+    conn.execute("INSERT INTO playlists(path, text) VALUES(?1,?2) ON CONFLICT(path) DO UPDATE SET text=excluded.text", params![path.to_string_lossy(), text]).map_err(err)?;
     Ok(())
 }
 
@@ -215,6 +215,106 @@ pub fn replace_disc(conn: &Connection, playlist: &Path, old: &Path, new: &Path) 
     let lines: Option<Vec<String>> = discs.iter().map(|d| line(dir, if d == old { new } else { d })).collect();
     let text: String = lines.ok_or("the playlist could not be changed")?.into_iter().map(|l| l + "\n").collect();
     write(conn, playlist, &text)
+}
+
+// ---------- discs put together by the user ----------
+
+/// Was this playlist made of discs the user chose?
+pub fn by_hand(conn: &Connection, path: &Path) -> rusqlite::Result<bool> {
+    conn.query_row("SELECT EXISTS(SELECT 1 FROM playlists WHERE path=?1 AND by_hand)", [path.to_string_lossy()], |r| r.get(0))
+}
+
+/// Size of a game with all files that belong to it.
+pub fn size_with_files(file: &Path) -> i64 {
+    crate::companion_files(file).iter().filter_map(|f| f.metadata().ok()).map(|m| m.len() as i64).sum()
+}
+
+/// The innermost folder all files are in.
+fn common_dir(files: &[PathBuf]) -> Option<PathBuf> {
+    files[0].ancestors().skip(1).find(|d| files.iter().all(|f| f.starts_with(d))).map(Path::to_path_buf)
+}
+
+/// Makes one game of discs whose names do not tell that they belong together. `ids` are in the
+/// order of the discs; the first one becomes the whole game and takes over what the others have.
+pub fn combine(conn: &mut Connection, roots: &[PathBuf], ids: &[i64], name: &str) -> Result<(), String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let name = name.trim();
+    if name.is_empty() || name.ends_with('.') || name.contains(|c: char| c.is_control() || "\\/:*?\"<>|".contains(c)) {
+        return Err("The name cannot be empty, end with a dot or contain \\ / : * ? \" < > |".into());
+    }
+    let games = ids.iter().map(|id| crate::db::get_game(conn, *id)).collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+    if games.len() < 2 {
+        return Err("Select at least two discs".into());
+    }
+    if games.iter().any(|g| g.system != games[0].system) {
+        return Err("The discs are of different systems".into());
+    }
+    let files: Vec<PathBuf> = games.iter().map(|g| PathBuf::from(&g.path)).collect();
+    for f in &files {
+        let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let name = f.file_name().unwrap_or_default().to_string_lossy();
+        if !IMAGES.contains(&ext.as_str()) {
+            return Err(format!("{name} is not a disc image"));
+        }
+        if !f.is_file() {
+            return Err(format!("{name} was not found"));
+        }
+    }
+    // A scan has to find the playlist, and see the same system in it.
+    let system = |file: &Path, ext: &str| roots.iter().filter(|r| file.starts_with(r)).find_map(|r| scan::detect_system(r, file, ext));
+    let ext = files[0].extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    let sys = system(&files[0], &ext).filter(|s| s.exts.contains(&"m3u")).ok_or("Games of this system cannot be on several discs")?;
+    let path = common_dir(&files).map(|d| d.join(format!("{name}.m3u"))).filter(|p| system(p, "m3u").is_some_and(|s| s.folder == sys.folder));
+    let path = path.ok_or("The discs are too far apart. Put them into one folder and scan again.")?;
+    if path.exists() {
+        return Err(format!("{name}.m3u is there already, choose another name"));
+    }
+    let lines: Option<Vec<String>> = files.iter().map(|f| line(path.parent()?, f)).collect();
+    let text: String = lines.ok_or("A file name cannot be put into a playlist")?.into_iter().map(|l| l + "\n").collect();
+
+    let tx = conn.transaction().map_err(err)?;
+    write(&tx, &path, &text)?;
+    let store = || -> rusqlite::Result<()> {
+        tx.execute("UPDATE playlists SET by_hand=1 WHERE path=?1", [path.to_string_lossy()])?;
+        crate::db::merge_games(&tx, ids[0], &ids[1..])?;
+        let title = Some(scan::clean_title(name)).filter(|t| !t.is_empty()).unwrap_or_else(|| name.to_string());
+        tx.execute("UPDATE games SET path=?2, file_name=?3, title=?4, size=?5, discs=?6 WHERE id=?1",
+            params![ids[0], path.to_string_lossy(), format!("{name}.m3u"), title, size_with_files(&path), files.len() as i64])?;
+        Ok(())
+    };
+    store().and_then(|_| tx.commit()).map_err(|e| {
+        let _ = std::fs::remove_file(&path);
+        e.to_string()
+    })
+}
+
+/// Undoes `combine`. What is known about the game stays with the first disc.
+pub fn split(conn: &mut Connection, id: i64) -> Result<(), String> {
+    let err = |e: rusqlite::Error| e.to_string();
+    let g = crate::db::get_game(conn, id).map_err(err)?;
+    let list = PathBuf::from(&g.path);
+    if !by_hand(conn, &list).map_err(err)? {
+        return Err("Only games you put together yourself can be split".into());
+    }
+    if !is_ours(conn, &list).map_err(err)? {
+        return Err(format!("{} was changed outside the app. Delete it yourself and scan again.", g.file_name));
+    }
+    let discs = discs_of(&list);
+    let tx = conn.transaction().map_err(err)?;
+    for (i, d) in discs.iter().enumerate() {
+        let file = d.file_name().unwrap_or_default().to_string_lossy();
+        let title = scan::clean_title(&d.file_stem().unwrap_or_default().to_string_lossy());
+        let (path, size) = (d.to_string_lossy(), size_with_files(d));
+        if i == 0 {
+            tx.execute("UPDATE games SET path=?2, file_name=?3, title=?4, size=?5, discs=0 WHERE id=?1", params![id, path, file, title, size]).map_err(err)?;
+        } else {
+            tx.execute("INSERT INTO games(path, file_name, title, system, size, added_at) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![path, file, title, g.system, size, crate::db::now()]).map_err(err)?;
+        }
+    }
+    tx.execute("DELETE FROM playlists WHERE path=?1", [&g.path]).map_err(err)?;
+    std::fs::remove_file(&list).map_err(|e| format!("{} could not be deleted: {e}", g.file_name))?;
+    tx.commit().map_err(err)
 }
 
 #[cfg(test)]

@@ -75,6 +75,10 @@ export interface Game {
   encrypted: boolean;
   /** Path of the manual (PDF). */
   manual: string | null;
+  /** Discs the user put together, which can be taken apart again. */
+  combined: boolean;
+  /** Discs in the playlist, 0 for a game without one. */
+  discs: number;
 }
 
 /** db.rs: GamePatch */

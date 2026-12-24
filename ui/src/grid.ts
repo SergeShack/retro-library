@@ -2,6 +2,7 @@ import { coverNode } from "./covers";
 import { renderDetails } from "./details";
 import { $, el, present } from "./dom";
 import { STATUS_ICONS, STATUS_LABELS } from "./format";
+import { ic } from "./icons";
 import { openGameMenu } from "./menu";
 import { devById, devColor, state, sysByFolder } from "./state";
 import type { Game, SortKey } from "./types";
@@ -46,6 +47,7 @@ function card(g: Game, games: Game[]): HTMLElement {
     el("div", { class: "art" },
       coverNode(g, "cover"),
       g.status !== "not_played" ? el("div", { class: "badge", text: `${STATUS_ICONS[g.status]} ${STATUS_LABELS[g.status]}` }) : null,
+      g.discs > 1 ? el("div", { class: "badge discs", title: `${g.discs} discs` }, ic("disc"), String(g.discs)) : null,
       g.devices.length ? el("div", { class: "devs" }, g.devices.map(devById).filter(present).map((d) =>
         el("span", { style: `background:${devColor(d)}`, title: "Installed on " + d.name, text: d.name }))) : null),
     el("div", { class: "meta" },

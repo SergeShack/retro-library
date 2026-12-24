@@ -16,6 +16,9 @@ export interface Commands {
   set_setting: [{ key: keyof Settings; value: string }, null];
 
   scan_library: [void, ScanResult];
+  /** `ids` in the order of the discs. The first one becomes the whole game. */
+  combine_discs: [{ ids: number[]; name: string }, null];
+  split_discs: [{ id: number }, null];
   list_roots: [void, string[]];
   add_root: [{ path: string }, string[]];
   remove_root: [{ path: string }, string[]];

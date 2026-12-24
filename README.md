@@ -52,7 +52,8 @@ titles and folder names stay, so look through it first.
   the scan writes an `.m3u` playlist next to them (or next to their folders, if every disc has its own). Rating, tags, notes,
   play time and save backups of the separate discs go to that game. Saves and save states made with a separate disc
   are put on the console under the name of the whole game. Sets with a disc missing stay as they are. The app keeps its own playlists
-  up to date and never changes one that you made or edited.
+  up to date and never changes one that you made or edited. A disc icon on the cover shows the number of discs.
+  If the names do not tell ("game.cue", "game2.cue"), select the discs, right-click, "Combine into one game…". "Split into separate discs…" undoes it.
 - **Statuses:** Not played, Wishlist, Playing, Beaten, Completed 100%, Dropped.
 - **Rating** of 1–5 stars, **tags**, notes, manual title and system edits.
 - **Covers:** picked up automatically from `.media/`, `Imgs/`, `images/`,
@@ -181,7 +182,7 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/page_window.rs` — the window with the connected console's page
 - `src-tauri/src/titles.rs` — title id and encryption of Nintendo 3DS files
 - `src-tauri/src/psp.rs` — disc id of PSP images
-- `src-tauri/src/playlists.rs` — finding the discs of one game, and the app's own `.m3u` playlists
+- `src-tauri/src/playlists.rs` — finding the discs of one game or combining chosen ones, and the app's own `.m3u` playlists
 - `src-tauri/src/discs.rs` — joining the tracks of disc images
 - `src-tauri/src/ccd.rs` — a .cue for CloneCD images
 - `src-tauri/src/recycle.rs` — the Windows Recycle Bin

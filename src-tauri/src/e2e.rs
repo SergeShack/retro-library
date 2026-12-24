@@ -889,3 +889,76 @@ async fn a_game_that_is_there_already_stays_where_it_is() {
     assert!(send_to_console(t.handle(), t.state(), vec![t.game("Wipe....cue").id]).await.unwrap()[0].ok);
     assert_eq!(c.card.files(), ["roms/Saturn/.media/Wipe.png", "roms/Saturn/Wipe/Wipe....cue", "roms/Saturn/Wipe/Wipe.bin"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discs_put_together_by_hand() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
+    // The second disc has only a digit at the end, like the second part of a game.
+    for d in ["xeno_rus", "xeno_rus2"] {
+        lib.put(&format!("PS1/Xeno/{d}.bin"), "data");
+        lib.put(&format!("PS1/Xeno/{d}.CUE"), format!("FILE \"{d}.bin\" BINARY\n"));
+    }
+    lib.put("PS1/Other/Alone.chd", "x");
+    lib.put("gba/Quest.gba", "rom");
+    assert_eq!(scan(&t, &lib).await.found, 4);
+    let (one, two, alone) = (t.game("xeno_rus.CUE").id, t.game("xeno_rus2.CUE").id, t.game("Alone.chd").id);
+    update_game(t.state(), two, db::GamePatch { rating: Some(5), ..Default::default() }).unwrap();
+    let combine = |ids: &[i64], name: &str| combine_discs(t.state(), ids.to_vec(), name.into());
+
+    assert!(combine(&[one], "X").unwrap_err().contains("at least two"));
+    assert!(combine(&[one, two], "a/b").unwrap_err().contains("name"));
+    assert!(combine(&[one, t.game("Quest.gba").id], "X").unwrap_err().contains("different systems"));
+    lib.put("PS1/Xeno/Mine.m3u", "");
+    assert!(combine(&[one, two], "Mine").unwrap_err().contains("already"));
+    std::fs::remove_file(lib.path().join("PS1/Xeno/Mine.m3u")).unwrap();
+
+    combine(&[one, two], "Xeno (RUS)").unwrap();
+    let check = |t: &TestApp| {
+        let g = t.game("Xeno (RUS).m3u");
+        assert_eq!((g.id, g.title.as_str(), g.rating, g.combined, g.discs, g.missing), (one, "Xeno", 5, true, 2, false));
+        assert_eq!(lib.read("PS1/Xeno/Xeno (RUS).m3u"), b"xeno_rus.CUE\nxeno_rus2.CUE\n");
+        g.size
+    };
+    let size = check(&t);
+    // Scans keep it.
+    for _ in 0..2 {
+        let r = scan_library(t.handle(), t.state()).await.unwrap();
+        assert_eq!((r.found, r.added, r.removed, r.missing), (3, 0, 0, 0));
+        assert!(check(&t) > 0 && size > 0);
+    }
+    connect(&t, &c, "Brick").await;
+    assert!(send_to_console(t.handle(), t.state(), vec![one]).await.unwrap()[0].ok);
+    assert_eq!(c.card.files(), ["Xeno (RUS).m3u", "xeno_rus.CUE", "xeno_rus.bin", "xeno_rus2.CUE", "xeno_rus2.bin"].map(|f| format!("roms/PlayStation/Xeno (RUS)/{f}")));
+
+    split_discs(t.state(), one).unwrap();
+    assert!(!lib.path().join("PS1/Xeno/Xeno (RUS).m3u").exists());
+    let r = scan_library(t.handle(), t.state()).await.unwrap();
+    assert_eq!((r.found, r.added, r.removed, r.missing), (4, 0, 0, 0));
+    let (a, b) = (t.game("xeno_rus.CUE"), t.game("xeno_rus2.CUE"));
+    assert_eq!((a.id, a.rating, a.combined, a.discs, a.title.as_str(), b.rating, b.title.as_str()), (one, 5, false, 0, "xeno rus", 0, "xeno rus2"));
+    assert!(split_discs(t.state(), one).unwrap_err().contains("yourself"));
+
+    // In different folders the playlist goes to the one above.
+    combine(&[alone, b.id], "Mix").unwrap();
+    assert_eq!(lib.read("PS1/Mix.m3u"), b"Other/Alone.chd\nXeno/xeno_rus2.CUE\n");
+    assert_eq!(scan_library(t.handle(), t.state()).await.unwrap().found, 3);
+    assert_eq!(t.game("Mix.m3u").id, alone);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discs_put_together_by_hand_can_be_converted() {
+    let (t, lib) = (TestApp::new(), TempDir::new());
+    for d in ["zero_a", "zero_b"] {
+        lib.put(&format!("Saturn/{d}.ccd"), "[Disc]\nSessions=1\n[Entry 0]\nPoint=0x01\nControl=0x00\nPLBA=0\n");
+        lib.put(&format!("Saturn/{d}.img"), vec![5; 2352 * 3]);
+    }
+    scan(&t, &lib).await;
+    let id = t.game("zero_a.ccd").id;
+    combine_discs(t.state(), vec![id, t.game("zero_b.ccd").id], "Zero".into()).unwrap();
+    let items = join_plan(t.state(), vec![id]).await.unwrap().items.into_iter().map(|i| JoinDisc { id, path: i.path }).collect::<Vec<_>>();
+    assert_eq!(items.len(), 2);
+    assert_eq!(join_tracks(t.handle(), t.state(), items, OldTracks::Keep).await.unwrap().problems, Vec::<String>::new());
+    assert_eq!(lib.read("Saturn/Zero.m3u"), b"zero_a_mixed.cue\nzero_b_mixed.cue\n");
+    assert_eq!(scan_library(t.handle(), t.state()).await.unwrap().found, 1);
+    assert!(t.game("Zero.m3u").combined);
+}
