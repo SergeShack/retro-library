@@ -29,6 +29,9 @@ describe("grid", () => {
     expect($("#details").hidden).toBe(false);
     openMenu("Metroid");
     expect($<HTMLTextAreaElement>("#details .title-input").value).toBe("Metroid");
+    // A menu left open would take the Escape of the next test.
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect($("#ctx").hidden).toBe(true);
   });
 
   it("shows the version", async () => {
