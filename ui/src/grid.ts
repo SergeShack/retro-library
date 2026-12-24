@@ -66,6 +66,12 @@ export function renderGrid(): void {
   $("#grid").replaceChildren(...games.map((g) => card(g, games)));
 }
 
+/** Brings the card of a game into view, if the filter shows it. */
+export function scrollToGame(id: number): void {
+  const at = visibleGames().findIndex((g) => g.id === id);
+  $("#grid").children[at]?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
 function onCardClick(e: MouseEvent, g: Game, list: Game[]): void {
   if (e.shiftKey && state.lastClicked != null) {
     const a = list.findIndex((x) => x.id === state.lastClicked), b = list.findIndex((x) => x.id === g.id);

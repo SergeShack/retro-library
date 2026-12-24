@@ -82,6 +82,18 @@ describe("grid", () => {
 });
 
 describe("details", () => {
+  it("scrolls to the new place of a renamed game", async () => {
+    await startApp(library());
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    await click(cardOf("Zelda"));
+    await type("#details .two select", "playing", "change");
+    expect(scroll).not.toHaveBeenCalled();
+    await type("#details .title-input", "A Link to the Past", "change");
+    expect(titles()[0]).toBe("A Link to the Past");
+    expect(scroll.mock.contexts).toEqual([cardOf("A Link to the Past")]);
+    scroll.mockRestore();
+  });
+
   it("edits the rating, status, title and tags", async () => {
     const app = await startApp(library());
     await click(cardOf("Zelda"));

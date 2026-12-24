@@ -42,6 +42,7 @@ export async function startApp(games: Game[], answers: Backend = {}, answerDialo
   running = [];
   const start = globalThis.setInterval;
   globalThis.setInterval = ((f: () => void, ms: number) => { const t = start(f, ms); running.push(t); return t; }) as typeof setInterval;
+  Element.prototype.scrollIntoView ??= () => {}; // jsdom has none
   document.documentElement.innerHTML = html.replace(/<script[^>]*><\/script>/, "");
   const calls: Call[] = [];
   const find = (id: number) => games.find((g) => g.id === id)!;

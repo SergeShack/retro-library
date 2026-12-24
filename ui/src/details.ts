@@ -6,6 +6,7 @@ import { coverNode } from "./covers";
 import { $, el, present, type Child } from "./dom";
 import { fmtDate, fmtDuration, fmtSize, STATUS_ICONS, STATUS_LABELS } from "./format";
 import { downloadManuals, openManual, pickCover, removeFromConsole, scrapeGames, sendGames, setCover } from "./games";
+import { scrollToGame } from "./grid";
 import { ibtn } from "./icons";
 import { reload, render } from "./render";
 import { savesBlock } from "./saves";
@@ -32,7 +33,11 @@ export function renderDetails(): void {
   title.value = g.title;
   title.rows = 1;
   title.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); title.blur(); } });
-  title.addEventListener("change", () => save({ title: title.value.replace(/\s*\n\s*/g, " ") }));
+  title.addEventListener("change", async () => {
+    await save({ title: title.value.replace(/\s*\n\s*/g, " ") });
+    // The new name can move the card far away in the list. Not if another game was picked meanwhile.
+    if (state.focus === g.id) scrollToGame(g.id);
+  });
 
   const system = el("select", {},
     el("option", { value: "", text: "— unknown —" }),
