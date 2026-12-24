@@ -36,6 +36,7 @@ function initTopBar(): void {
 
 async function start(): Promise<void> {
   state.info = await call("app_info");
+  $("#version").textContent = `v${state.info.version}`;
   state.settings = await call("get_settings");
   const { sort } = state.settings;
   if (sort && isSortKey(sort)) { state.sort = sort; $<HTMLSelectElement>("#sort").value = sort; }

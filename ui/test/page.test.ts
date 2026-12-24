@@ -21,6 +21,11 @@ const menuRow = (label: string): HTMLElement => {
 const openMenu = (title: string) => cardOf(title).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
 
 describe("grid", () => {
+  it("shows the version", async () => {
+    await startApp(library());
+    expect($("#version").textContent).toBe("vtest");
+  });
+
   it("draws the library and the sidebar", async () => {
     await startApp(library());
     expect(titles()).toEqual(["Aladdin", "Metroid", "Pocket Game", "Zelda"]);
