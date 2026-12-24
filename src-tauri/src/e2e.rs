@@ -824,6 +824,16 @@ async fn a_game_on_two_discs_gets_its_own_folder_on_the_console() {
     let r = backup_saves(t.handle(), t.state(), vec![one]).await.unwrap();
     assert_eq!((r.saved, r.files), (1, 1), "saves of a disc belong to the game");
 
+    // They count as the game, and can be deleted without sending anything first.
+    let loose = c.card.files();
+    set_on_device(t.state(), vec![one], dev, false).unwrap();
+    let on = console_refresh(t.state()).await.unwrap();
+    assert_eq!((on.found, on.incomplete, t.game("Epic (USA).m3u").devices), (1, vec!["Epic".to_string()], vec![dev]));
+    let r = remove_from_console(t.state(), vec![one]).await.unwrap();
+    assert_eq!((r.removed, r.files, r.errors.len()), (1, 4, 0));
+    assert_eq!(c.card.files(), ["roms/PlayStation/Other.chd", "saves/Epic (USA) (Disc 1).srm"]);
+    loose.iter().filter(|f| f.contains("roms/PlayStation/Epic")).for_each(|f| c.put(f, "old"));
+
     let r = send_to_console(t.handle(), t.state(), vec![one]).await.unwrap();
     assert!(r[0].ok && r[0].note.as_ref().unwrap().contains("by themselves"), "{:?} {:?}", r[0].error, r[0].note);
     let own = |c: &Console| c.card.files().into_iter().filter(|f| f.starts_with("roms/PlayStation/Epic (USA)/")).collect::<Vec<_>>();

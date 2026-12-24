@@ -367,6 +367,13 @@ async fn console_refresh(state: State<'_, AppState>) -> Res<OnConsole> {
             for g in &off {
                 if parts_of(g).iter().any(|n| rest.iter().any(|(_, f)| f == n)) {
                     r.incomplete.push(g.title.clone());
+                    // All its discs are there, sent by themselves before they were one game. It counts as
+                    // being there, so that it can be deleted.
+                    let discs = playlists::discs_of(Path::new(&g.path));
+                    let has = |d: &PathBuf| d.file_name().is_some_and(|n| rest.iter().any(|(_, f)| *f == n.to_string_lossy()));
+                    if !discs.is_empty() && discs.iter().all(has) {
+                        there.push(g.id);
+                    }
                 }
             }
         }
@@ -700,17 +707,24 @@ async fn remove_from_console(state: State<'_, AppState>, ids: Vec<i64>) -> Res<R
         if failed {
             continue;
         }
-        if !at.is_empty() {
-            // Discs sent by themselves, before they were one game.
-            let parts: Vec<&str> = rels.iter().filter_map(|r| r.rsplit('/').next()).collect();
-            let is_list = !playlists::discs_of(&main).is_empty();
-            for (_, f) in files.iter().filter(|(d, f)| is_list && d.is_empty() && parts.contains(&f.as_str())) {
-                match s.delete(&format!("roms/{folder}/{f}")).await {
-                    Ok(there) => gone += there as usize,
-                    Err(e) => res.errors.push(format!("{}: {e}", g.title)),
+        // Discs sent by themselves, before they were one game.
+        let parts: Vec<&str> = rels.iter().filter_map(|r| r.rsplit('/').next()).collect();
+        let is_list = !playlists::discs_of(&main).is_empty();
+        for (_, f) in files.iter().filter(|(d, f)| is_list && d.is_empty() && parts.contains(&f.as_str())) {
+            match s.delete(&format!("roms/{folder}/{f}")).await {
+                Ok(there) => gone += there as usize,
+                Err(e) => {
+                    res.errors.push(format!("{}: {e}", g.title));
+                    failed = true;
+                    break;
                 }
-                let _ = s.delete(&format!("roms/{folder}/.media/{}.png", saves::stem(f))).await;
             }
+            let _ = s.delete(&format!("roms/{folder}/.media/{}.png", saves::stem(f))).await;
+        }
+        if failed {
+            continue;
+        }
+        if !at.is_empty() {
             let _ = s.delete(&format!("roms/{folder}/.media/{}.png", at.trim_end_matches('/'))).await;
         }
         let _ = s.delete(&format!("roms/{folder}/{at}.media/{stem}.png")).await;
