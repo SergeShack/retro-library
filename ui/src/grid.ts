@@ -82,6 +82,9 @@ function onCardClick(e: MouseEvent, g: Game, list: Game[]): void {
     state.selected = new Set([g.id]);
   }
   state.lastClicked = g.id;
+  const opens = state.focus === null;
   state.focus = g.id;
   renderGrid(); renderDetails();
+  // The panel takes room from the grid, so the clicked card can end up rows away.
+  if (opens) scrollToGame(g.id);
 }

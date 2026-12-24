@@ -82,10 +82,15 @@ describe("grid", () => {
 });
 
 describe("details", () => {
-  it("scrolls to the new place of a renamed game", async () => {
+  it("keeps the game in view when the panel opens or the game is renamed", async () => {
     await startApp(library());
     const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
     await click(cardOf("Zelda"));
+    expect(scroll.mock.contexts).toEqual([cardOf("Zelda")]); // the panel opened
+    await click(cardOf("Metroid"));
+    await click(cardOf("Zelda"));
+    expect(scroll).toHaveBeenCalledTimes(1); // it was open already
+    scroll.mockClear();
     await type("#details .two select", "playing", "change");
     expect(scroll).not.toHaveBeenCalled();
     await type("#details .title-input", "A Link to the Past", "change");
