@@ -4,6 +4,7 @@
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Debug, PartialEq)]
@@ -76,6 +77,15 @@ pub fn import(conn: &mut Connection, console_db: &Path) -> Result<StatsResult, S
                    seconds=excluded.seconds, state=excluded.state",
             )
             .map_err(|e| e.to_string())?;
+        // Discs played on their own before they became one game with a playlist.
+        let mut discs: HashMap<String, i64> = HashMap::new();
+        {
+            let mut lists = tx.prepare("SELECT id, path FROM games WHERE missing=0 AND lower(file_name) LIKE '%.m3u'").map_err(|e| e.to_string())?;
+            let rows = lists.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(|e| e.to_string())?;
+            for (id, path) in rows.flatten() {
+                discs.extend(crate::playlists::discs_of(Path::new(&path)).iter().filter_map(|d| Some((d.file_name()?.to_string_lossy().to_string(), id))));
+            }
+        }
         for s in &sessions {
             let file = basename(&s.rom);
             let folder = crate::systems::by_tag(&s.tag).map(|x| x.folder);
@@ -86,6 +96,7 @@ pub fn import(conn: &mut Connection, console_db: &Path) -> Result<StatsResult, S
             if id.is_none() {
                 id = find_name.query_row([file], |r| r.get(0)).optional().map_err(|e| e.to_string())?;
             }
+            let id = id.or_else(|| discs.get(file).copied());
             if id.is_some() {
                 res.matched += 1;
             } else if !res.unmatched_roms.iter().any(|r| r == file) {

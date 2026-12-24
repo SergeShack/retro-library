@@ -273,7 +273,9 @@ export interface SaveProgress {
 
 /** lib.rs: JoinItem */
 export interface JoinItem {
+  /** The game; several discs can be of one. */
   id: number;
+  path: string;
   file: string;
   tracks: number;
   bytes: number;

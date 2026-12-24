@@ -26,8 +26,8 @@ export async function openJoin(ids: number[]): Promise<void> {
   const deleting = () => old.value === "delete";
   /** Discs joined earlier are only of interest when their old files are to go. */
   const shown = () => deleting() ? [...work, ...left] : work;
-  const off = new Set<number>();
-  const chosen = () => shown().filter((i) => !off.has(i.id));
+  const off = new Set<string>();
+  const chosen = () => shown().filter((i) => !off.has(i.path));
   const total = () => {
     const c = chosen(), gone = oldOf(c);
     go.disabled = !c.length;
@@ -35,7 +35,7 @@ export async function openJoin(ids: number[]): Promise<void> {
       deleting() ? `${files(gone.files)} to delete, ${fmtSize(gone.bytes)}` : ""].filter(Boolean).join(" · ");
   };
   const draw = () => {
-    list.replaceChildren(...shown().map((i) => row(i, !off.has(i.id), deleting())));
+    list.replaceChildren(...shown().map((i) => row(i, !off.has(i.path), deleting())));
     $("#join-old-hint").textContent = deleting()
       ? "Every track (or .img) is first compared with the new file, and stays if anything differs. The .sub of a CloneCD image goes too; a few copy-protected PlayStation games need it. The .cue.old files of corrected discs go too. Disk space is freed once you empty the Recycle Bin."
       : left.length ? `${left.length} disc${left.length === 1 ? " was" : "s were"} converted earlier but still ${left.length === 1 ? "has" : "have"} old files (separate tracks, CloneCD files or .cue.old, ${fmtSize(oldOf(left).bytes)}). Choose Delete to clear them away.` : "";
@@ -43,7 +43,7 @@ export async function openJoin(ids: number[]): Promise<void> {
   };
   list.onchange = (e) => {
     const box = e.target as HTMLInputElement;
-    if (box.checked) off.delete(Number(box.value)); else off.add(Number(box.value));
+    if (box.checked) off.delete(box.value); else off.add(box.value);
     total();
   };
   old.value = isOld(state.settings.join_old) ? state.settings.join_old : "keep";
@@ -59,7 +59,7 @@ export async function openJoin(ids: number[]): Promise<void> {
       `Move ${files(gone.files)} (${fmtSize(gone.bytes)}) to the Recycle Bin?\n\nThese are separate tracks with their .cue, CloneCD files (.ccd, .img, .sub) and .cue.old files. The _mixed images stay.`,
       { title: "Delete old files", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel" })) return;
     $<HTMLDialogElement>("#join-dlg").close();
-    await join(c.map((i) => i.id), how);
+    await join(c.map(({ id, path }) => ({ id, path })), how);
   };
   draw();
   $<HTMLDialogElement>("#join-dlg").showModal();
@@ -68,19 +68,19 @@ export async function openJoin(ids: number[]): Promise<void> {
 function row(i: JoinItem, checked: boolean, deleting: boolean): HTMLElement {
   const what = { join: `${/\.ccd$/i.test(i.file) ? "CloneCD · " : ""}${i.tracks} track${i.tracks === 1 ? "" : "s"} · ${fmtSize(i.bytes)}`, fix: "correct track marks", tracks: "converted earlier" }[i.kind];
   return el("label", { class: "app-row join-row", title: i.file },
-    el("input", { type: "checkbox", value: i.id, checked }),
+    el("input", { type: "checkbox", value: i.path, checked }),
     el("span", { class: "app-name", text: i.file.replace(/\.(cue|ccd)$/i, "") }),
     el("span", { class: "app-pkg", text: what + (deleting && i.kind !== "join" && i.old_files ? ` · ${i.old_bytes ? `old tracks ${fmtSize(i.old_bytes)}` : "old .cue"}` : "") }));
 }
 
-async function join(ids: number[], oldTracks: OldTracks): Promise<void> {
+async function join(items: { id: number; path: string }[], oldTracks: OldTracks): Promise<void> {
   state.joining = true;
   hud.show("Converting", { text: "Preparing…", cancel: () => call("cancel_join") });
   let finished = false;
   try {
-    const r = await call("join_tracks", { ids, oldTracks });
+    const r = await call("join_tracks", { items, oldTracks });
     if (r.done && !r.cancelled) { finished = true; hud.done(`${r.done} disc${r.done === 1 ? "" : "s"} ready`); }
-    toast([`${r.cancelled ? "Stopped. " : ""}Ready: ${r.done} of ${ids.length}.`,
+    toast([`${r.cancelled ? "Stopped. " : ""}Ready: ${r.done} of ${items.length}.`,
       r.deleted_files ? `Moved to the Recycle Bin: ${files(r.deleted_files)}, ${fmtSize(r.deleted_bytes)}.` : "",
       ...r.problems].filter(Boolean).join("\n"), !!r.problems.length);
     await reload();

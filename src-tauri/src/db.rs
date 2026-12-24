@@ -145,6 +145,33 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         // The game's manual (a PDF on disk).
         conn.execute_batch("ALTER TABLE games ADD COLUMN manual TEXT; PRAGMA user_version = 7;")?;
     }
+    if v < 8 {
+        // The .m3u playlists the app made, as it wrote them.
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS playlists(path TEXT PRIMARY KEY, text TEXT NOT NULL); PRAGMA user_version = 8;")?;
+    }
+    Ok(())
+}
+
+/// Several entries turn out to be one game: `id` gets what the others have, and they go.
+pub fn merge_games(conn: &Connection, id: i64, others: &[i64]) -> rusqlite::Result<()> {
+    for o in others {
+        for table in ["game_tags", "game_devices", "play_sessions", "save_backups"] {
+            conn.execute(&format!("UPDATE OR IGNORE {table} SET game_id=?1 WHERE game_id=?2"), [id, *o])?;
+        }
+        conn.execute(
+            "UPDATE games SET
+               rating=max(games.rating, o.rating),
+               status=CASE WHEN games.status='not_played' THEN o.status ELSE games.status END,
+               notes=CASE WHEN o.notes='' OR o.notes=games.notes THEN games.notes WHEN games.notes='' THEN o.notes ELSE games.notes || char(10) || o.notes END,
+               cover=COALESCE(games.cover, o.cover), manual=COALESCE(games.manual, o.manual),
+               genre=COALESCE(games.genre, o.genre), developer=COALESCE(games.developer, o.developer), publisher=COALESCE(games.publisher, o.publisher),
+               year=COALESCE(games.year, o.year), players=COALESCE(games.players, o.players), description=COALESCE(games.description, o.description),
+               scraped_at=COALESCE(games.scraped_at, o.scraped_at)
+             FROM games AS o WHERE games.id=?1 AND o.id=?2",
+            [id, *o],
+        )?;
+        conn.execute("DELETE FROM games WHERE id=?1", [o])?;
+    }
     Ok(())
 }
 

@@ -66,7 +66,7 @@ export interface Commands {
 
   /** No ids means the whole library. */
   join_plan: [{ ids: number[] }, JoinPlan];
-  join_tracks: [{ ids: number[]; oldTracks: OldTracks }, JoinResult];
+  join_tracks: [{ items: { id: number; path: string }[]; oldTracks: OldTracks }, JoinResult];
   cancel_join: [void, null];
 
   /** Puts an error that was shown into the log. */

@@ -7,6 +7,7 @@ mod instance;
 mod manuals;
 mod nearby;
 mod page_window;
+mod playlists;
 mod saves;
 mod scan;
 mod scrape;
@@ -561,6 +562,27 @@ fn send_note(g: &db::Game) -> Option<String> {
     matches!(ext.as_str(), "cia" | "zcia").then(|| "Now install it in Azahar (Install CIA), then it can be played.".into())
 }
 
+/// The folder of its own a game gets on the console: one that has several files. TortOS shows such a
+/// folder as one game, while next to each other every disc of an .m3u would be a game too. Games in
+/// one file stay outside: older TortOS versions do not look for cartridges in folders. The folder is
+/// called like the file, because the cover goes by the one and the saves by the other.
+fn own_folder(file_name: &str, files: usize) -> Option<&str> {
+    let ext = file_name.rsplit('.').next().unwrap_or("").to_lowercase();
+    // Not for an .mds, which TortOS does not find in a folder.
+    let ok = files > 1 && matches!(ext.as_str(), "m3u" | "cue" | "ccd" | "gdi");
+    Some(saves::stem(file_name).trim_end_matches(['.', ' '])).filter(|f| ok && !f.is_empty())
+}
+
+/// Where a game goes on the console, as "" or "Game/": where it already is, or its own folder.
+async fn place_for(s: &hare::Session, folder: &str, g: &db::Game, files: usize, top: &[String]) -> Res<String> {
+    let Some(own) = own_folder(&g.file_name, files) else { return Ok(String::new()) };
+    if top.contains(&g.file_name) {
+        return Ok(String::new());
+    }
+    let there = if g.devices.is_empty() { None } else { games_in(s, folder).await?.into_iter().find(|(_, f)| *f == g.file_name) };
+    Ok(there.map_or(format!("{own}/"), |(dir, _)| dir))
+}
+
 /// Ok is a remark, if there is one.
 async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Game, index: usize, count: usize) -> Res<Option<String>> {
     let folder = g.system.clone().ok_or("No system set: pick one in the game panel")?;
@@ -577,10 +599,20 @@ async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Gam
     let bytes: u64 = files.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
     log!("sending \"{}\" to {}: {} files, {} MB, from {}", g.title, s.base, files.len(), bytes >> 20, main.display());
     s.mkdir(&format!("roms/{folder}")).await?;
+    let top: Vec<String> = match s.list(&format!("roms/{folder}")).await {
+        Ok(l) => l.into_iter().filter(|e| !e.dir).map(|e| e.name).collect(),
+        Err(e) if e.contains("not found") => vec![],
+        Err(e) => return Err(e),
+    };
+    let at = place_for(s, &folder, g, files.len(), &top).await?;
+    let mut made = std::collections::HashSet::new();
     for f in &files {
         let rel = f.strip_prefix(&base_dir).unwrap_or(f).to_string_lossy().replace('\\', "/");
-        if let Some((parent, _)) = rel.rsplit_once('/') {
-            s.mkdir(&format!("roms/{folder}/{parent}")).await?;
+        let rel = format!("{at}{rel}");
+        for (i, _) in rel.match_indices('/') {
+            if made.insert(rel[..i].to_string()) {
+                s.mkdir(&format!("roms/{folder}/{}", &rel[..i])).await?;
+            }
         }
         let remote = format!("roms/{folder}/{rel}");
         let (app2, gid, title, file) = (app.clone(), g.id, g.title.clone(), rel.clone());
@@ -593,18 +625,22 @@ async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Gam
         .await?;
     }
     // The game is there and playable: without its cover it still counts as sent.
-    let cover = send_cover(s, g, &folder).await;
+    let cover = send_cover(s, g, &folder, at.trim_end_matches('/')).await;
     if let Err(e) = &cover {
         log!("cover of \"{}\" NOT sent: {e}", g.title);
     }
-    Ok(cover.err().map(|e| format!("the game is there, but its cover was not sent: {e}")))
+    let loose = !at.is_empty() && playlists::discs_of(&main).iter().any(|d| d.file_name().is_some_and(|n| top.contains(&n.to_string_lossy().to_string())));
+    let loose = loose.then(|| format!("Its discs are also in Roms/{folder} by themselves, from before. To clear them away, delete the game from the console and send it again."));
+    Ok(cover.err().map(|e| format!("the game is there, but its cover was not sent: {e}")).or(loose))
 }
 
-async fn send_cover(s: &hare::Session, g: &db::Game, folder: &str) -> Res<()> {
+/// TortOS looks for the cover by the name of the game's own folder, if it has one.
+async fn send_cover(s: &hare::Session, g: &db::Game, folder: &str, own: &str) -> Res<()> {
     let Some(cover) = g.cover.as_ref().map(PathBuf::from).filter(|c| c.is_file()) else { return Ok(()) };
     let png = cover_png(&cover)?;
     s.mkdir(&format!("roms/{folder}/.media")).await?;
-    s.put_bytes(&format!("roms/{folder}/.media/{}.png", saves::stem(&g.file_name)), png).await
+    let name = if own.is_empty() { saves::stem(&g.file_name) } else { own };
+    s.put_bytes(&format!("roms/{folder}/.media/{name}.png"), png).await
 }
 
 #[derive(Serialize, Default)]
@@ -663,6 +699,19 @@ async fn remove_from_console(state: State<'_, AppState>, ids: Vec<i64>) -> Res<R
         }
         if failed {
             continue;
+        }
+        if !at.is_empty() {
+            // Discs sent by themselves, before they were one game.
+            let parts: Vec<&str> = rels.iter().filter_map(|r| r.rsplit('/').next()).collect();
+            let is_list = !playlists::discs_of(&main).is_empty();
+            for (_, f) in files.iter().filter(|(d, f)| is_list && d.is_empty() && parts.contains(&f.as_str())) {
+                match s.delete(&format!("roms/{folder}/{f}")).await {
+                    Ok(there) => gone += there as usize,
+                    Err(e) => res.errors.push(format!("{}: {e}", g.title)),
+                }
+                let _ = s.delete(&format!("roms/{folder}/.media/{}.png", saves::stem(f))).await;
+            }
+            let _ = s.delete(&format!("roms/{folder}/.media/{}.png", at.trim_end_matches('/'))).await;
         }
         let _ = s.delete(&format!("roms/{folder}/{at}.media/{stem}.png")).await;
         let _ = s.delete(&format!("roms/{folder}/.media/{stem}.png")).await;
@@ -888,12 +937,17 @@ async fn download_manuals<R: Runtime>(app: AppHandle<R>, state: State<'_, AppSta
             res.errors.push(format!("{}: the game file is not found", g.title));
         } else {
             let rom = Path::new(&g.path);
+            // ScreenScraper knows discs, not playlists.
+            let disc = playlists::discs_of(rom).into_iter().find(|d| d.is_file());
+            let looked = disc.as_deref().unwrap_or(rom);
+            let looked_name = looked.file_name().map_or(g.file_name.clone(), |n| n.to_string_lossy().to_string());
+            let size = disc.as_ref().and_then(|d| d.metadata().ok()).map_or(g.size.max(0) as u64, |m| m.len());
             let system = g.system.clone().unwrap_or_default();
             let crc = {
-                let rom = rom.to_path_buf();
+                let rom = looked.to_path_buf();
                 tokio::task::spawn_blocking(move || manuals::crc32(&rom)).await.ok().flatten()
             };
-            let lookup = manuals::Lookup { file_name: &g.file_name, size: g.size.max(0) as u64, crc, system: manuals::system_id(&system) };
+            let lookup = manuals::Lookup { file_name: &looked_name, size, crc, system: manuals::system_id(&system) };
             match manuals::fetch(&client, manuals::BASE, &creds, &lookup).await {
                 Ok(pdf) => match manuals::store(&pdf, &manuals::target(rom, &state.data_dir, &system)) {
                     Ok(path) => {
@@ -959,9 +1013,17 @@ fn log_report() -> Res<String> {
 
 // ---------- disc images ----------
 
+/// One disc of a game: the game's own file, or one its playlist lists.
+#[derive(serde::Deserialize)]
+struct JoinDisc {
+    id: i64,
+    path: String,
+}
+
 #[derive(Serialize)]
 struct JoinItem {
     id: i64,
+    path: String,
     file: String,
     tracks: usize,
     /// Size of the new file.
@@ -1015,20 +1077,29 @@ struct JoinResult {
 #[tauri::command]
 async fn join_plan(state: State<'_, AppState>, ids: Vec<i64>) -> Res<JoinPlan> {
     let games = db::list_games(&state.db.lock().unwrap()).map_err(err)?;
-    let is_disc = |g: &db::Game| [".cue", ".ccd"].iter().any(|e| g.file_name.to_lowercase().ends_with(e));
-    let games: Vec<db::Game> =
-        games.into_iter().filter(|g| !g.missing && if ids.is_empty() { is_disc(g) } else { ids.contains(&g.id) }).collect();
+    let is_disc = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cue") || e.eq_ignore_ascii_case("ccd"));
+    let mut discs: Vec<(i64, PathBuf)> = Vec::new();
+    {
+        let conn = state.db.lock().unwrap();
+        for g in games.iter().filter(|g| !g.missing && (ids.is_empty() || ids.contains(&g.id))) {
+            let of_game = join_discs_of(&conn, g)?;
+            let any = of_game.iter().any(|d| is_disc(d));
+            // Asked about this very game: say why it cannot be converted.
+            discs.extend(of_game.into_iter().filter(|d| is_disc(d) || (!any && !ids.is_empty())).map(|d| (g.id, d)));
+        }
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let mut r = JoinPlan::default();
-        for g in games {
-            match discs::plan(Path::new(&g.path)) {
+        for (id, disc) in discs {
+            let file = disc.file_name().unwrap_or_default().to_string_lossy().to_string();
+            match discs::plan(&disc) {
                 Ok(p) => {
                     let (old_files, old_bytes) = p.old_files();
                     r.already += (p.job == discs::Job::Tracks) as usize;
-                    r.items.push(JoinItem { id: g.id, file: g.file_name, tracks: p.tracks, bytes: p.bytes, kind: p.job, old_files, old_bytes });
+                    r.items.push(JoinItem { id, path: disc.to_string_lossy().to_string(), file, tracks: p.tracks, bytes: p.bytes, kind: p.job, old_files, old_bytes });
                 }
                 Err(discs::Skip::Already) => r.already += 1,
-                Err(discs::Skip::Cannot(why)) => r.skipped.push(format!("{}: {why}", g.file_name)),
+                Err(discs::Skip::Cannot(why)) => r.skipped.push(format!("{file}: {why}")),
             }
         }
         r.items.sort_by(|a, b| a.file.cmp(&b.file));
@@ -1036,6 +1107,14 @@ async fn join_plan(state: State<'_, AppState>, ids: Vec<i64>) -> Res<JoinPlan> {
     })
     .await
     .map_err(err)
+}
+
+/// The images of a game that can be converted: its file, or the discs of a playlist the app made
+/// (it can put the new files into that one, but does not change anybody else's).
+fn join_discs_of(conn: &rusqlite::Connection, g: &db::Game) -> Res<Vec<PathBuf>> {
+    let main = PathBuf::from(&g.path);
+    let ours = playlists::is_ours(conn, &main).map_err(err)?;
+    Ok(if ours { playlists::discs_of(&main) } else { vec![main] })
 }
 
 struct Joined {
@@ -1046,15 +1125,25 @@ struct Joined {
 
 /// Makes one-file images next to the separate tracks, and points the library at them.
 #[tauri::command]
-async fn join_tracks<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, ids: Vec<i64>, old_tracks: OldTracks) -> Res<JoinResult> {
+async fn join_tracks<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, items: Vec<JoinDisc>, old_tracks: OldTracks) -> Res<JoinResult> {
     let stop = state.stop_join.clone();
     stop.store(false, Ordering::Relaxed);
-    let (mut res, count) = (JoinResult::default(), ids.len());
-    for (index, id) in ids.into_iter().enumerate() {
-        let g = db::get_game(&state.db.lock().unwrap(), id).map_err(err)?;
-        let (app, stop, file) = (app.clone(), stop.clone(), g.file_name.clone());
+    let (mut res, count) = (JoinResult::default(), items.len());
+    for (index, JoinDisc { id, path }) in items.into_iter().enumerate() {
+        let disc = PathBuf::from(path);
+        let main = {
+            let conn = state.db.lock().unwrap();
+            let g = db::get_game(&conn, id).map_err(err)?;
+            if !join_discs_of(&conn, &g)?.contains(&disc) {
+                return Err(format!("{} is not a disc of {}", disc.display(), g.title));
+            }
+            PathBuf::from(&g.path)
+        };
+        let file = disc.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let is_main = main == disc;
+        let (app, stop, name, image) = (app.clone(), stop.clone(), file.clone(), disc);
         let out = tauri::async_runtime::spawn_blocking(move || -> Res<Option<Joined>> {
-            let p = match discs::plan(Path::new(&g.path)) {
+            let p = match discs::plan(&image) {
                 Ok(p) => p,
                 Err(discs::Skip::Already) => return Err("it is one file already".into()),
                 Err(discs::Skip::Cannot(why)) => return Err(why),
@@ -1063,7 +1152,7 @@ async fn join_tracks<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, 
             let mut tell = |checking: bool, total: u64, done: u64| {
                 if shown.elapsed().as_millis() >= 60 || done == total {
                     shown = std::time::Instant::now();
-                    let _ = app.emit("join-progress", JoinProgress { checking, file: g.file_name.clone(), done, total, index, count });
+                    let _ = app.emit("join-progress", JoinProgress { checking, file: name.clone(), done, total, index, count });
                 }
                 !stop.load(Ordering::Relaxed)
             };
@@ -1071,6 +1160,15 @@ async fn join_tracks<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, 
                 return Ok(None);
             }
             let mut j = Joined { cue: p.out_cue.clone(), note: None, deleted: (0, 0) };
+            if main != image {
+                // Before the old files go: as long as the playlist lists them, they are in use.
+                let state = app.state::<AppState>();
+                let relinked = playlists::replace_disc(&state.db.lock().unwrap(), &main, &image, &p.out_cue);
+                if let Err(e) = relinked {
+                    j.note = Some(format!("the old files stay: {e}"));
+                    return Ok(Some(j));
+                }
+            }
             match old_tracks {
                 OldTracks::Move => j.note = discs::put_originals_away(&p).err(),
                 OldTracks::Delete => match discs::delete_old_files(&p, &recycle::recycle, &mut |done| tell(true, p.old_files().1, done)) {
@@ -1095,15 +1193,14 @@ async fn join_tracks<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, 
                 res.deleted_files += deleted.0;
                 res.deleted_bytes += deleted.1;
                 res.problems.extend(note.map(|n| format!("{file}: {n}")));
-                let name = cue.file_name().unwrap_or_default().to_string_lossy().to_string();
-                let size = std::fs::metadata(&cue).map_or(0, |m| m.len() as i64);
-                // If the library already has the new file as a game of its own, the next scan sorts it out.
-                state
-                    .db
-                    .lock()
-                    .unwrap()
-                    .execute("UPDATE OR IGNORE games SET path=?2, file_name=?3, size=?4 WHERE id=?1", rusqlite::params![id, cue.to_string_lossy(), name, size])
-                    .map_err(err)?;
+                if is_main {
+                    let conn = state.db.lock().unwrap();
+                    let name = cue.file_name().unwrap_or_default().to_string_lossy().to_string();
+                    let size = std::fs::metadata(&cue).map_or(0, |m| m.len() as i64);
+                    // If the library already has the new file as a game of its own, the next scan sorts it out.
+                    conn.execute("UPDATE OR IGNORE games SET path=?2, file_name=?3, size=?4 WHERE id=?1", rusqlite::params![id, cue.to_string_lossy(), name, size])
+                        .map_err(err)?;
+                }
             }
             Ok(None) => {}
             Err(e) => res.problems.push(format!("{file}: {e}")),
@@ -1262,8 +1359,20 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
             let titles: Vec<(&str, Option<&str>)> = gs.iter().map(|g| (g.file_name.as_str(), g.title_id.as_deref())).collect();
             saves::group_by_title(&all, &titles)
         } else {
-            let roms: Vec<&str> = gs.iter().map(|g| g.file_name.as_str()).collect();
-            saves::group_by_rom(&all, &roms)
+            // Discs played by themselves have saves of their own; they belong to the game of the playlist.
+            let discs: Vec<(String, &str)> = gs
+                .iter()
+                .flat_map(|g| playlists::discs_of(Path::new(&g.path)).into_iter().map(|d| (d, g.file_name.as_str())))
+                .filter_map(|(d, g)| Some((d.file_name()?.to_string_lossy().to_string(), g)))
+                .collect();
+            let roms: Vec<&str> = gs.iter().map(|g| g.file_name.as_str()).chain(discs.iter().map(|d| d.0.as_str())).collect();
+            let (mut by_rom, rest) = saves::group_by_rom(&all, &roms);
+            for (disc, game) in &discs {
+                if let Some(files) = by_rom.remove(disc.as_str()) {
+                    by_rom.entry(game).or_default().extend(files);
+                }
+            }
+            (by_rom.into_iter().filter_map(|(k, v)| Some((gs.iter().find(|g| g.file_name == k)?.file_name.as_str(), v))).collect(), rest)
         };
         for files in by_rom.values() {
             root_used.extend(files.iter().filter(|r| saves::is_root_save(&r.path)).map(|r| r.path.clone()));
@@ -1432,11 +1541,7 @@ async fn prepare_transfer(state: &State<'_, AppState>, s: &hare::Session, device
         return Ok(Transfer { plan, game: g, same_console, current });
     }
 
-    let roms: Vec<String> = match s.list(&format!("roms/{system}")).await {
-        Ok(l) => l.into_iter().filter(|e| !e.dir).map(|e| e.name).collect(),
-        Err(e) if e.contains("not found") => Vec::new(),
-        Err(e) => return Err(e),
-    };
+    let roms: Vec<String> = games_in(s, &system).await?.into_iter().map(|(_, f)| f).collect();
     let found = transfer::find_rom(&roms, &g.file_name).map(String::from);
     let rom = found.clone().unwrap_or_else(|| g.file_name.clone());
 

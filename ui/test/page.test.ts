@@ -345,7 +345,7 @@ describe("setup", () => {
 });
 
 describe("disc images", () => {
-  const item = (id: number, file: string, more = {}) => ({ id, file, tracks: 2, bytes: 1 << 20, kind: "join" as const, old_files: 3, old_bytes: 1 << 20, ...more });
+  const item = (id: number, file: string, more = {}) => ({ id, path: `E:/${file}`, file, tracks: 2, bytes: 1 << 20, kind: "join" as const, old_files: 3, old_bytes: 1 << 20, ...more });
 
   it("converts the ticked discs, shows progress and can be stopped", async () => {
     let finish = () => {};
@@ -362,7 +362,7 @@ describe("disc images", () => {
     await click(document.querySelectorAll("#join-list input")[1]!);
     expect($("#join-total").textContent).toMatch(/^2 of 3 chosen/);
     await click("#join-go");
-    expect(app.sent("join_tracks")).toEqual([{ ids: [1, 3], oldTracks: "keep" }]);
+    expect(app.sent("join_tracks")).toEqual([{ items: [{ id: 1, path: "E:/Zero (Disc 1).cue" }, { id: 3, path: "E:/Doom_mixed.cue" }], oldTracks: "keep" }]);
     await emit("join-progress", { checking: false, file: "Zero (Disc 1).cue", done: 50, total: 100, index: 0, count: 2 });
     expect([$(".hud-count").textContent, $(".hud-text").textContent]).toEqual(["50%", "[1/2] Zero (Disc 1).cue"]);
     await click(".hud-stop");
@@ -394,11 +394,11 @@ describe("disc images", () => {
     await click("#s-join");
     expect($<HTMLSelectElement>("#join-old").value).toBe("delete");
     await click("#join-go");
-    expect(app.sent("join_tracks")).toEqual([{ ids: [1, 2, 3], oldTracks: "delete" }]);
+    expect(app.sent("join_tracks")).toEqual([{ items: [[1, "Zero"], [2, "Doom_mixed"], [3, "Bug_mixed"]].map(([id, f]) => ({ id, path: `E:/${f}.cue` })), oldTracks: "delete" }]);
     expect($("#toasts").textContent).toContain("Moved to the Recycle Bin: 23 files");
   });
 
-  it("offers it in the menu only for .cue and .ccd games", async () => {
+  it("offers it in the menu only for .cue, .ccd and .m3u games", async () => {
     const app = await startApp([...library(), game(5, "Saturn Game", { file_name: "Saturn Game.cue" }), game(6, "Clone", { file_name: "Clone.CCD" })], { join_plan: () => ({ items: [], already: 1, skipped: [] }) });
     openMenu("Zelda");
     expect(texts("#ctx .mi-l").some((t) => t.startsWith("Convert disc"))).toBe(false);

@@ -62,13 +62,13 @@ async fn sends_a_game_finds_it_and_deletes_it() {
     assert!(sent.iter().all(|r| r.ok), "{:?}", sent.iter().map(|r| &r.error).collect::<Vec<_>>());
     assert_eq!(
         c.card.files(),
-        ["roms/PlayStation/Epic.m3u", "roms/PlayStation/discs/Epic 1.bin", "roms/PlayStation/discs/Epic 1.cue", "roms/PlayStation/discs/Epic 2.bin",
-         "roms/PlayStation/discs/Epic 2.cue", "roms/SNES/.media/Chrono (USA).png", "roms/SNES/Chrono (USA).sfc", "saves/Chrono (USA).srm"]
+        ["roms/PlayStation/Epic/Epic.m3u", "roms/PlayStation/Epic/discs/Epic 1.bin", "roms/PlayStation/Epic/discs/Epic 1.cue",
+         "roms/PlayStation/Epic/discs/Epic 2.bin", "roms/PlayStation/Epic/discs/Epic 2.cue", "roms/SNES/.media/Chrono (USA).png", "roms/SNES/Chrono (USA).sfc", "saves/Chrono (USA).srm"]
     );
     assert!(c.card.read("roms/SNES/.media/Chrono (USA).png").starts_with(b"\x89PNG"), "the JPEG cover is converted");
     // The playlist goes last, so the console never lists a half-copied game.
     let puts: Vec<String> = c.log.lock().unwrap().iter().filter(|l| l.starts_with("PUT")).cloned().collect();
-    assert_eq!(puts.last().unwrap(), "PUT file roms/PlayStation/Epic.m3u");
+    assert_eq!(puts.last().unwrap(), "PUT file roms/PlayStation/Epic/Epic.m3u");
     assert_eq!(t.game("Epic.m3u").devices, [dev]);
     assert!(t.game("Epic.m3u").last_sent_at.is_some());
 
@@ -81,7 +81,7 @@ async fn sends_a_game_finds_it_and_deletes_it() {
     let r = remove_from_console(t.state(), vec![chrono.id, epic.id]).await.unwrap();
     assert_eq!((r.removed, r.files, r.errors.len()), (2, 6, 0));
     assert_eq!(c.card.files(), ["saves/Chrono (USA).srm"], "saves stay on the console");
-    assert!(!c.card.path().join("roms/PlayStation/discs").exists());
+    assert!(!c.card.path().join("roms/PlayStation/Epic").exists());
     assert!(t.game("Epic.m3u").devices.is_empty());
     assert!(lib.path().join("psx/Epic/Epic.m3u").exists(), "the PC keeps its files");
 }
@@ -102,7 +102,7 @@ async fn sends_every_track_of_unusual_sheets() {
     assert!(send_to_console(t.handle(), t.state(), ids).await.unwrap().iter().all(|r| r.ok));
     assert_eq!(
         c.card.files(),
-        ["roms/Dreamcast/Taxi (Track 1).bin", "roms/Dreamcast/Taxi.gdi", "roms/Dreamcast/track02.raw", "roms/PlayStation/Cafe (Track 1).bin", "roms/PlayStation/Cafe.cue"]
+        ["roms/Dreamcast/Taxi/Taxi (Track 1).bin", "roms/Dreamcast/Taxi/Taxi.gdi", "roms/Dreamcast/Taxi/track02.raw", "roms/PlayStation/Cafe/Cafe (Track 1).bin", "roms/PlayStation/Cafe/Cafe.cue"]
     );
 }
 
@@ -125,7 +125,8 @@ async fn sends_disc_images_that_come_in_several_files() {
     assert!(sent.iter().all(|r| r.ok), "{:?}", sent.iter().map(|r| &r.error).collect::<Vec<_>>());
     assert_eq!(
         c.card.files(),
-        ["Bug.MDF", "Bug.mds", "Cyberia (EU).ccd", "Cyberia (EU).img", "Cyberia (EU).sub", "NoSub.ccd", "NoSub.img", "Set 1.ccd", "Set 1.img", "Set.m3u"]
+        ["Bug.MDF", "Bug.mds", "Cyberia (EU)/Cyberia (EU).ccd", "Cyberia (EU)/Cyberia (EU).img", "Cyberia (EU)/Cyberia (EU).sub", "NoSub/NoSub.ccd", "NoSub/NoSub.img",
+            "Set/Set 1.ccd", "Set/Set 1.img", "Set/Set.m3u"]
             .map(|f| format!("roms/Saturn/{f}"))
     );
     let puts: Vec<String> = c.log.lock().unwrap().iter().filter(|l| l.starts_with("PUT") && l.contains("Cyberia")).cloned().collect();
@@ -531,43 +532,48 @@ async fn joins_the_tracks_of_discs() {
     }
     lib.put("Saturn/Single.chd", "x");
     scan(&t, &lib).await;
-    let (a, b) = (t.game("Zero (Disc 1).cue").id, t.game("Zero (Disc 2).cue").id);
+    // Both discs are one game.
+    let id = t.game("Zero.m3u").id;
+    let disc = |f: &str| JoinDisc { id, path: lib.path().join("Saturn").join(f).to_string_lossy().to_string() };
+    let (a, b) = ("Zero (Disc 1)/Zero (Disc 1)", "Zero (Disc 2)/Zero (Disc 2)");
     t.state().db.lock().unwrap().execute("UPDATE games SET rating=5, cover='c.png'", []).unwrap();
     let p = join_plan(t.state(), vec![]).await.unwrap();
-    assert_eq!(p.items.iter().map(|i| (i.id, i.tracks, i.bytes, i.kind, i.old_files)).collect::<Vec<_>>(),
-        [(a, 2, 2352 * 5, discs::Job::Join, 3), (b, 2, 2352 * 5, discs::Job::Join, 3)]);
+    assert_eq!(p.items.iter().map(|i| (i.id, i.file.as_str(), i.tracks, i.bytes, i.kind, i.old_files)).collect::<Vec<_>>(),
+        [(id, "Zero (Disc 1).cue", 2, 2352 * 5, discs::Job::Join, 3), (id, "Zero (Disc 2).cue", 2, 2352 * 5, discs::Job::Join, 3)]);
     let one = join_plan(t.state(), vec![t.game("Single.chd").id]).await.unwrap();
     assert_eq!((one.items.len(), one.skipped.len()), (0, 1));
 
-    let r = join_tracks(t.handle(), t.state(), vec![a], OldTracks::Keep).await.unwrap();
-    assert_eq!((r.done, r.cancelled, r.problems.len()), (1, false, 0));
-    let r = join_tracks(t.handle(), t.state(), vec![b], OldTracks::Move).await.unwrap();
-    assert_eq!((r.done, r.problems.len(), r.deleted_files), (1, 0, 0));
+    let r = join_tracks(t.handle(), t.state(), vec![disc(&format!("{a}.cue"))], OldTracks::Keep).await.unwrap();
+    assert_eq!((r.done, r.cancelled, r.problems), (1, false, vec![]));
+    let r = join_tracks(t.handle(), t.state(), vec![disc(&format!("{b}.cue"))], OldTracks::Move).await.unwrap();
+    assert_eq!((r.done, r.problems, r.deleted_files), (1, vec![], 0));
     assert_eq!(lib.read("Saturn/Zero (Disc 2)/Zero (Disc 2)_mixed.bin").len(), 2352 * 5);
     let files = lib.files();
     assert!(files.contains(&"Saturn/Zero (Disc 1)/Zero (Disc 1).cue".to_string()), "kept unless asked: {files:?}");
     assert!(files.contains(&"Saturn/Zero (Disc 2)/.original/Zero (Disc 2) (Track 1).bin".to_string()), "{files:?}");
 
     let same = |t: &TestApp| {
-        let g = t.game("Zero (Disc 1)_mixed.cue");
-        assert_eq!((g.id, g.rating, g.cover.as_deref()), (a, 5, Some("c.png")));
-        assert_eq!(t.game("Zero (Disc 2)_mixed.cue").id, b);
+        let g = t.game("Zero.m3u");
+        assert_eq!((g.id, g.rating, g.cover.as_deref()), (id, 5, Some("c.png")));
+        assert_eq!(lib.read("Saturn/Zero.m3u"), format!("{a}_mixed.cue\n{b}_mixed.cue\n").as_bytes());
     };
     same(&t);
     let r = scan_library(t.handle(), t.state()).await.unwrap();
-    assert_eq!((r.found, r.added, r.removed, r.missing), (3, 0, 0, 0), "{files:?}");
+    assert_eq!((r.found, r.added, r.removed, r.missing), (2, 0, 0, 0), "{files:?}");
     same(&t);
 
     // The old tracks can go later, from both places.
     let p = join_plan(t.state(), vec![]).await.unwrap();
     assert_eq!(p.already, 2);
-    assert_eq!(p.items.iter().map(|i| (i.id, i.kind, i.old_bytes)).collect::<Vec<_>>(), [(a, discs::Job::Tracks, 2352 * 5), (b, discs::Job::Tracks, 2352 * 5)]);
-    let r = join_tracks(t.handle(), t.state(), vec![a, b], OldTracks::Delete).await.unwrap();
+    assert_eq!(p.items.iter().map(|i| (i.id, i.kind, i.old_bytes)).collect::<Vec<_>>(), [(id, discs::Job::Tracks, 2352 * 5), (id, discs::Job::Tracks, 2352 * 5)]);
+    let r = join_tracks(t.handle(), t.state(), vec![disc(&format!("{a}_mixed.cue")), disc(&format!("{b}_mixed.cue"))], OldTracks::Delete).await.unwrap();
     assert_eq!((r.done, r.deleted_files, r.deleted_bytes, r.problems), (2, 6, 2352 * 10, vec![]));
     assert_eq!(lib.files(), ["Saturn/Single.chd", "Saturn/Zero (Disc 1)/Zero (Disc 1)_mixed.bin", "Saturn/Zero (Disc 1)/Zero (Disc 1)_mixed.cue",
-        "Saturn/Zero (Disc 2)/Zero (Disc 2)_mixed.bin", "Saturn/Zero (Disc 2)/Zero (Disc 2)_mixed.cue"]);
+        "Saturn/Zero (Disc 2)/Zero (Disc 2)_mixed.bin", "Saturn/Zero (Disc 2)/Zero (Disc 2)_mixed.cue", "Saturn/Zero.m3u"]);
     same(&t);
     assert!(join_plan(t.state(), vec![]).await.unwrap().items.is_empty());
+    let r = join_tracks(t.handle(), t.state(), vec![disc("Single.chd")], OldTracks::Keep).await;
+    assert!(r.err().unwrap().contains("is not a disc of"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -580,7 +586,7 @@ async fn converts_clone_cd_images() {
     let id = t.game("Blue.ccd").id;
     let p = join_plan(t.state(), vec![]).await.unwrap();
     assert_eq!(p.items.iter().map(|i| (i.id, i.tracks, i.kind, i.old_files)).collect::<Vec<_>>(), [(id, 1, discs::Job::Join, 3)]);
-    let r = join_tracks(t.handle(), t.state(), vec![id], OldTracks::Keep).await.unwrap();
+    let r = join_tracks(t.handle(), t.state(), vec![JoinDisc { id, path: p.items[0].path.clone() }], OldTracks::Keep).await.unwrap();
     assert_eq!((r.done, r.problems), (1, vec![]));
     // The library stays with the new image although the .ccd is still there, and sends that one.
     let r = scan_library(t.handle(), t.state()).await.unwrap();
@@ -588,7 +594,7 @@ async fn converts_clone_cd_images() {
     assert_eq!(t.game("Blue_mixed.cue").id, id);
     connect(&t, &c, "Brick").await;
     assert!(send_to_console(t.handle(), t.state(), vec![id]).await.unwrap()[0].ok);
-    assert_eq!(c.card.files(), ["roms/Saturn/Blue_mixed.bin", "roms/Saturn/Blue_mixed.cue"]);
+    assert_eq!(c.card.files(), ["roms/Saturn/Blue_mixed/Blue_mixed.bin", "roms/Saturn/Blue_mixed/Blue_mixed.cue"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -738,4 +744,131 @@ async fn a_game_twice_in_the_library_is_backed_up_once() {
         .unwrap();
     let rows = list(ids[0]);
     assert_eq!((rows.len(), rows[0].identical, rows[1].identical), (2, true, false));
+}
+
+/// Two discs, each in a folder of its own as Redump sets are, that an earlier version kept as two games.
+async fn two_disc_app() -> (TestApp, TempDir, i64) {
+    let (t, lib) = (TestApp::new(), TempDir::new());
+    for d in ["Epic (USA) (Disc 1)", "Epic (USA) (Disc 2)"] {
+        lib.put(&format!("psx/{d}/{d}.cue"), format!("FILE \"{d}.bin\" BINARY\n"));
+        lib.put(&format!("psx/{d}/{d}.bin"), format!("data of {d}"));
+        let cue = lib.path().join(format!("psx/{d}/{d}.cue"));
+        t.state().db.lock().unwrap()
+            .execute("INSERT INTO games(path,file_name,title,system,added_at) VALUES(?1,?2,'Epic','PlayStation',7)", [cue.to_string_lossy().to_string(), format!("{d}.cue")])
+            .unwrap();
+    }
+    let (one, two) = (t.game("Epic (USA) (Disc 1).cue").id, t.game("Epic (USA) (Disc 2).cue").id);
+    set_game_tags(t.state(), one, vec!["rpg".into()]).unwrap();
+    set_game_tags(t.state(), two, vec!["rpg".into(), "long".into()]).unwrap();
+    t.state().db.lock().unwrap().execute_batch("UPDATE games SET rating=4, notes='stuck', status='playing' WHERE file_name LIKE '%Disc 2%'").unwrap();
+    (t, lib, one)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn discs_become_one_game_that_keeps_what_was_known() {
+    let (t, lib, one) = two_disc_app().await;
+    lib.put("psx/Epic (USA) (Disc 1)/Epic (USA) (Disc 1).png", "cover");
+    let r = scan(&t, &lib).await;
+    assert_eq!((r.found, r.added, r.removed, r.missing), (1, 0, 0, 0), "{r:?}");
+    let g = t.game("Epic (USA).m3u");
+    assert_eq!((g.id, g.title.as_str(), g.rating, g.status.as_str(), g.notes.as_str()), (one, "Epic", 4, "playing", "stuck"));
+    let mut tags = g.tags.clone();
+    tags.sort();
+    assert_eq!(tags, ["long", "rpg"]);
+    assert!(g.cover.unwrap().ends_with("(Disc 1).png") && g.size > 60, "the size is that of all files");
+    let list = "psx/Epic (USA).m3u";
+    let text = "Epic (USA) (Disc 1)/Epic (USA) (Disc 1).cue\nEpic (USA) (Disc 2)/Epic (USA) (Disc 2).cue\n";
+    assert_eq!(lib.read(list), text.as_bytes());
+
+    // Again: nothing new. Another image of a disc: the playlist follows.
+    let r = scan(&t, &lib).await;
+    assert_eq!((r.found, r.added, r.removed, r.missing), (1, 0, 0, 0));
+    lib.put("psx/Epic (USA) (Disc 2)/Epic (USA) (Disc 2).chd", "x");
+    scan(&t, &lib).await;
+    assert_eq!(lib.read(list), text.replace("(Disc 2).cue", "(Disc 2).chd").as_bytes());
+    assert_eq!(t.game("Epic (USA).m3u").id, one);
+
+    // One that somebody changed is theirs, and stays as it is.
+    lib.put(list, format!("# mine\n{text}"));
+    let r = scan(&t, &lib).await;
+    assert_eq!((r.found, r.added), (1, 0));
+    assert_eq!(lib.read(list), format!("# mine\n{text}").as_bytes());
+    lib.put(list, "something else.chd\n");
+    scan(&t, &lib).await;
+    assert_eq!(lib.read(list), b"something else.chd\n");
+
+    // Without a disc there is no set, and the app takes its own playlist away.
+    std::fs::remove_file(lib.path().join(list)).unwrap();
+    scan(&t, &lib).await;
+    assert!(lib.files().contains(&list.to_string()));
+    std::fs::remove_dir_all(lib.path().join("psx/Epic (USA) (Disc 2)")).unwrap();
+    scan(&t, &lib).await;
+    assert!(!lib.files().contains(&list.to_string()));
+    t.game("Epic (USA) (Disc 1).cue");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_game_on_two_discs_gets_its_own_folder_on_the_console() {
+    let (t, lib, one) = two_disc_app().await;
+    let c = Console::start(Kind::TortOs);
+    let dev = connect(&t, &c, "Brick").await;
+    set_on_device(t.state(), vec![one], dev, true).unwrap();
+    // The discs were sent by themselves by an earlier version, and played.
+    for d in ["Epic (USA) (Disc 1)", "Epic (USA) (Disc 2)"] {
+        c.put(&format!("roms/PlayStation/{d}.cue"), "old");
+        c.put(&format!("roms/PlayStation/{d}.bin"), "old");
+    }
+    c.put("roms/PlayStation/Other.chd", "x");
+    c.put("saves/Epic (USA) (Disc 1).srm", "progress");
+    scan(&t, &lib).await;
+    let r = backup_saves(t.handle(), t.state(), vec![one]).await.unwrap();
+    assert_eq!((r.saved, r.files), (1, 1), "saves of a disc belong to the game");
+
+    let r = send_to_console(t.handle(), t.state(), vec![one]).await.unwrap();
+    assert!(r[0].ok && r[0].note.as_ref().unwrap().contains("by themselves"), "{:?} {:?}", r[0].error, r[0].note);
+    let own = |c: &Console| c.card.files().into_iter().filter(|f| f.starts_with("roms/PlayStation/Epic (USA)/")).collect::<Vec<_>>();
+    let there = ["(Disc 1)/Epic (USA) (Disc 1).bin", "(Disc 1)/Epic (USA) (Disc 1).cue", "(Disc 2)/Epic (USA) (Disc 2).bin", "(Disc 2)/Epic (USA) (Disc 2).cue"];
+    let mut want: Vec<String> = there.iter().map(|f| format!("roms/PlayStation/Epic (USA)/Epic (USA) {f}")).collect();
+    want.push("roms/PlayStation/Epic (USA)/Epic (USA).m3u".into());
+    assert_eq!(own(&c), want);
+    let made: Vec<String> = c.log.lock().unwrap().iter().filter(|l| l.contains("mkdir")).cloned().collect();
+    let first = |f: &str| made.iter().position(|l| l.ends_with(f)).unwrap();
+    assert!(first("/Epic (USA)") < first("/Epic (USA) (Disc 1)"), "a folder before what is in it: {made:?}");
+
+    let on = console_refresh(t.state()).await.unwrap();
+    assert_eq!((on.found, on.incomplete.len(), on.unknown), (1, 0, vec!["PlayStation/Other.chd".to_string()]));
+
+    // Deleting clears the loose discs away too; sent again, it is clean.
+    let r = remove_from_console(t.state(), vec![one]).await.unwrap();
+    assert_eq!((r.removed, r.files, r.errors.len()), (1, 9, 0));
+    assert_eq!(c.card.files(), ["roms/PlayStation/Other.chd", "saves/Epic (USA) (Disc 1).srm"]);
+    assert!(send_to_console(t.handle(), t.state(), vec![one]).await.unwrap()[0].note.is_none());
+    assert_eq!(own(&c), want);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_game_that_is_there_already_stays_where_it_is() {
+    let (t, lib) = (TestApp::new(), TempDir::new());
+    lib.put("Saturn/Road.cue", "FILE \"Road.bin\" BINARY\n");
+    lib.put("Saturn/Road.bin", "new");
+    lib.put("Saturn/Wipe....cue", "FILE \"Wipe.bin\" BINARY\n");
+    lib.put("Saturn/Wipe.bin", "w");
+    lib.put("Saturn/Wipe....png", "\u{89}PNG");
+    scan(&t, &lib).await;
+    let id = t.game("Road.cue").id;
+    for at in ["", "By hand/"] {
+        let c = Console::start(Kind::TortOs);
+        c.put(&format!("roms/Saturn/{at}Road.cue"), "old");
+        c.put(&format!("roms/Saturn/{at}Road.bin"), "old");
+        connect(&t, &c, &format!("Console {at}")).await;
+        console_refresh(t.state()).await.unwrap();
+        assert!(send_to_console(t.handle(), t.state(), vec![id]).await.unwrap()[0].ok);
+        assert_eq!(c.card.files(), [format!("roms/Saturn/{at}Road.bin"), format!("roms/Saturn/{at}Road.cue")]);
+        assert_eq!(c.card.read(&format!("roms/Saturn/{at}Road.bin")), b"new");
+    }
+    // A card drops dots at the end of a folder's name; the cover goes by that name.
+    let c = Console::start(Kind::TortOs);
+    connect(&t, &c, "Other").await;
+    assert!(send_to_console(t.handle(), t.state(), vec![t.game("Wipe....cue").id]).await.unwrap()[0].ok);
+    assert_eq!(c.card.files(), ["roms/Saturn/.media/Wipe.png", "roms/Saturn/Wipe/Wipe....cue", "roms/Saturn/Wipe/Wipe.bin"]);
 }

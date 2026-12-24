@@ -1,5 +1,6 @@
 //! Walks the ROM folder on the PC and syncs it into the `games` table.
 
+use crate::playlists;
 use crate::systems::{self, System};
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -238,6 +239,38 @@ fn dedupe_discs(mut cands: Vec<Cand>) -> Vec<Cand> {
     out
 }
 
+/// Makes one game of the discs that belong together: those an .m3u in another folder lists, and
+/// those only their names tell, which get an .m3u of the app's own.
+fn join_discs(conn: &Connection, root: &Path, groups: &mut Vec<Vec<Cand>>, ours: &[PathBuf]) -> rusqlite::Result<()> {
+    // By name without the extension: a playlist with the .cue of a disc covers its .chd too.
+    let key = |p: &Path| {
+        let dir = p.parent().map(|d| d.to_string_lossy().replace('\\', "/").to_lowercase()).unwrap_or_default();
+        (dir, norm_key(&p.file_name().unwrap_or_default().to_string_lossy()))
+    };
+    let listed: HashSet<(String, String)> = groups.iter().flatten().filter(|c| c.ext == "m3u").flat_map(|c| playlists::discs_of(&c.path)).map(|d| key(&d)).collect();
+    groups.iter_mut().for_each(|g| g.retain(|c| c.ext == "m3u" || !listed.contains(&key(&c.path))));
+
+    let cands: Vec<&Cand> = groups.iter().flatten().filter(|c| c.sys.exts.contains(&"m3u")).collect();
+    let images: Vec<(&Path, &str)> = cands.iter().map(|c| (c.path.as_path(), c.sys.folder)).collect();
+    let mut made: Vec<Cand> = Vec::new();
+    let mut inside: HashSet<PathBuf> = HashSet::new();
+    for l in playlists::find(root, &images) {
+        if let Err(e) = playlists::write(conn, &l.path, &l.text) {
+            crate::applog::log!("no playlist {}: {e}", l.path.display());
+            continue;
+        }
+        let size = crate::companion_files(&l.path).iter().filter_map(|f| f.metadata().ok()).map(|m| m.len() as i64).sum();
+        made.push(Cand { path: l.path, ext: "m3u".into(), sys: cands[l.discs[0]].sys, size });
+        inside.extend(l.discs.iter().map(|i| cands[*i].path.clone()));
+    }
+    for old in ours.iter().filter(|o| !made.iter().any(|m| m.path == **o)) {
+        playlists::remove(conn, old)?;
+    }
+    groups.iter_mut().for_each(|g| g.retain(|c| !inside.contains(&c.path)));
+    groups.push(made);
+    Ok(())
+}
+
 #[derive(serde::Serialize, Clone, Debug)]
 pub struct ScanProgress {
     /// "walk" while looking through folders, "index" while adding games.
@@ -294,6 +327,8 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
         // Collect candidates first, grouped by folder, so duplicate images of one
         // disc (.cue + _mixed.cue, .ccd + .cue, discs behind an .m3u) collapse to one entry.
         let mut by_dir: BTreeMap<PathBuf, Vec<Cand>> = BTreeMap::new();
+        // Playlists the app made itself are worked out anew: the discs may have changed.
+        let mut ours: Vec<PathBuf> = Vec::new();
         for entry in walker.flatten() {
             if !entry.file_type().is_file() {
                 continue;
@@ -322,6 +357,10 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
             if is_companion(path, &ext) {
                 continue;
             }
+            if ext == "m3u" && playlists::is_ours(&tx, path)? {
+                ours.push(path.to_path_buf());
+                continue;
+            }
             let size = entry.metadata().map(|m| m.len() as i64).unwrap_or(0);
             cands_seen += 1;
             by_dir.entry(path.parent().unwrap().to_path_buf()).or_default().push(Cand {
@@ -331,7 +370,8 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
                 size,
             });
         }
-        let groups: Vec<Vec<Cand>> = by_dir.into_values().map(dedupe_discs).collect();
+        let mut groups: Vec<Vec<Cand>> = by_dir.into_values().map(dedupe_discs).collect();
+        join_discs(&tx, root, &mut groups, &ours)?;
         let total: usize = groups.iter().map(|g| g.len()).sum();
         // Games whose file is gone or no longer the one to use: it may have another name now.
         let mut gone: HashMap<(PathBuf, String), i64> = {
@@ -352,7 +392,9 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
                     last_tick = std::time::Instant::now();
                     progress(ScanProgress { phase: "index", done, total, label: clean_title(&stem), found: res.found + 1 });
                 }
-                let cover = find_cover(path).map(|c| c.to_string_lossy().to_string());
+                // What lies next to the discs of a playlist is the game's too.
+                let discs = playlists::discs_of(path);
+                let cover = find_cover(path).or_else(|| discs.iter().find_map(|d| find_cover(d))).map(|c| c.to_string_lossy().to_string());
                 if cover.is_some() {
                     res.covers += 1;
                 }
@@ -363,12 +405,27 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
                 };
                 // "Game.cue" replaced by "Game_mixed.cue" or "Game.chd" is the same game: keep its cover, rating, saves.
                 let mut is_new = !known.contains(p.as_str());
+                if is_new && !discs.is_empty() {
+                    // The discs were games of their own until now: the playlist takes over what is known about them.
+                    let before: Vec<&(i64, String)> = discs.iter().filter_map(|d| existing.iter().find(|(id, p)| Path::new(p) == d && !renamed.contains(id))).collect();
+                    if let Some(((id, first), others)) = before.split_first() {
+                        let others: Vec<i64> = others.iter().map(|o| o.0).collect();
+                        crate::db::merge_games(&tx, *id, &others)?;
+                        let old = Path::new(first).file_stem().map(|s| clean_title(&s.to_string_lossy())).unwrap_or_default();
+                        tx.execute("UPDATE games SET path=?2, file_name=?3, title=CASE WHEN title=?4 THEN ?5 ELSE title END WHERE id=?1",
+                            params![id, p, file_name, old, clean_title(&stem)])?;
+                        renamed.extend(others);
+                        renamed.insert(*id);
+                        gone.retain(|_, g| !renamed.contains(g));
+                        is_new = false;
+                    }
+                }
                 if let Some(id) = name_key(path).filter(|_| is_new).and_then(|k| gone.remove(&k)) {
                     tx.execute("UPDATE games SET path=?2, file_name=?3 WHERE id=?1", params![id, p, file_name])?;
                     renamed.insert(id);
                     is_new = false;
                 }
-                let manual = crate::manuals::find_existing(path).map(|m| m.to_string_lossy().to_string());
+                let manual = crate::manuals::find_existing(path).or_else(|| discs.iter().find_map(|d| crate::manuals::find_existing(d))).map(|m| m.to_string_lossy().to_string());
                 ins.execute(params![p, file_name, clean_title(&stem), c.sys.folder, c.size, cover, now, title_id, encrypted, manual])?;
                 if is_new {
                     res.added += 1;

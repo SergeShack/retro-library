@@ -48,6 +48,10 @@ titles and folder names stay, so look through it first.
   (`snes`, `Mega Drive`, `psx`, `gba`, `Game Boy Advance`…) or from a unique
   extension. `.bin` files behind a `.cue`/`.gdi` are hidden, only the `.cue` stays in the library.
   Games that disappear from the disk are marked, not deleted (ratings and tags are kept).
+- **Games on several discs.** Discs whose names differ only by "(Disc 1)", "(CD2)", "disc 1" and the like become one game:
+  the scan writes an `.m3u` playlist next to them (or next to their folders, if every disc has its own). Rating, tags, notes,
+  play time and save backups of the separate discs go to that game. Sets with a disc missing stay as they are. The app keeps its own playlists
+  up to date and never changes one that you made or edited.
 - **Statuses:** Not played, Wishlist, Playing, Beaten, Completed 100%, Dropped.
 - **Rating** of 1–5 stars, **tags**, notes, manual title and system edits.
 - **Covers:** picked up automatically from `.media/`, `Imgs/`, `images/`,
@@ -58,9 +62,11 @@ titles and folder names stay, so look through it first.
   for several selected games at once.
 - **TortOS console:**
   - connect with the address and PIN from the Over The Hare screen;
-  - send one or several games (Ctrl/Shift+click) to `Roms/<system>/`
-    with progress, and the game is marked as installed on that console right away; for `.cue`/`.gdi`/`.m3u` all tracks/discs are sent too,
-    for `.ccd` its `.img` and `.sub`, for `.mds` its `.mdf`; if one of them is missing, the game is not sent and the app says which file it needs;
+  - send one or several games (Ctrl/Shift+click) to `Roms/<system>/` with progress, and the game is marked as installed on that
+    console right away; for `.cue`/`.gdi`/`.m3u` all tracks/discs are sent too, for `.ccd` its `.img` and `.sub`, for `.mds` its
+    `.mdf`; if one of them is missing, the game is not sent and the app says which file it needs;
+  - a game with several files (`.m3u`, `.cue`, `.ccd`, `.gdi`) gets a folder of its own there, `Roms/<system>/<name>/`, which TortOS
+    shows as one game; if the game is on the console already, it stays where it is;
   - the cover goes to `Roms/<system>/.media/<name>.png` (jpg/webp are converted to png);
   - "Refresh the list of games on this console" (checks the marks against what is really on the card);
   - stats import: downloads `library.db` from the console and extracts sessions
@@ -174,6 +180,7 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/page_window.rs` — the window with the connected console's page
 - `src-tauri/src/titles.rs` — title id and encryption of Nintendo 3DS files
 - `src-tauri/src/psp.rs` — disc id of PSP images
+- `src-tauri/src/playlists.rs` — finding the discs of one game, and the app's own `.m3u` playlists
 - `src-tauri/src/discs.rs` — joining the tracks of disc images
 - `src-tauri/src/ccd.rs` — a .cue for CloneCD images
 - `src-tauri/src/recycle.rs` — the Windows Recycle Bin
