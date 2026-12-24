@@ -39,7 +39,7 @@ pub const SYSTEMS: &[System] = &[
     sys!("Sega CD", "Sega CD", "SEGACD", "#2FA6B8", ["chd", "cue", "m3u"], ["segacd", "megacd"]),
     sys!("Sega 32X", "32X", "32X", "#EC1D25", ["32x", "zip"], ["32x", "sega32x"]),
     sys!("Saturn", "Saturn", "SATURN", "#9D2751", ["chd", "cue", "iso", "ccd", "mds", "m3u"], ["saturn", "segasaturn", "ss"]),
-    sys!("PlayStation", "PlayStation", "PS", "#6A96DE", ["chd", "cue", "m3u", "pbp", "iso", "img"], ["playstation", "ps", "psx", "ps1"]),
+    sys!("PlayStation", "PlayStation", "PS", "#6A96DE", ["chd", "cue", "m3u", "pbp", "iso", "img", "ccd"], ["playstation", "ps", "psx", "ps1"]),
     sys!("Nintendo 64", "Nintendo 64", "N64", "#17A398", ["z64", "n64", "v64"], ["n64", "nintendo64"]),
     sys!("Neo Geo Pocket", "Neo Geo Pocket", "NGP", "#C2478F", ["ngp", "ngc", "ngpc", "npc", "zip"], ["ngp", "neogeopocket"]),
     sys!("Game Boy Color", "Game Boy Color", "GBC", "#E0B23A", ["gbc", "cgb", "zip"], ["gbc", "gameboycolor"]),
@@ -54,6 +54,11 @@ pub const SYSTEMS: &[System] = &[
     // Android games installed on a handheld; imported from the companion app, never scanned.
     sys!("Android", "Android", "ANDROID", "#3DDC84", [], []),
 ];
+
+/// Images the library takes, but the console does not show: PlayStation there reads no .ccd.
+pub fn must_convert(folder: &str, file: &std::path::Path) -> bool {
+    folder == "PlayStation" && file.extension().is_some_and(|e| e.eq_ignore_ascii_case("ccd"))
+}
 
 fn norm(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()

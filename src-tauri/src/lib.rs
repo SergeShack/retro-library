@@ -550,8 +550,16 @@ async fn send_to_console<R: Runtime>(app: AppHandle<R>, state: State<'_, AppStat
     let count = ids.len();
     for (index, id) in ids.into_iter().enumerate() {
         let game = db::get_game(&state.db.lock().unwrap(), id).map_err(err)?;
+        let unread = {
+            let discs = join_discs_of(&state.db.lock().unwrap(), &game)?;
+            discs.iter().any(|d| systems::must_convert(game.system.as_deref().unwrap_or(""), d))
+        };
         let r = match &gone {
             Some(why) => Err(format!("Not sent: {why}")),
+            None if unread => {
+                results.push(SendResult { id, title: game.title, ok: false, error: Some(CONVERT_FIRST.into()), note: None });
+                continue;
+            }
             None => send_one(&app, &s, &game, index, count).await,
         };
         if r.is_err() && gone.is_none() {
@@ -573,6 +581,8 @@ async fn send_to_console<R: Runtime>(app: AppHandle<R>, state: State<'_, AppStat
     }
     Ok(results)
 }
+
+const CONVERT_FIRST: &str = "Not sent: the console does not read .ccd images of PlayStation. Convert it first: right-click the game, \"Convert disc to _mixed (.bin + .cue)…\", then send it again.";
 
 /// Azahar lists cartridge images by itself, but a .cia has to be installed.
 fn send_note(g: &db::Game) -> Option<String> {

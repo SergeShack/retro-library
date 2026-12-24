@@ -67,6 +67,7 @@ titles and folder names stay, so look through it first.
   - send one or several games (Ctrl/Shift+click) to `Roms/<system>/` with progress, and the game is marked as installed on that
     console right away; for `.cue`/`.gdi`/`.m3u` all tracks/discs are sent too, for `.ccd` its `.img` and `.sub`, for `.mds` its
     `.mdf`; if one of them is missing, the game is not sent and the app says which file it needs;
+    PlayStation `.ccd` images have to be converted first (see below), because the console does not read them;
   - a game with several files (`.m3u`, `.cue`, `.ccd`, `.gdi`) gets a folder of its own there, `Roms/<system>/<name>/`, which TortOS
     shows as one game; if the game is on the console already, it stays where it is;
   - the cover goes to `Roms/<system>/.media/<name>.png` (jpg/webp are converted to png);

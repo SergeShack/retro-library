@@ -962,3 +962,33 @@ async fn discs_put_together_by_hand_can_be_converted() {
     assert_eq!(scan_library(t.handle(), t.state()).await.unwrap().found, 1);
     assert!(t.game("Zero.m3u").combined);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn playstation_ccd_is_converted_before_it_is_sent() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
+    for d in ["Demo", "Epic (Disc 1)", "Epic (Disc 2)"] {
+        lib.put(&format!("PS1/{d}/{d}.ccd"), "[Disc]\nSessions=1\n[Entry 0]\nPoint=0x01\nControl=0x00\nPLBA=0\n");
+        lib.put(&format!("PS1/{d}/{d}.img"), vec![5; 2352 * 3]);
+    }
+    lib.put("PS1/Old/Old.cue", "FILE \"Old.img\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n");
+    lib.put("PS1/Old/Old.img", vec![5; 2352]);
+    lib.put("PS1/Old/Old.ccd", "[Disc]\n");
+    let r = scan(&t, &lib).await;
+    assert_eq!(r.found, 3, "{r:?}");
+    connect(&t, &c, "Brick").await;
+    let ids = [t.game("Demo.ccd").id, t.game("Epic.m3u").id];
+    let sent = send_to_console(t.handle(), t.state(), vec![ids[0], ids[1], t.game("Old.cue").id]).await.unwrap();
+    assert_eq!(sent.iter().map(|r| r.ok).collect::<Vec<_>>(), [false, false, true], "{:?}", sent.iter().map(|r| &r.error).collect::<Vec<_>>());
+    assert!(sent[..2].iter().all(|r| r.error.as_ref().unwrap().contains("Convert it first")));
+    assert_eq!(c.card.files(), ["roms/PlayStation/Old/Old.cue", "roms/PlayStation/Old/Old.img"]);
+
+    let p = join_plan(t.state(), ids.to_vec()).await.unwrap();
+    assert_eq!((p.items.len(), p.skipped.len()), (3, 0));
+    let items = p.items.into_iter().map(|i| JoinDisc { id: i.id, path: i.path }).collect();
+    let r = join_tracks(t.handle(), t.state(), items, OldTracks::Keep).await.unwrap();
+    assert_eq!((r.done, r.problems), (3, vec![]));
+    let sent = send_to_console(t.handle(), t.state(), ids.to_vec()).await.unwrap();
+    assert!(sent.iter().all(|r| r.ok), "{:?}", sent.iter().map(|r| &r.error).collect::<Vec<_>>());
+    let files = c.card.files();
+    assert!(files.contains(&"roms/PlayStation/Demo_mixed/Demo_mixed.bin".to_string()) && !files.iter().any(|f| f.ends_with(".ccd")), "{files:?}");
+}
