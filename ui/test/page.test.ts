@@ -21,6 +21,16 @@ const menuRow = (label: string): HTMLElement => {
 const openMenu = (title: string) => cardOf(title).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
 
 describe("grid", () => {
+  it("opens the panel on a click, not with the menu", async () => {
+    await startApp(library());
+    openMenu("Zelda");
+    expect([$("#details").hidden, cardOf("Zelda").classList.contains("sel"), $("#ctx").hidden]).toEqual([true, true, false]);
+    await click(cardOf("Zelda"));
+    expect($("#details").hidden).toBe(false);
+    openMenu("Metroid");
+    expect($<HTMLTextAreaElement>("#details .title-input").value).toBe("Metroid");
+  });
+
   it("shows the version", async () => {
     await startApp(library());
     expect($("#version").textContent).toBe("vtest");

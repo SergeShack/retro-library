@@ -66,7 +66,12 @@ async function copy(text: string): Promise<void> {
 
 export function openGameMenu(e: MouseEvent, g: Game): void {
   e.preventDefault();
-  if (!state.selected.has(g.id)) { state.selected = new Set([g.id]); state.focus = g.id; render(); }
+  if (!state.selected.has(g.id)) {
+    state.selected = new Set([g.id]);
+    // An open panel follows, a closed one stays closed: opening it would move the cards from under the menu.
+    if (state.focus !== null) state.focus = g.id;
+    render();
+  }
   const ids = [...state.selected];
   const games = ids.map(gameById).filter(present);
   const many = games.length > 1;
