@@ -191,6 +191,55 @@ fn gba_sav(raw: &[u8], kind: GbaKind, existing: u64) -> Vec<u8> {
     padded(raw, size)
 }
 
+/// Saves and states of discs that were played by themselves, given the names of the game they are one
+/// of now (`discs` in the order of its playlist). A state must also say which disc is in the drive.
+/// What the game has under its own name stays; of two discs the one saved last counts.
+pub fn as_one_game(files: Vec<Src>, discs: &[String], rom: &str) -> (Vec<Src>, Vec<String>) {
+    // The same slot under any extension: a state and its picture belong together.
+    let slot = |path: &str| [".state", ".bmp", ".state.png", ".png"].iter().find_map(|e| path.strip_suffix(e)).unwrap_or(path).to_string();
+    let (mut own, mut of_disc): (Vec<Src>, Vec<(usize, Src)>) = (Vec::new(), Vec::new());
+    for mut f in files {
+        let (dir, name) = f.path.rsplit_once('/').unwrap_or(("", &f.path));
+        let is_save = f.path.starts_with("saves/");
+        let mine = |g: &str| if is_save { crate::saves::owns_save(name, g) } else { crate::saves::owns_state(name, g) };
+        let Some(n) = discs.iter().position(|d| mine(d)).filter(|_| !mine(rom)) else {
+            own.push(f);
+            continue;
+        };
+        // TortOS names states by the whole file name, everything else goes by the name without extension.
+        let renamed = match name.strip_prefix(discs[n].as_str()).filter(|_| !is_save) {
+            Some(rest) => format!("{rom}{rest}"),
+            None => format!("{}{}", stem(rom), &name[stem(&discs[n]).len()..]),
+        };
+        f.path = format!("{dir}/{renamed}");
+        // Diatom, the emulator host of TortOS, ends the state of a game with a playlist with its disc.
+        if n > 0 && f.data.starts_with(b"DIATOMST") && f.data.len() > 8 && !f.data[f.data.len() - 8..].starts_with(b"DISC") {
+            f.data.extend_from_slice(b"DISC");
+            f.data.extend_from_slice(&(n as u32).to_le_bytes());
+        }
+        of_disc.push((n, f));
+    }
+    let taken: std::collections::HashSet<String> = own.iter().map(|f| slot(&f.path)).collect();
+    let mut last: std::collections::HashMap<String, (u64, usize)> = Default::default();
+    for (n, f) in &of_disc {
+        let best = last.entry(slot(&f.path)).or_insert((f.mtime, *n));
+        if (f.mtime, *n) > *best {
+            *best = (f.mtime, *n);
+        }
+    }
+    let mut left: Vec<String> = Vec::new();
+    for (n, f) in of_disc {
+        let s = slot(&f.path);
+        if !taken.contains(&s) && last[&s].1 == n {
+            own.push(f);
+        } else if !left.contains(&discs[n]) {
+            left.push(discs[n].clone());
+        }
+    }
+    let notes = if left.is_empty() { vec![] } else { vec![format!("Some saves of {} are left out: the game has newer ones, or ones under its own name, in the same slots.", left.join(", "))] };
+    (own, notes)
+}
+
 pub struct Input<'a> {
     pub system: &'a str,
     pub files: &'a [Src],
@@ -382,6 +431,37 @@ fn states(i: &Input, p: &mut Plan) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saves_of_discs_become_the_games() {
+        let discs = ["G (CD1).cue".to_string(), "G (CD2).cue".to_string()];
+        let src = |path: &str, data: &[u8], mtime| Src { path: path.into(), data: data.into(), mtime };
+        let (files, notes) = as_one_game(
+            vec![
+                src("saves/G (CD1).srm", b"card", 5),
+                src("states/PlayStation/G (CD1).cue.1.state", b"DIATOMST one", 5),
+                src("states/PlayStation/G (CD1).cue.1.bmp", b"pic", 5),
+                src("states/PlayStation/G (CD2).cue.2.state", b"DIATOMST two", 6),
+                src("states/PlayStation/G (CD2).cue.1.state", b"DIATOMST old", 4),
+                src("states/PlayStation/G (CD1).cue.auto.state", b"DIATOMST auto", 9),
+                src("states/PlayStation/G.m3u.auto.state", b"own", 1),
+                src("states/PlayStation/G (CD2).state1", b"ra", 1),
+            ],
+            &discs,
+            "G.m3u",
+        );
+        let mut got: Vec<(&str, &[u8])> = files.iter().map(|f| (f.path.as_str(), &f.data[..])).collect();
+        got.sort();
+        assert_eq!(got, [
+            ("saves/G.srm", &b"card"[..]),
+            ("states/PlayStation/G.m3u.1.bmp", b"pic"),
+            ("states/PlayStation/G.m3u.1.state", b"DIATOMST one"),
+            ("states/PlayStation/G.m3u.2.state", b"DIATOMST twoDISC\x01\0\0\0"),
+            ("states/PlayStation/G.m3u.auto.state", b"own"),
+            ("states/PlayStation/G.state1", b"ra"),
+        ]);
+        assert_eq!(notes.len(), 1);
+    }
 
     fn src(path: &str, data: Vec<u8>, mtime: u64) -> Src {
         Src { path: path.into(), data, mtime }

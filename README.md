@@ -50,7 +50,8 @@ titles and folder names stay, so look through it first.
   Games that disappear from the disk are marked, not deleted (ratings and tags are kept).
 - **Games on several discs.** Discs whose names differ only by "(Disc 1)", "(CD2)", "disc 1" and the like become one game:
   the scan writes an `.m3u` playlist next to them (or next to their folders, if every disc has its own). Rating, tags, notes,
-  play time and save backups of the separate discs go to that game. Sets with a disc missing stay as they are. The app keeps its own playlists
+  play time and save backups of the separate discs go to that game. Saves and save states made with a separate disc
+  are put on the console under the name of the whole game. Sets with a disc missing stay as they are. The app keeps its own playlists
   up to date and never changes one that you made or edited.
 - **Statuses:** Not played, Wishlist, Playing, Beaten, Completed 100%, Dropped.
 - **Rating** of 1–5 stars, **tags**, notes, manual title and system edits.

@@ -848,6 +848,13 @@ async fn a_game_on_two_discs_gets_its_own_folder_on_the_console() {
     let on = console_refresh(t.state()).await.unwrap();
     assert_eq!((on.found, on.incomplete.len(), on.unknown), (1, 0, vec!["PlayStation/Other.chd".to_string()]));
 
+    // The save of disc 1 goes to the name the game has now.
+    let b = list_save_backups(t.state(), one).unwrap()[0].id;
+    let v = transfer(&t, b, true).await;
+    assert_eq!(v.plan.writes.iter().map(|w| w.to.as_str()).collect::<Vec<_>>(), ["saves/Epic (USA).srm"]);
+    assert_eq!(c.card.read("saves/Epic (USA).srm"), b"progress");
+    std::fs::remove_file(c.card.path().join("saves/Epic (USA).srm")).unwrap();
+
     // Deleting clears the loose discs away too; sent again, it is clean.
     let r = remove_from_console(t.state(), vec![one]).await.unwrap();
     assert_eq!((r.removed, r.files, r.errors.len()), (1, 9, 0));

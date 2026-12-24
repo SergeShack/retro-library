@@ -1558,6 +1558,12 @@ async fn prepare_transfer(state: &State<'_, AppState>, s: &hare::Session, device
     let roms: Vec<String> = games_in(s, &system).await?.into_iter().map(|(_, f)| f).collect();
     let found = transfer::find_rom(&roms, &g.file_name).map(String::from);
     let rom = found.clone().unwrap_or_else(|| g.file_name.clone());
+    // Saves made before the discs became one game, unless this console still has the discs by themselves.
+    let discs: Vec<String> = playlists::discs_of(Path::new(&g.path)).iter().filter_map(|d| Some(d.file_name()?.to_string_lossy().to_string())).collect();
+    let mut notes = Vec::new();
+    if !discs.is_empty() && (rom == g.file_name && found.is_some() || !discs.iter().any(|d| roms.contains(d))) {
+        (files, notes) = transfer::as_one_game(files, &discs, &rom);
+    }
 
     let root = saves::root_saves(s).await?;
     let mut all = saves::console_files(s, &system).await?;
@@ -1591,6 +1597,7 @@ async fn prepare_transfer(state: &State<'_, AppState>, s: &hare::Session, device
     let paths: Vec<String> = current.iter().map(|f| f.path.clone()).collect();
     let input = transfer::Input { system: &system, files: &files, rom: &rom, target: &target, current: &paths, same_console, with_states, gba };
     let mut plan = transfer::plan(&input)?;
+    plan.notes.extend(notes);
     if found.is_none() {
         plan.notes.insert(0, "This game is not on the console yet. The save will work once the game is there under the same file name.".into());
     } else if rom != g.file_name && !same_console {

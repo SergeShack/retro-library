@@ -322,6 +322,19 @@ describe("save transfer", () => {
     expect($("#xfer-list").textContent).toContain("No backup from another console: Aladdin.");
   });
 
+  it("puts back this console's own backup of one game if there is no other", async () => {
+    const rows = [backup(8, DUO, { note: "before restore" }), backup(7, DUO)];
+    const app = await startApp(library(), { list_save_backups: ({ gameId }) => (gameId === 1 ? rows : []), plan_transfer: () => plan() });
+    await connect(DUO);
+    openMenu("Zelda");
+    await click(menuRow("Put latest saves on Duo"));
+    expect(app.sent("plan_transfer").map((a) => a.backupId)).toEqual([7]);
+    $<HTMLDialogElement>("#xfer-dlg").close();
+    openMenu("Aladdin");
+    await click(menuRow("Put latest saves on Duo"));
+    expect(texts(".toast").at(-1)).toContain("No backups of this game yet");
+  });
+
   it("cannot copy when nothing can be planned", async () => {
     await startApp(library(), { list_save_backups: () => [backup(7, BRICK)], plan_transfer: () => { throw "The save in this backup is empty."; } });
     await connect(DUO);

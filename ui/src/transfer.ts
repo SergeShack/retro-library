@@ -19,17 +19,17 @@ type Ready = Item & { plan: TransferPlan };
 
 const hasWork = (x: Planned): x is Ready => "plan" in x && x.plan.writes.length > 0;
 
-/** The newest backup of each game made on another console. */
+/** The newest backup of each game made on another console. For one game that has none, its newest backup of this console. */
 export async function putLatestSaves(games: Game[]): Promise<void> {
   const con = state.console?.device;
   if (!con) return;
   const items: Item[] = [], none: string[] = [];
   for (const g of games) {
     const rows = (await call("list_save_backups", { gameId: g.id })).filter((b) => b.note !== "before restore");
-    const b = rows.find((x) => x.device_id !== con.id);
+    const b = rows.find((x) => x.device_id !== con.id) ?? (games.length === 1 ? rows[0] : undefined);
     if (b) items.push({ g, b, newer: rows[0] !== b }); else none.push(g.title);
   }
-  if (!items.length) { toast("No backups from another console. Connect that console and back up its saves first.", true); return; }
+  if (!items.length) { toast(games.length === 1 ? "No backups of this game yet. Back up its saves first." : "No backups from another console. Connect that console and back up its saves first.", true); return; }
   await putSaves(items, none);
 }
 
