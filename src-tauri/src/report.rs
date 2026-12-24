@@ -1,5 +1,5 @@
 //! A copy of the log that can be attached to a public bug report: without the names of the
-//! Windows user and the computer, and without network addresses. Game titles and folders stay.
+//! user and the computer, and without network addresses. Game titles and folders stay.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -11,8 +11,26 @@ const KNOWN: [Ipv4Addr; 3] = [Ipv4Addr::LOCALHOST, Ipv4Addr::new(10, 42, 0, 1), 
 /// Names to hide wherever they stand: the user, their profile folder and the computer.
 pub fn own_names() -> Vec<String> {
     let var = |k: &str| std::env::var(k).unwrap_or_default();
-    let folder = var("USERPROFILE").rsplit(['\\', '/']).next().unwrap_or_default().to_string();
-    vec![var("USERNAME"), folder, var("COMPUTERNAME")]
+    let folder = |k: &str| var(k).trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or_default().to_string();
+    // The first of each pair is set on Windows, the second on a Mac.
+    vec![var("USERNAME"), var("USER"), folder("USERPROFILE"), folder("HOME"), var("COMPUTERNAME"), host_name()]
+}
+
+#[cfg(windows)]
+fn host_name() -> String {
+    String::new()
+}
+
+/// The computer's name on the network, without the `.local` a Mac adds.
+#[cfg(unix)]
+fn host_name() -> String {
+    let mut b = [0u8; 256];
+    // SAFETY: `b` is as long as said; its last byte stays zero.
+    unsafe { libc::gethostname(b.as_mut_ptr().cast(), b.len() - 1) };
+    let name = String::from_utf8_lossy(&b).trim_end_matches('\0').to_string();
+    let name = name.split('.').next().unwrap_or_default();
+    // Everyone has this one, and it stays in addresses.
+    if name.eq_ignore_ascii_case("localhost") { String::new() } else { name.into() }
 }
 
 /// Cleans the log line by line and keeps the last `max` bytes, in whole lines.
@@ -218,6 +236,7 @@ mod tests {
             (r"D:/users/Анна Каренина/roms/x.sfc", "D:/users/<user>/roms/x.sfc"),
             (r#"scan of ["C:\\Users\\J. O'Neil (work)\\roms", "E:\\Games"]: 3"#, r#"scan of ["C:\\Users\\<user>\\roms", "E:\\Games"]: 3"#),
             (r#"scan of ["C:\\USERS\\Someone"]: 3 games"#, r#"scan of ["C:\\USERS\\<user>"]: 3 games"#),
+            ("library in /Users/someone/Library/Application Support/x", "library in /Users/<user>/Library/Application Support/x"),
             (r"C:\Users\Public\roms", r"C:\Users\Public\roms"),
             (r"joined C:\Users\A\1.cue -> C:\Users\A\2.cue", r"joined C:\Users\<user>\1.cue -> C:\Users\<user>\2.cue"),
             (r"E:\IVAN\roms on desktop-7q, Ivan Petrov", r"E:\<user>\roms on <user>, <user>"),

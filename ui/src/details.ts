@@ -33,6 +33,12 @@ export function renderDetails(): void {
   title.value = g.title;
   title.rows = 1;
   title.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); title.blur(); } });
+  // For a WebKit without `field-sizing`: Safari before 26.
+  if (!globalThis.CSS?.supports("field-sizing", "content")) {
+    const fit = () => { title.style.height = "auto"; title.style.height = `${title.scrollHeight + title.offsetHeight - title.clientHeight}px`; };
+    title.addEventListener("input", fit);
+    requestAnimationFrame(fit);
+  }
   title.addEventListener("change", async () => {
     await save({ title: title.value.replace(/\s*\n\s*/g, " ") });
     // The new name can move the card far away in the list. Not if another game was picked meanwhile.

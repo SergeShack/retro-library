@@ -326,7 +326,7 @@ export interface JoinProgress {
 /** lib.rs: JoinResult */
 export interface JoinResult {
   done: number;
-  /** Moved to the Recycle Bin. */
+  /** Moved to the Recycle Bin, or the Trash on a Mac. */
   deleted_files: number;
   deleted_bytes: number;
   cancelled: boolean;

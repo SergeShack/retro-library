@@ -7,7 +7,7 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
-    target: "chrome111", // WebView2
+    target: ["chrome111", "safari16"], // WebView2, and WKWebView on macOS 13
     assetsInlineLimit: 0,
   },
   test: {

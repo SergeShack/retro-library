@@ -54,7 +54,8 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 fn pick_data_dir(app: &AppHandle) -> Res<PathBuf> {
-    let exe = std::env::current_exe().ok();
+    // On a Mac that would be inside the app, and go with it when a new version replaces it.
+    let exe = if cfg!(target_os = "macos") { None } else { std::env::current_exe().ok() };
     instance::data_dir(std::env::var_os(instance::DATA_DIR_VAR).map(PathBuf::from), exe.as_deref().and_then(Path::parent), || {
         app.path().app_data_dir().unwrap_or_else(|_| PathBuf::from("RetroLibraryData"))
     })
@@ -1941,7 +1942,7 @@ pub fn run() {
                 #[cfg(windows)]
                 let normal = start_size::presize(&win);
                 #[cfg(not(windows))]
-                let normal = None;
+                let normal = { let _ = win; None };
                 app.manage(NotShownYet(Mutex::new(Some(normal))));
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {

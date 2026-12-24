@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub const DATA_DIR_VAR: &str = "RETROLIBRARY_DATA_DIR";
 
 /// `var` is the value of RETROLIBRARY_DATA_DIR and wins without any fallback. Otherwise the data
-/// is next to the exe (portable), or in `app_data` when that folder is not writable.
+/// is next to the exe (portable), or in `app_data` when that folder is not writable or not given.
 pub fn data_dir(var: Option<PathBuf>, exe_dir: Option<&Path>, app_data: impl FnOnce() -> PathBuf) -> Result<PathBuf, String> {
     if let Some(dir) = var.filter(|d| !d.as_os_str().is_empty()) {
         if !dir.is_absolute() {
@@ -124,5 +124,6 @@ mod tests {
         assert!(pick(Some(t.path().join("file").join("x")), &other).is_err());
         assert!(!other.exists());
         assert_eq!(pick(None, &t.path().join("file")).unwrap(), app_data);
+        assert_eq!(data_dir(None, None, || app_data.clone()).unwrap(), app_data);
     }
 }

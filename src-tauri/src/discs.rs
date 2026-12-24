@@ -496,15 +496,32 @@ fn free_space(dir: &Path) -> Option<u64> {
     (ok != 0).then_some(free)
 }
 
-#[cfg(not(windows))]
-fn free_space(_dir: &Path) -> Option<u64> {
-    None
+#[cfg(unix)]
+fn free_space(dir: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    // "" is the current folder.
+    let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `path` ends with a zero; `s` is plain numbers and outlives the call.
+    let s = unsafe {
+        let mut s: libc::statvfs = std::mem::zeroed();
+        (libc::statvfs(path.as_ptr(), &mut s) == 0).then_some(s)?
+    };
+    #[allow(clippy::unnecessary_cast)] // the types differ between systems
+    Some(s.f_bavail as u64 * s.f_frsize as u64)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::TempDir;
+
+    #[test]
+    fn free_space_is_known() {
+        let t = TempDir::new();
+        assert!(free_space(t.path()).unwrap() > 0);
+        assert_eq!(free_space(&t.path().join("missing")), None);
+    }
 
     fn sectors(n: u64, fill: u8) -> Vec<u8> {
         vec![fill; (n * SECTOR) as usize]
