@@ -1,19 +1,71 @@
-# Tests and builds the Mac app, one .dmg for Apple silicon and Intel.
-# Started by hand, it keeps the .dmg with the run. For a v* tag it adds the .dmg to a draft release:
+# Tests and builds the app for Windows (a .zip) and for the Mac (one .dmg for Apple silicon and Intel).
+# Started by hand, it keeps the files with the run. For a v* tag it adds them to a draft release:
 # nothing is public until the draft is published.
-name: macOS
+name: Build
 
 on:
   workflow_dispatch:
   push:
-    branches: [macos] # to try changes before they go to main
+    branches: [windows, macos] # to try changes of one system before they go to main
     tags: ["v*"]
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  windows:
+    if: github.ref != 'refs/heads/macos'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      # The exe must run without the Visual C++ runtime installed.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add $TARGET
+      - run: npm ci
+      - run: npm test
+      - run: npx tauri build --ci --no-bundle --target $TARGET
+
+      - name: Pack
+        run: |
+          mkdir out
+          cp src-tauri/target/$TARGET/release/retro-library.exe out/RetroLibrary.exe
+          cp LICENSE out/
+          python tools/licenses.py out/THIRD-PARTY-LICENSES.txt $TARGET
+          (cd out && 7z a ../RetroLibrary-win64.zip .)
+
+      - name: Check the app
+        shell: pwsh
+        run: |
+          $exe = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$PWD/out/RetroLibrary.exe"))
+          if ($exe -match "(VCRUNTIME|MSVCP)140[A-Za-z0-9_]*\.dll") { throw "The exe needs $($Matches[0])" }
+          # It has to start from a folder of its own, open its library there, and stay up.
+          New-Item -ItemType Directory "$env:RUNNER_TEMP/app" | Out-Null
+          Expand-Archive RetroLibrary-win64.zip "$env:RUNNER_TEMP/app"
+          $p = Start-Process "$env:RUNNER_TEMP/app/RetroLibrary.exe" -PassThru
+          Start-Sleep 15
+          if ($p.HasExited) { throw "The app closed with code $($p.ExitCode)" }
+          Get-Content "$env:RUNNER_TEMP/app/RetroLibraryData/logs/retro-library.log"
+          Stop-Process $p
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RetroLibrary-win64
+          path: RetroLibrary-win64.zip
+          if-no-files-found: error
+
+  macos:
+    if: github.ref != 'refs/heads/windows'
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -69,14 +121,15 @@ jobs:
   # Apart from the build, so that only this short job may write to the repository.
   draft:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: RetroLibrary-macos
+          pattern: RetroLibrary-*
+          merge-multiple: true
       - name: Add to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -84,4 +137,4 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Retro Library ${TAG#v}" --notes "Draft"
-          gh release upload "$TAG" *.dmg --clobber
+          gh release upload "$TAG" *.dmg *.zip --clobber
