@@ -63,7 +63,9 @@ class ServerService : Service() {
         }
         startForegroundNote("Starting…")
         if (server == null) {
-            val fs = VirtualFs(Paths.load(this))
+            val cfg = Paths.load(this)
+            val fs = VirtualFs(cfg)
+            if (cfg.moreRoms.isNotEmpty()) addLog("Games also from: ${cfg.moreRoms.joinToString { it.absolutePath }}")
             val s = HareServer(fs, HareServer.newPin(), InstalledApps(this)) { addLog(it) }
             try {
                 s.start(listOf(8080, 8081, 8088, 0))
