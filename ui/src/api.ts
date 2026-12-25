@@ -3,6 +3,7 @@ import { convertFileSrc, invoke as tauriInvoke, type InvokeArgs } from "@tauri-a
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "./toast";
 import type {
+  ConsoleProgress,
   AppInfo, BackupResult, CatalogHit, ConsoleApp, ConsoleInfo, Device, Game, GamePatch, RemoveResult, SaveBackup,
   Health, JoinPlan, JoinProgress, JoinResult, ManualProgress, ManualResult, Nearby, OldTracks, ScreenScraperView, OnConsole, OnlyThere, DownloadResult, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
   TransferPlan, UploadProgress,
@@ -90,6 +91,8 @@ interface Events {
   "upload-progress": UploadProgress;
   /** Bytes of all the games together. */
   "download-progress": UploadProgress;
+  /** While console_refresh or console_only runs. */
+  "console-progress": ConsoleProgress;
   "save-progress": SaveProgress;
   "join-progress": JoinProgress;
   "manual-progress": ManualProgress;

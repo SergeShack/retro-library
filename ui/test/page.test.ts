@@ -657,6 +657,31 @@ describe("connection to the console", () => {
     expect($("#toasts").textContent).toContain("send again: Enemy Zero");
   });
 
+  it("shows how far the look at the console is", async () => {
+    let finish = () => {};
+    const app = await startApp(library(), {
+      console_refresh: () => new Promise((r) => { finish = () => r({ found: 1, incomplete: [], unknown: [] }); }),
+    });
+    await connect();
+    const line = () => $("#c-progress .progress-text").textContent;
+    const busy = () => [$("#c-progress").hidden, $<HTMLButtonElement>("#c-refresh").disabled, $<HTMLButtonElement>("#c-only").disabled];
+    expect(busy()).toEqual([false, true, true]);
+    expect(line()).toBe("Asking the console…");
+    await emit("console-progress", { step: "library", done: 1, total: 4, folder: "SNES", files: 12 });
+    expect(line()).toBe("Your games: SNES, 2 of 4 · 12 files");
+    expect($("#c-progress .fill").style.width).toBe("25%");
+    await emit("console-progress", { step: "sheets", done: 0, total: 9, folder: "SNES", files: 30 });
+    expect(line()).toBe("Discs only here: SNES, 1 of 9");
+    finish(); await settle();
+    expect(busy()).toEqual([true, false, false]);
+    // And again by hand.
+    await click("#c-refresh");
+    expect(line()).toBe("Asking the console…");
+    finish(); await settle();
+    expect(app.sent("console_refresh").length).toBe(2);
+    expect(busy()).toEqual([true, false, false]);
+  });
+
   it("goes off after two missed answers, not one", async () => {
     let health: "ok" | "offline" = "ok";
     const app = await startApp(library(), { console_check: () => health });

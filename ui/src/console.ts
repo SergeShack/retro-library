@@ -1,13 +1,13 @@
 // The network console dialog, and adding the Android games installed on a handheld.
-import { call, consoleCalls, invoke } from "./api";
+import { call, consoleCalls, invoke, on } from "./api";
 import { $, el, onBusyClick, onEnter } from "./dom";
 import { notAGame } from "./emulators";
 import { countOnlyThere, openOnlyThere, showOnlyThere } from "./pull";
 import { reload, render } from "./render";
 import { backupSaves } from "./saves";
-import { devById, state } from "./state";
+import { devById, state, sysByFolder } from "./state";
 import { toast } from "./toast";
-import type { ConsoleApp, ConsoleInfo, Health, OnConsole } from "./types";
+import type { ConsoleApp, ConsoleInfo, ConsoleProgress, Health, OnConsole } from "./types";
 
 const input = (id: string) => $<HTMLInputElement>(id);
 
@@ -94,7 +94,7 @@ async function connectConsole(): Promise<void> {
     setConsole(info);
     toast(`Connected: ${info.device.name}`);
     // What is on it may have changed since the last time. Takes a moment, so nobody waits for it.
-    void refreshGames(true).catch(() => undefined);
+    void look(() => refreshGames(true)).catch(() => undefined);
   } finally {
     btn.disabled = false; btn.textContent = "Connect";
   }
@@ -159,6 +159,28 @@ function describe(r: OnConsole, only?: string): string {
     only ?? (r.unknown.length ? `Also there, but not in the library under that name: ${some(r.unknown)}.` : "")].filter(Boolean).join("\n");
 }
 
+// ---------- how far the look at its card is ----------
+let looks = 0;
+
+/** Shows the progress line while `fn` looks at the console's card. A second look would only slow down the first. */
+async function look(fn: () => Promise<void>): Promise<void> {
+  const show = () => {
+    $("#c-progress").hidden = !looks;
+    for (const b of ["#c-refresh", "#c-only"]) $<HTMLButtonElement>(b).disabled = looks > 0;
+  };
+  if (!looks++) drawProgress(null);
+  show();
+  try { await fn(); } finally { looks--; show(); }
+}
+
+function drawProgress(p: ConsoleProgress | null): void {
+  const steps = { library: "Your games", only: "Games only here", sheets: "Discs only here" };
+  const files = p?.files && p.step !== "sheets" ? ` · ${p.files} file${p.files === 1 ? "" : "s"}` : "";
+  $("#c-progress .progress-text").textContent = p
+    ? `${steps[p.step]}: ${sysByFolder(p.folder)?.name ?? p.folder}, ${p.done + 1} of ${p.total}${files}` : "Asking the console…";
+  $("#c-progress .fill").style.width = `${p?.total ? Math.round((p.done / p.total) * 100) : 0}%`;
+}
+
 async function refreshGames(quiet = false): Promise<void> {
   const r = await call("console_refresh");
   await reload();
@@ -178,8 +200,10 @@ export function initConsole(): void {
   $("#c-connect").addEventListener("click", go);
   onEnter(input("#c-pin"), go);
   $("#c-disconnect").addEventListener("click", async () => { await call("console_disconnect"); setConsole(null); });
-  onBusyClick("#c-refresh", "Checking…", refreshGames);
-  onBusyClick("#c-only", "Looking at the console…", openOnlyThere);
+  on("console-progress", drawProgress);
+  // call() has shown the error already.
+  $("#c-refresh").addEventListener("click", () => void look(refreshGames).catch(() => undefined));
+  $("#c-only").addEventListener("click", () => void look(openOnlyThere).catch(() => undefined));
   onBusyClick("#c-apps", "Asking the handheld…", openApps);
   onBusyClick("#apps-import", "Importing…", importApps);
   onBusyClick("#c-stats", "Downloading library.db…", importStats);

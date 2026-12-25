@@ -41,6 +41,31 @@ pub struct Found {
     pub depth: usize,
 }
 
+/// What a look at the console is busy with.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Step {
+    /// Folders, for the games of the library.
+    Library,
+    /// Folders, for games that are only there.
+    Only,
+    /// Sheets and playlists of those games.
+    Sheets,
+}
+
+/// How far a look at the console is. Every folder and sheet is a question of its own, so a full card takes a while.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct LookedAt {
+    pub step: Step,
+    /// Systems' folders or sheets that are done, and all of them.
+    pub done: usize,
+    pub total: usize,
+    /// The system's folder being looked at.
+    pub folder: String,
+    /// Files seen so far.
+    pub files: usize,
+}
+
 /// The library as far as it matters here.
 pub struct Library {
     pub roots: Vec<PathBuf>,
@@ -125,7 +150,7 @@ fn ext(path: &str) -> String {
 }
 
 /// Every file of the systems' folders on the console, and what could not be read.
-async fn walk(s: &hare::Session) -> Res<(Vec<RemoteFile>, Vec<String>)> {
+async fn walk(s: &hare::Session, seen: &impl Fn(LookedAt)) -> Res<(Vec<RemoteFile>, Vec<String>)> {
     let (mut out, mut problems) = (Vec::new(), Vec::new());
     let mut dirs: Vec<(String, usize)> = s
         .list("roms")
@@ -134,7 +159,11 @@ async fn walk(s: &hare::Session) -> Res<(Vec<RemoteFile>, Vec<String>)> {
         .filter(|e| e.dir && safe(&e.name) && systems::by_dir_name(&e.name).is_some())
         .map(|e| (e.name, 0))
         .collect();
+    let total = dirs.len();
+    // Taken from the end, so a system is done with all its folders before the next one begins.
     while let Some((dir, depth)) = dirs.pop() {
+        let done = total - 1 - dirs.iter().filter(|(_, depth)| *depth == 0).count();
+        seen(LookedAt { step: Step::Only, done, total, folder: dir.split('/').next().unwrap_or(&dir).into(), files: out.len() });
         let entries = match s.list(&format!("roms/{dir}")).await {
             Ok(l) => l,
             // Gone since, or more files than TortOS can list. If the console itself is gone, so are the rest.
@@ -259,11 +288,14 @@ fn plain(file_name: &str) -> String {
 }
 
 /// The games on the console that the PC does not have, and what could not be read.
-pub async fn look(s: &hare::Session, lib: Library) -> Res<(Vec<Found>, Vec<String>)> {
-    let (files, problems) = walk(s).await?;
+pub async fn look(s: &hare::Session, lib: Library, seen: impl Fn(LookedAt)) -> Res<(Vec<Found>, Vec<String>)> {
+    let (files, problems) = walk(s, &seen).await?;
     let (files, lib) = tauri::async_runtime::spawn_blocking(move || (without_known(files, &lib), lib)).await.map_err(|e| e.to_string())?;
     let mut sheets = HashMap::new();
-    for f in files.iter().filter(|f| matches!(ext(&f.path).as_str(), "cue" | "gdi" | "m3u") && f.size <= SHEET_MAX) {
+    let to_read: Vec<&RemoteFile> = files.iter().filter(|f| matches!(ext(&f.path).as_str(), "cue" | "gdi" | "m3u") && f.size <= SHEET_MAX).collect();
+    for (done, f) in to_read.iter().enumerate() {
+        let folder = f.path.split('/').next().unwrap_or_default().to_string();
+        seen(LookedAt { step: Step::Sheets, done, total: to_read.len(), folder, files: files.len() });
         if let Some(b) = s.download(&format!("roms/{}", f.path)).await? {
             sheets.insert(f.path.clone(), b);
         }
