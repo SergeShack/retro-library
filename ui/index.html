@@ -99,6 +99,7 @@
         <p class="hint" id="c-folders"></p>
         <div class="col">
           <button id="c-refresh" type="button" data-icon="scan"><span class="lbl">Refresh games installed on this console</span></button>
+          <button id="c-only" type="button" data-icon="download"><span class="lbl">Games only on this console…</span></button>
           <button id="c-stats" type="button" data-icon="chart"><span class="lbl">Import play stats</span></button>
           <button id="c-apps" type="button" data-icon="catalog"><span class="lbl">Add Android games from this handheld…</span></button>
           <button id="c-saves" type="button" data-icon="disk"><span class="lbl">Back up all saves to this PC</span></button>
@@ -179,6 +180,22 @@
       <div class="row">
         <button value="cancel">Close</button>
         <button id="apps-import" class="primary" type="button"><span class="lbl">Add to library</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="only-dlg">
+    <form method="dialog" class="dlg wide">
+      <h3 id="only-title">Only on the console</h3>
+      <p class="hint">These games are on the console but not on this PC. Nothing is deleted from the console.</p>
+      <div id="only-list" class="apps-list"></div>
+      <label id="only-root-wrap">Library folder for new systems<select id="only-root"></select></label>
+      <label class="check"><input id="only-saves" type="checkbox" /> Back up their saves too</label>
+      <p class="hint" id="only-total"></p>
+      <p class="hint" id="only-problems"></p>
+      <div class="row">
+        <button value="cancel">Close</button>
+        <button id="only-go" class="primary" type="button" data-icon="download"><span class="lbl">Download to library</span></button>
       </div>
     </form>
   </dialog>

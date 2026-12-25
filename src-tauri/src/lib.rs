@@ -8,6 +8,7 @@ mod manuals;
 mod nearby;
 mod page_window;
 mod playlists;
+mod pull;
 mod saves;
 mod scan;
 mod scrape;
@@ -38,12 +39,16 @@ pub struct AppState {
     console: tokio::sync::Mutex<Option<(i64, hare::Session)>>,
     /// Set to stop the running conversion of disc images.
     stop_join: std::sync::Arc<AtomicBool>,
+    /// What `console_only` found last, on this device.
+    only_there: Mutex<(i64, Vec<pull::Found>)>,
+    /// Set to stop the running download of games.
+    stop_download: AtomicBool,
 }
 
 impl AppState {
     fn open(data_dir: PathBuf) -> rusqlite::Result<Self> {
         let db = Mutex::new(db::open(&data_dir.join("library.db"))?);
-        Ok(AppState { db, data_dir, console: tokio::sync::Mutex::new(None), stop_join: Default::default() })
+        Ok(AppState { db, data_dir, console: tokio::sync::Mutex::new(None), stop_join: Default::default(), only_there: Default::default(), stop_download: Default::default() })
     }
 }
 
@@ -676,6 +681,237 @@ async fn send_cover(s: &hare::Session, g: &db::Game, folder: &str, own: &str) ->
     s.mkdir(&format!("roms/{folder}/.media")).await?;
     let name = if own.is_empty() { saves::stem(&g.file_name) } else { own };
     s.put_bytes(&format!("roms/{folder}/.media/{name}.png"), png).await
+}
+
+// ---------- downloading games that are only on the console ----------
+
+#[derive(Serialize, Debug)]
+struct Folder {
+    path: String,
+    free: Option<u64>,
+}
+
+fn folder(path: &Path) -> Folder {
+    Folder { path: path.to_string_lossy().to_string(), free: pull::free_space(path) }
+}
+
+#[derive(Serialize, Debug)]
+struct OnlyThere {
+    games: Vec<pull::Found>,
+    /// Where the games of a system are on the PC. The others get a folder of their own in one of `roots`.
+    places: HashMap<String, Folder>,
+    /// Library folders that are there now.
+    roots: Vec<Folder>,
+    /// Folders and files on the console that could not be looked at.
+    problems: Vec<String>,
+}
+
+fn library(state: &AppState) -> Res<pull::Library> {
+    let conn = state.db.lock().unwrap();
+    let roots = db::list_roots(&conn).map_err(err)?.into_iter().map(PathBuf::from).collect();
+    Ok(pull::Library { roots, games: db::list_games(&conn).map_err(err)? })
+}
+
+/// Games on the connected console that this PC does not have.
+#[tauri::command]
+async fn console_only(state: State<'_, AppState>) -> Res<OnlyThere> {
+    let (device, s) = session(&state).await?;
+    let (games, problems) = pull::look(&s, library(&state)?).await?;
+    log!("only on the console: {} games; not looked at: {problems:?}", games.len());
+    let lib = library(&state)?;
+    let systems: std::collections::HashSet<&String> = games.iter().map(|g| &g.system).collect();
+    let places = systems.into_iter().filter_map(|s| Some((s.clone(), folder(&lib.system_dir(s)?)))).collect();
+    let roots = lib.roots.iter().filter(|r| r.is_dir()).map(|r| folder(r)).collect();
+    *state.only_there.lock().unwrap() = (device, games.clone());
+    Ok(OnlyThere { games, places, roots, problems })
+}
+
+#[derive(Serialize, Default, Debug)]
+struct DownloadResult {
+    /// The new games in the library.
+    ids: Vec<i64>,
+    downloaded: usize,
+    bytes: u64,
+    errors: Vec<String>,
+    stopped: bool,
+}
+
+/// Downloads games `console_only` has found into the library and scans it. `root` is the library folder
+/// for systems that have none yet. Never writes over a file, never changes anything on the console.
+#[tauri::command]
+async fn download_from_console<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, paths: Vec<String>, root: String) -> Res<DownloadResult> {
+    let (device, s) = session(&state).await?;
+    let games: Vec<pull::Found> = {
+        let found = state.only_there.lock().unwrap();
+        let pick = |p: &String| found.1.iter().find(|f| f.path == *p && f.lacks.is_none()).cloned();
+        paths.iter().map(pick).collect::<Option<_>>().filter(|_| found.0 == device).ok_or("The list is out of date. Open it again.")?
+    };
+    let lib = library(&state)?;
+    let root = PathBuf::from(root);
+    if !lib.roots.contains(&root) || !root.is_dir() {
+        return Err("Pick a library folder that is there now".into());
+    }
+    state.stop_download.store(false, Ordering::Relaxed);
+    let mut res = DownloadResult::default();
+    let mut done: Vec<(&pull::Found, Vec<PathBuf>)> = Vec::new();
+    let (count, total) = (games.len(), games.iter().map(|g| g.size).sum());
+    let mut before = 0;
+    for (index, g) in games.iter().enumerate() {
+        let progress = |sent: u64, file: &str| {
+            let _ = app.emit("download-progress", Progress { game_id: 0, title: g.title.clone(), file: file.into(), sent: before + sent, total, index, count });
+        };
+        let r = match lib.places(g, &root) {
+            Ok(to) => download_one(&s, g, &to, &state.stop_download, progress).await.map(|n| (n, to)),
+            Err(e) => Err(e),
+        };
+        before += g.size;
+        match r {
+            Ok((n, to)) => {
+                res.downloaded += 1;
+                res.bytes += n;
+                done.push((g, to));
+            }
+            Err(_) if state.stop_download.load(Ordering::Relaxed) => {
+                res.stopped = true;
+                break;
+            }
+            Err(e) => {
+                res.errors.push(format!("{}: {e}", g.title));
+                // No use trying the other games on a console that is not there any more.
+                let gone = match s.check().await {
+                    hare::Health::Ok => continue,
+                    hare::Health::Offline => "the console went offline",
+                    hare::Health::Denied => "the console has a new PIN",
+                };
+                let left = count - index - 1;
+                if left > 0 {
+                    res.errors.push(format!("{left} more not downloaded: {gone}"));
+                }
+                break;
+            }
+        }
+    }
+    if done.is_empty() {
+        return Ok(res);
+    }
+    scan_library(app.clone(), state.clone()).await?;
+    let all = library(&state)?.games;
+    for (f, to) in done {
+        // A playlist the scan made has no file among the downloaded ones, but its discs are.
+        let at = |g: &&db::Game| {
+            let p = Path::new(&g.path);
+            to.iter().any(|t| t == p) || playlists::discs_of(p).iter().any(|d| to.contains(d))
+        };
+        let Some(g) = all.iter().find(at) else {
+            res.errors.push(format!("{}: downloaded, but the scan did not take it for a game: {}", f.title, to.last().map(|p| p.display().to_string()).unwrap_or_default()));
+            continue;
+        };
+        if g.cover.is_none() {
+            if let Err(e) = fetch_cover(&state, &s, f, g.id).await {
+                log!("cover of \"{}\" NOT received: {e}", g.title);
+            }
+        }
+        state
+            .db
+            .lock()
+            .unwrap()
+            .execute("INSERT OR IGNORE INTO game_devices(game_id, device_id) VALUES(?1,?2)", [g.id, device])
+            .map_err(err)?;
+        res.ids.push(g.id);
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+fn cancel_download(state: State<AppState>) {
+    state.stop_download.store(true, Ordering::Relaxed);
+}
+
+/// All files of a game or none: what came before a failure is taken away again. Returns the bytes downloaded.
+async fn download_one(s: &hare::Session, g: &pull::Found, to: &[PathBuf], stop: &AtomicBool, progress: impl Fn(u64, &str)) -> Res<u64> {
+    for (f, p) in g.files.iter().zip(to) {
+        if p.metadata().is_ok_and(|m| m.is_dir() || m.len() != f.size) {
+            return Err(format!("there is another file with this name: {}", p.display()));
+        }
+    }
+    let need: u64 = g.files.iter().zip(to).filter(|(_, p)| !p.exists()).map(|(f, _)| f.size).sum();
+    if to.first().and_then(|p| pull::free_space(p)).is_some_and(|free| free < need + (64 << 20)) {
+        return Err(format!("not enough space on the disk, it needs {} MB", need.div_ceil(1 << 20)));
+    }
+    let (mut made, mut dirs) = (Vec::new(), Vec::new());
+    let r = download_files(s, g, to, stop, progress, &mut made, &mut dirs).await;
+    if r.is_err() {
+        for p in &made {
+            let _ = std::fs::remove_file(p);
+        }
+        // Only empty ones go.
+        for d in dirs.iter().rev() {
+            let _ = std::fs::remove_dir(d);
+        }
+    }
+    r.map(|()| need)
+}
+
+async fn download_files(
+    s: &hare::Session, g: &pull::Found, to: &[PathBuf], stop: &AtomicBool, progress: impl Fn(u64, &str), made: &mut Vec<PathBuf>, dirs: &mut Vec<PathBuf>,
+) -> Res<()> {
+    let mut before = 0;
+    for (f, p) in g.files.iter().zip(to) {
+        let name = f.path.rsplit('/').next().unwrap_or(&f.path);
+        progress(before, name);
+        if p.exists() {
+            log!("{} is there already, with the same size", p.display());
+            before += f.size;
+            continue;
+        }
+        let dir = p.parent().ok_or("no folder to save to")?;
+        let new: Vec<&Path> = dir.ancestors().take_while(|d| !d.exists()).collect();
+        dirs.extend(new.into_iter().rev().map(Path::to_path_buf));
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let part = p.with_file_name(format!("{}.download", p.file_name().unwrap_or_default().to_string_lossy()));
+        if part.exists() {
+            return Err(format!("there is an unfinished download, delete it first: {}", part.display()));
+        }
+        let remote = format!("roms/{}", f.path);
+        // A short break in the Wi-Fi should not cost a game of several discs.
+        for again in [true, false] {
+            let (mut got, mut shown) = (0, 0);
+            let r = s
+                .get_file(&remote, &part, stop, |n| {
+                    got += n;
+                    if got - shown >= 512 * 1024 || got == f.size {
+                        shown = got;
+                        progress(before + got, name);
+                    }
+                })
+                .await;
+            let r = r.and_then(|()| if p.exists() { Err(format!("there is another file with this name: {}", p.display())) } else { std::fs::rename(&part, p).map_err(err) });
+            let Err(e) = r else { break };
+            let _ = std::fs::remove_file(&part);
+            if !again || stop.load(Ordering::Relaxed) || p.exists() || s.check().await != hare::Health::Ok {
+                return Err(e);
+            }
+        }
+        made.push(p.clone());
+        before += f.size;
+    }
+    Ok(())
+}
+
+async fn fetch_cover(state: &State<'_, AppState>, s: &hare::Session, f: &pull::Found, id: i64) -> Res<()> {
+    for place in pull::cover_places(f) {
+        let Ok(Some(data)) = s.download(&format!("roms/{place}")).await else { continue };
+        if image::guess_format(&data).is_err() {
+            continue;
+        }
+        let dir = state.data_dir.join("covers");
+        std::fs::create_dir_all(&dir).map_err(err)?;
+        let file = dir.join(format!("{id}-{}.png", db::now()));
+        std::fs::write(&file, data).map_err(err)?;
+        state.db.lock().unwrap().execute("UPDATE games SET cover=?1 WHERE id=?2", rusqlite::params![file.to_string_lossy(), id]).map_err(err)?;
+        break;
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Default)]
@@ -1982,6 +2218,9 @@ pub fn run() {
             console_app_icon,
             import_console_apps,
             send_to_console,
+            console_only,
+            download_from_console,
+            cancel_download,
             import_stats,
             scrape_games,
             get_screenscraper,

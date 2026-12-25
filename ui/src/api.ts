@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { toast } from "./toast";
 import type {
   AppInfo, BackupResult, CatalogHit, ConsoleApp, ConsoleInfo, Device, Game, GamePatch, RemoveResult, SaveBackup,
-  Health, JoinPlan, JoinProgress, JoinResult, ManualProgress, ManualResult, Nearby, OldTracks, ScreenScraperView, OnConsole, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
+  Health, JoinPlan, JoinProgress, JoinResult, ManualProgress, ManualResult, Nearby, OldTracks, ScreenScraperView, OnConsole, OnlyThere, DownloadResult, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
   TransferPlan, UploadProgress,
 } from "./types";
 
@@ -46,6 +46,11 @@ export interface Commands {
   console_app_icon: [{ package: string }, number[] | null];
   import_console_apps: [{ packages: string[] }, number];
   send_to_console: [{ ids: number[] }, SendResult[]];
+  /** Games there that this PC does not have. */
+  console_only: [void, OnlyThere];
+  /** `paths` as console_only gave them; `root` is for systems that have no folder yet. */
+  download_from_console: [{ paths: string[]; root: string }, DownloadResult];
+  cancel_download: [void, null];
   remove_from_console: [{ ids: number[] }, RemoveResult];
   import_stats: [void, StatsResult];
 
@@ -83,6 +88,8 @@ interface Events {
   "scan-progress": ScanProgress;
   "scrape-progress": ScrapeProgress;
   "upload-progress": UploadProgress;
+  /** Bytes of all the games together. */
+  "download-progress": UploadProgress;
   "save-progress": SaveProgress;
   "join-progress": JoinProgress;
   "manual-progress": ManualProgress;
@@ -94,7 +101,7 @@ type Args<C extends Command> = Commands[C][0] extends void ? [] : [args: Command
 /** Commands that talk to the console: while one runs, or right after one failed, see console.ts. */
 const TALKS: ReadonlySet<Command> = new Set<Command>([
   "console_connect", "console_refresh", "console_apps", "console_app_icon", "import_console_apps", "send_to_console",
-  "remove_from_console", "import_stats", "backup_saves", "plan_transfer", "apply_transfer",
+  "console_only", "download_from_console", "remove_from_console", "import_stats", "backup_saves", "plan_transfer", "apply_transfer",
 ]);
 export const consoleCalls = { active: 0, onError: (): void => undefined };
 

@@ -424,12 +424,18 @@ button.danger:hover:not(:disabled) { color: #ffb4a3; }
 .app-row img { width: 32px; height: 32px; border-radius: 7px; }
 .app-row.have { opacity: .5; }
 .app-pkg { font-size: 11px; opacity: .6; }
-#join-list, #combine-list { min-width: 0; max-height: 40vh; }
+#join-list, #combine-list, #only-list { min-width: 0; max-height: 40vh; }
 .dlg label.join-row { grid-template-columns: 18px minmax(0, 1fr) auto; }
 .join-row .app-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dlg label.only-head { position: sticky; top: 0; z-index: 1; background: #3c4148; color: var(--accent); grid-template-columns: 18px auto minmax(0, 1fr); }
+.dlg label.only-head:hover { background: #474c54; }
+.only-head .app-pkg { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.only-note { display: block; font-size: 11px; color: var(--accent); white-space: normal; }
+#only-total.short { color: var(--err); }
+#only-dlg { width: 600px; }
 .combine-row { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 3px 8px; font-size: 14px; }
 .combine-row .app-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#join-skipped { white-space: pre-line; max-height: 18vh; overflow-y: auto; }
+#join-skipped, #only-problems { white-space: pre-line; max-height: 18vh; overflow-y: auto; }
 .dlg label.check { display: flex; gap: 8px; align-items: center; text-transform: none; letter-spacing: 0; font: 500 13px "Chakra Petch", sans-serif; }
 
 /* ---------- putting saves on a console ---------- */

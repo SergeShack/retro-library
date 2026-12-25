@@ -1,6 +1,6 @@
 // The page itself: what is drawn and which commands the buttons send.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SaveBackup, TransferPlan } from "../src/types";
+import type { OnlyThere, OnlyThereGame, SaveBackup, TransferPlan } from "../src/types";
 import { $, BRICK, cardOf, click, connect, DUO, emit, game, settle, startApp, texts, titles, type } from "./app";
 
 const library = () => [
@@ -318,6 +318,76 @@ describe("console", () => {
     expect(texts("#apps-list .app-pkg")[2]).toBe("emulator · org.ppsspp.ppsspp");
     await click("#apps-import");
     expect(app.sent("import_console_apps")).toEqual([{ packages: ["com.a"] }]);
+  });
+});
+
+describe("games only on the console", () => {
+  const there = (title: string, system: string, more: Partial<OnlyThereGame> = {}): OnlyThereGame =>
+    ({ path: `${system}/${title}.rom`, title, file_name: `${title}.rom`, system, discs: 0, size: 1 << 21, like: null, lacks: null, ...more });
+  const found = (more: Partial<OnlyThere> = {}): OnlyThere => ({
+    games: [there("Fusion", "Game Boy Advance"), there("Zelda (EU)", "SNES", { like: "Zelda.sfc" }), there("F-Zero", "SNES"), there("Half", "SNES", { lacks: "SNES/Half.bin" })],
+    places: { SNES: { path: "C:\\games\\snes", free: 5 * (1 << 30) } }, roots: [{ path: "C:\\games", free: 5 * (1 << 30) }, { path: "D:\\more", free: 1 << 20 }], problems: [], ...more,
+  });
+  const boxes = () => [...document.querySelectorAll<HTMLInputElement>("#only-list .app-row:not(.only-head) input")];
+  const tick = async (b: HTMLInputElement, on: boolean) => { b.checked = on; b.dispatchEvent(new Event("change", { bubbles: true })); await settle(); };
+
+  it("tells about them after connecting, then downloads the ticked ones", async () => {
+    let finish = () => {};
+    const app = await startApp(library(), {
+      console_only: () => found(),
+      download_from_console: ({ paths }) => new Promise((r) => { finish = () => r({ ids: [2], downloaded: paths.length, bytes: 1 << 22, errors: [], stopped: false }); }),
+      cancel_download: () => null,
+    });
+    await connect();
+    expect($("#toasts").textContent).toContain("3 games only on this console");
+    expect($("#c-only").textContent).toBe("Games only on this console (3)…");
+    await click("#c-only");
+    expect($<HTMLDialogElement>("#only-dlg").open).toBe(true);
+    expect(boxes().map((b) => [b.checked, b.disabled])).toEqual([[true, false], [false, false], [true, false], [false, true]]);
+    expect(texts("#only-list .only-note")).toEqual(['Looks like "Zelda.sfc", which is in the library', "Not complete, the console has no SNES/Half.bin"]);
+    expect(texts("#only-list .only-head .app-pkg")).toEqual(["to C:\\games\\Game Boy Advance", "to C:\\games\\snes"]);
+    expect($<HTMLInputElement>("#only-saves").checked).toBe(false);
+    expect($("#only-total").textContent).toBe("2 games, 4.0 MB. Free on the disk: 5.0 GB.");
+
+    await type("#only-root", "D:\\more", "change");
+    expect(texts("#only-list .only-head .app-pkg")[0]).toBe("to D:\\more\\Game Boy Advance");
+    expect($("#only-total").classList.contains("short")).toBe(true);
+    await tick($<HTMLInputElement>("#only-list .only-head input"), false);
+    expect(boxes().map((b) => b.checked)).toEqual([false, false, true, false]);
+    await tick(boxes()[1]!, true);
+    await click("#only-go");
+    expect(app.sent("download_from_console")).toEqual([{ paths: ["SNES/Zelda (EU).rom", "SNES/F-Zero.rom"], root: "D:\\more" }]);
+    await emit("download-progress", { game_id: 0, title: "F-Zero", file: "F-Zero.rom", sent: 1 << 20, total: 1 << 22, index: 1, count: 2 });
+    expect([$(".hud-count").textContent, $(".hud-text").textContent]).toEqual(["25%", "[2/2] F-Zero"]);
+    await click(".hud-stop");
+    expect(app.sent("cancel_download").length).toBe(1);
+    finish(); await settle();
+    expect($("#toasts").textContent).toContain("Downloaded 2 games, 4.0 MB.");
+    expect($("#progress").hidden).toBe(true);
+    expect(app.sent("backup_saves")).toEqual([]);
+  });
+
+  it("backs up the saves of what was downloaded if asked", async () => {
+    const app = await startApp(library(), {
+      console_only: () => found(),
+      download_from_console: () => ({ ids: [7, 8], downloaded: 2, bytes: 1, errors: ["Fusion: not enough space"], stopped: false }),
+      backup_saves: () => ({ saved: 1, unchanged: 0, unchanged_since: null, empty: 1, files: 1, bytes: 1, other_files: 0, notes: [] }),
+    });
+    await connect();
+    await click("#c-only");
+    $<HTMLInputElement>("#only-saves").checked = true;
+    await click("#only-go");
+    await settle();
+    expect(app.sent("backup_saves")).toEqual([{ ids: [7, 8] }]);
+    expect($("#toasts").textContent).toContain("Fusion: not enough space");
+  });
+
+  it("says when there are none", async () => {
+    await startApp(library());
+    await connect();
+    await click("#c-only");
+    expect($<HTMLDialogElement>("#only-dlg").open).toBe(false);
+    expect($("#toasts").textContent).toContain('Every game on "Brick" is in the library.');
   });
 });
 

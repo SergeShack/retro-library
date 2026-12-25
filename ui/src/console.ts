@@ -2,6 +2,7 @@
 import { call, consoleCalls, invoke } from "./api";
 import { $, el, onBusyClick, onEnter } from "./dom";
 import { notAGame } from "./emulators";
+import { countOnlyThere, openOnlyThere, showOnlyThere } from "./pull";
 import { reload, render } from "./render";
 import { backupSaves } from "./saves";
 import { devById, state } from "./state";
@@ -12,6 +13,7 @@ const input = (id: string) => $<HTMLInputElement>(id);
 
 export function setConsole(info: ConsoleInfo | null): void {
   state.console = info;
+  showOnlyThere(null);
   const pill = $("#btn-console");
   pill.className = "console-pill " + (info ? "on" : "off");
   pill.textContent = info ? `● ${info.device.name}` : "● Console sync";
@@ -91,7 +93,7 @@ async function connectConsole(): Promise<void> {
     setConsole(info);
     toast(`Connected: ${info.device.name}`);
     // What is on it may have changed since the last time. Takes a moment, so nobody waits for it.
-    void refreshGames().catch(() => undefined);
+    void refreshGames(true).catch(() => undefined);
   } finally {
     btn.disabled = false; btn.textContent = "Connect";
   }
@@ -148,17 +150,21 @@ async function importStats(): Promise<void> {
   await reload();
 }
 
-function describe(r: OnConsole): string {
+/** `only` is what the look for games that are only there has found; without it, the names it did not know. */
+function describe(r: OnConsole, only?: string): string {
   const some = (l: string[]) => l.slice(0, 5).join(", ") + (l.length > 5 ? ` and ${l.length - 5} more` : "");
   return [`On "${state.console?.device.name}": ${r.found} library game${r.found === 1 ? "" : "s"}.`,
     r.incomplete.length ? `Only partly there, send again: ${some(r.incomplete)}.` : "",
-    r.unknown.length ? `Also there, but not in the library under that name: ${some(r.unknown)}.` : ""].filter(Boolean).join("\n");
+    only ?? (r.unknown.length ? `Also there, but not in the library under that name: ${some(r.unknown)}.` : "")].filter(Boolean).join("\n");
 }
 
-async function refreshGames(): Promise<void> {
+async function refreshGames(quiet = false): Promise<void> {
   const r = await call("console_refresh");
-  toast(describe(r));
   await reload();
+  // The marks are right already; this takes longer on a full card.
+  let only: string | undefined;
+  try { only = await countOnlyThere(); } catch (e) { if (!quiet) throw e; }
+  toast(describe(r, only));
 }
 
 export function initConsole(): void {
@@ -172,6 +178,7 @@ export function initConsole(): void {
   onEnter(input("#c-pin"), go);
   $("#c-disconnect").addEventListener("click", async () => { await call("console_disconnect"); setConsole(null); });
   onBusyClick("#c-refresh", "Checking…", refreshGames);
+  onBusyClick("#c-only", "Looking at the console…", openOnlyThere);
   onBusyClick("#c-apps", "Asking the handheld…", openApps);
   onBusyClick("#apps-import", "Importing…", importApps);
   onBusyClick("#c-stats", "Downloading library.db…", importStats);

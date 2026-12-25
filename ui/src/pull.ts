@@ -1,0 +1,141 @@
+// Games that are only on the connected console: the list to choose from, and downloading them into the library.
+import { call, invoke, on } from "./api";
+import { consoleTrouble } from "./console";
+import { $, el } from "./dom";
+import { fmtSize } from "./format";
+import { addRoot } from "./games";
+import { hud } from "./hud";
+import { reload } from "./render";
+import { backupSaves } from "./saves";
+import { state, sysByFolder } from "./state";
+import { toast } from "./toast";
+import type { OnlyThere, OnlyThereGame } from "./types";
+
+const plural = (n: number) => `${n} game${n === 1 ? "" : "s"}`;
+let downloading = false;
+
+/** Shows on the button how many there are. */
+export function showOnlyThere(n: number | null): void {
+  $("#c-only .lbl").textContent = `Games only on this console${n === null ? "" : ` (${n})`}…`;
+}
+
+/** What to say about them after connecting. Empty if there are none. */
+export async function countOnlyThere(): Promise<string> {
+  const con = state.console;
+  const { games } = await invoke("console_only");
+  if (state.console !== con) return "";
+  const whole = games.filter((g) => !g.lacks);
+  showOnlyThere(whole.length);
+  return whole.length ? `${plural(whole.length)} only on this console. To download: Console sync → Games only on this console.` : "";
+}
+
+export async function openOnlyThere(): Promise<void> {
+  if (downloading) { toast("A download is already running", true); return; }
+  const con = state.console;
+  if (!con) return;
+  if (!state.roots.length && !(await addRoot())) return;
+  const r = await call("console_only");
+  if (state.console !== con) return;
+  showOnlyThere(r.games.filter((g) => !g.lacks).length);
+  if (!r.games.length) {
+    toast([`Every game on "${con.device.name}" is in the library.`, ...r.problems].join("\n"), !!r.problems.length);
+    return;
+  }
+  $<HTMLDialogElement>("#console-dlg").close();
+  choose(r, con.device.name);
+}
+
+function choose(r: OnlyThere, name: string): void {
+  const list = $("#only-list"), root = $<HTMLSelectElement>("#only-root"), go = $<HTMLButtonElement>("#only-go");
+  const saves = $<HTMLInputElement>("#only-saves");
+  // What the library seems to have already is up to the user.
+  const chosen = new Set(r.games.filter((g) => !g.lacks && !g.like).map((g) => g.path));
+  const systems = [...new Set(r.games.map((g) => g.system))];
+  const free = (sys: string) => (r.places[sys] ?? r.roots.find((x) => x.path === root.value))?.free ?? null;
+  const place = (sys: string) => r.places[sys]?.path ?? root.value + (root.value.includes("\\") ? "\\" : "/") + sys;
+
+  const whole = (sys: string) => r.games.filter((g) => g.system === sys && !g.lacks);
+  const isWhole = (sys: string) => whole(sys).length > 0 && whole(sys).every((g) => chosen.has(g.path));
+  const draw = () => {
+    const at = list.scrollTop;
+    list.replaceChildren(...systems.flatMap((sys) => {
+      const games = r.games.filter((g) => g.system === sys), can = whole(sys);
+      const all = el("input", { type: "checkbox", checked: isWhole(sys), disabled: !can.length, title: "All games of this system" });
+      all.addEventListener("change", () => { for (const g of can) if (all.checked) chosen.add(g.path); else chosen.delete(g.path); draw(); });
+      return [
+        el("label", { class: "app-row join-row only-head" }, all, el("span", { class: "app-name", text: sysByFolder(sys)?.name ?? sys }),
+          el("span", { class: "app-pkg", text: `to ${place(sys)}`, title: place(sys) })),
+        ...games.map((g) => row(g, chosen.has(g.path))),
+      ];
+    }));
+    list.scrollTop = at;
+    total();
+  };
+  const total = () => {
+    const games = r.games.filter((g) => chosen.has(g.path));
+    const need = games.reduce((n, g) => n + g.size, 0);
+    // Folders can be on different drives, so the tightest one is what counts.
+    const spaces = [...new Set(games.map((g) => free(g.system)))].filter((n) => n !== null);
+    const least = spaces.length ? Math.min(...spaces) : null;
+    go.disabled = !games.length;
+    $("#only-total").textContent = `${plural(games.length)}, ${games.length ? fmtSize(need) : "0 KB"}.` + (least === null ? "" : ` Free on the disk: ${fmtSize(least)}.`);
+    $("#only-total").classList.toggle("short", least !== null && need > least);
+  };
+
+  $("#only-title").textContent = `Only on ${name}`;
+  root.replaceChildren(...r.roots.map((x) => el("option", { value: x.path, text: x.path })));
+  // Nothing to choose when every system has its folder already, or there is only one library folder.
+  $("#only-root-wrap").hidden = r.roots.length < 2 || systems.every((s) => r.places[s]);
+  root.onchange = draw;
+  list.onchange = (e) => {
+    const box = e.target as HTMLInputElement;
+    if (!box.value.includes("/")) return; // a whole system, see above
+    if (box.checked) chosen.add(box.value); else chosen.delete(box.value);
+    list.querySelectorAll<HTMLInputElement>(".only-head input").forEach((all, i) => { all.checked = isWhole(systems[i]!); });
+    total();
+  };
+  saves.checked = false;
+  $("#only-problems").textContent = r.problems.length ? `Could not look at:\n${r.problems.join("\n")}` : "";
+  go.onclick = () => {
+    $<HTMLDialogElement>("#only-dlg").close();
+    return download(r.games.filter((g) => chosen.has(g.path)).map((g) => g.path), root.value, saves.checked);
+  };
+  draw();
+  $<HTMLDialogElement>("#only-dlg").showModal();
+}
+
+function row(g: OnlyThereGame, checked: boolean): HTMLElement {
+  const note = g.lacks ? `Not complete, the console has no ${g.lacks}` : g.like ? `Looks like "${g.like}", which is in the library` : "";
+  return el("label", { class: "app-row join-row" + (g.lacks ? " have" : ""), title: g.path },
+    el("input", { type: "checkbox", value: g.path, checked, disabled: !!g.lacks }),
+    el("span", { class: "app-name" }, g.title, el("span", { class: "app-pkg", text: `  ${g.file_name}${g.discs > 1 ? ` · ${g.discs} discs` : ""}` }),
+      note ? el("span", { class: "only-note", text: note }) : null),
+    el("span", { class: "app-pkg", text: fmtSize(g.size) }));
+}
+
+async function download(paths: string[], root: string, withSaves: boolean): Promise<void> {
+  downloading = true;
+  let ids: number[] = [];
+  hud.show("Downloading", { text: "Preparing…", cancel: () => call("cancel_download") });
+  try {
+    const r = await call("download_from_console", { paths, root });
+    ids = r.ids;
+    showOnlyThere(null);
+    if (r.downloaded || r.stopped) toast(`${r.stopped ? "Stopped. " : ""}Downloaded ${plural(r.downloaded)}, ${r.downloaded ? fmtSize(r.bytes) : "0 KB"}.`);
+    if (r.errors.length) {
+      toast([...r.errors.slice(0, 5), r.errors.length > 5 ? `and ${r.errors.length - 5} more, see the log` : ""].filter(Boolean).join("\n"), true);
+      consoleTrouble();
+    }
+    await reload();
+  } finally {
+    downloading = false;
+    hud.hide();
+  }
+  if (withSaves && ids.length && state.console) await backupSaves(ids);
+}
+
+on("download-progress", (p) => {
+  const pct = p.total ? Math.round((p.sent / p.total) * 100) : 100;
+  hud.set({ done: pct, total: 100, text: `${p.count > 1 ? `[${p.index + 1}/${p.count}] ` : ""}${p.title}`, sub: `${p.file} — ${fmtSize(p.sent)} of ${fmtSize(p.total)}` });
+  hud.count(pct + "%");
+});

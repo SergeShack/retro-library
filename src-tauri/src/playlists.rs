@@ -164,7 +164,7 @@ pub fn discs_of(file: &Path) -> Vec<PathBuf> {
 }
 
 /// Without "." and "..".
-fn tidy(p: &Path) -> PathBuf {
+pub fn tidy(p: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {

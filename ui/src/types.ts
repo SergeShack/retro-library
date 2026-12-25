@@ -302,6 +302,44 @@ export interface OnConsole {
   unknown: string[];
 }
 
+/** pull.rs: Found */
+export interface OnlyThereGame {
+  /** Tells the games apart, e.g. "SNES/Game.sfc". */
+  path: string;
+  title: string;
+  file_name: string;
+  system: string;
+  discs: number;
+  size: number;
+  /** The file of a game on the PC that looks like the same one. */
+  like: string | null;
+  /** A file it needs that is not on the console. Such a game cannot be downloaded. */
+  lacks: string | null;
+}
+
+/** lib.rs: Folder */
+export interface Folder { path: string; free: number | null }
+
+/** lib.rs: OnlyThere */
+export interface OnlyThere {
+  games: OnlyThereGame[];
+  /** System -> where its games are on the PC. */
+  places: Record<string, Folder>;
+  /** Library folders that are there now. */
+  roots: Folder[];
+  problems: string[];
+}
+
+/** lib.rs: DownloadResult */
+export interface DownloadResult {
+  /** The new games in the library. */
+  ids: number[];
+  downloaded: number;
+  bytes: number;
+  errors: string[];
+  stopped: boolean;
+}
+
 /** lib.rs: OldTracks */
 export type OldTracks = "keep" | "move" | "delete";
 

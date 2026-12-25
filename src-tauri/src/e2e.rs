@@ -992,3 +992,138 @@ async fn playstation_ccd_is_converted_before_it_is_sent() {
     let files = c.card.files();
     assert!(files.contains(&"roms/PlayStation/Demo_mixed/Demo_mixed.bin".to_string()) && !files.iter().any(|f| f.ends_with(".ccd")), "{files:?}");
 }
+
+fn only(r: &OnlyThere) -> Vec<(&str, &str)> {
+    r.games.iter().map(|g| (g.system.as_str(), g.file_name.as_str())).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn downloads_games_that_are_only_on_the_console() {
+    let mut picture = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(4, 4).write_to(&mut picture, image::ImageFormat::Png).unwrap();
+    let picture = picture.into_inner();
+    for kind in [Kind::TortOs, Kind::Companion] {
+        let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(kind));
+        lib.put("roms/snes/Chrono (USA).sfc", "rom");
+        lib.put("roms/snes/Metroid (USA).sfc", "rom");
+        lib.put("roms/psx/Known/Known.cue", "FILE \"Track 1.bin\" BINARY\n");
+        lib.put("roms/psx/Known/Track 1.bin", "x");
+        scan(&t, &lib).await;
+        let before = lib.files();
+
+        c.put("roms/SNES/Chrono (USA).sfc", "rom");
+        c.put("roms/SNES/Metroid (Japan).sfc", "other region");
+        c.put("roms/SNES/F-Zero.sfc", "fast");
+        c.put("roms/SNES/F-Zero.txt", "notes");
+        c.put("roms/SNES/.media/F-Zero.png", &picture);
+        c.put("roms/PlayStation/Known/Known.cue", "FILE \"Track 1.bin\" BINARY\n");
+        c.put("roms/PlayStation/Known/Track 1.bin", "x");
+        // Same track names as the game above, a playlist, and sheets in a folder below it.
+        c.put("roms/PlayStation/Epic/Epic.m3u", "discs/Epic 1.cue\r\ndiscs/Epic 2.cue\r\n");
+        for d in ["1", "2"] {
+            c.put(&format!("roms/PlayStation/Epic/discs/Epic {d}.cue"), format!("FILE \"Track {d}.bin\" BINARY\n"));
+            c.put(&format!("roms/PlayStation/Epic/discs/Track {d}.bin"), format!("disc {d}"));
+        }
+        c.put("roms/PlayStation/.media/Epic.png", &picture);
+        // Discs without a playlist.
+        for d in ["1", "2"] {
+            c.put(&format!("roms/Saturn/Zero (Disc {d}).chd"), format!("zero {d}"));
+        }
+        c.put("roms/Saturn/Half.cue", "FILE \"Half.bin\" BINARY\n");
+        c.put("roms/Ports/tool.sfc", "not a system");
+        let there = c.card.files();
+        let dev = connect(&t, &c, "Brick").await;
+
+        let r = console_only(t.state()).await.unwrap();
+        assert_eq!(only(&r), [("PlayStation", "Epic.m3u"), ("SNES", "F-Zero.sfc"), ("SNES", "Metroid (Japan).sfc"), ("Saturn", "Half.cue"), ("Saturn", "Zero.m3u")], "{r:?}");
+        let by = |n: &str| r.games.iter().find(|g| g.file_name == n).unwrap();
+        assert_eq!((by("Epic.m3u").discs, by("Epic.m3u").files.len(), by("Zero.m3u").size), (2, 5, 12));
+        assert_eq!(by("Metroid (Japan).sfc").like.as_deref(), Some("Metroid (USA).sfc"));
+        assert_eq!(by("F-Zero.sfc").like, None);
+        assert_eq!(by("Half.cue").lacks.as_deref(), Some("Saturn/Half.bin"));
+        assert_eq!(r.places.len(), 2);
+        assert_eq!(Path::new(&r.places["PlayStation"].path), lib.path().join("roms/psx"));
+        assert_eq!((r.roots.len(), r.problems.len()), (1, 0));
+
+        let root = lib.path().to_string_lossy().to_string();
+        let want: Vec<String> = ["Epic.m3u", "F-Zero.sfc", "Zero.m3u"].iter().map(|n| by(n).path.clone()).collect();
+        let d = download_from_console(t.handle(), t.state(), want.clone(), root.clone()).await.unwrap();
+        assert_eq!((d.downloaded, d.errors.len(), d.ids.len(), d.stopped), (3, 0, 3, false), "{d:?}");
+        let mut now = lib.files();
+        now.retain(|f| !before.contains(f));
+        assert_eq!(now, ["Saturn/Zero (Disc 1).chd", "Saturn/Zero (Disc 2).chd", "Saturn/Zero.m3u", "roms/psx/Epic/Epic.m3u",
+            "roms/psx/Epic/discs/Epic 1.cue", "roms/psx/Epic/discs/Epic 2.cue", "roms/psx/Epic/discs/Track 1.bin", "roms/psx/Epic/discs/Track 2.bin", "roms/snes/F-Zero.sfc"]);
+        assert_eq!(lib.read("roms/psx/Epic/discs/Track 2.bin"), b"disc 2");
+        assert_eq!((c.card.files(), c.changes()), (there, 0), "nothing changes on the console");
+        for n in ["Epic.m3u", "F-Zero.sfc", "Zero.m3u"] {
+            assert_eq!(t.game(n).devices, [dev], "{n}");
+        }
+        assert_eq!(t.game("Zero.m3u").discs, 2);
+        for n in ["Epic.m3u", "F-Zero.sfc"] {
+            assert!(t.game(n).cover.is_some_and(|p| std::fs::read(p).unwrap() == picture), "{n}");
+        }
+        assert_eq!(only(&console_only(t.state()).await.unwrap()), [("SNES", "Metroid (Japan).sfc"), ("Saturn", "Half.cue")]);
+        let old = download_from_console(t.handle(), t.state(), want, root).await;
+        assert!(old.err().unwrap().contains("out of date"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_game_deleted_from_the_pc_comes_back_to_its_place() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
+    let file = lib.put("roms/snes/RPG/Chrono.sfc", "rom");
+    lib.put("roms/snes/Other.sfc", "rom");
+    scan(&t, &lib).await;
+    let id = t.game("Chrono.sfc").id;
+    update_game(t.state(), id, serde_json::from_str(r#"{"rating":5}"#).unwrap()).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    c.put("roms/SNES/Chrono.sfc", "rom");
+    connect(&t, &c, "Brick").await;
+    // With and without a scan in between.
+    for scanned in [false, true] {
+        if scanned {
+            std::fs::remove_file(&file).unwrap();
+            scan(&t, &lib).await;
+        }
+        let r = console_only(t.state()).await.unwrap();
+        assert_eq!(only(&r), [("SNES", "Chrono.sfc")]);
+        let d = download_from_console(t.handle(), t.state(), vec!["SNES/Chrono.sfc".into()], lib.path().to_string_lossy().to_string()).await.unwrap();
+        assert_eq!(d.ids, [id], "{d:?}");
+        assert!(file.is_file());
+        let g = t.game("Chrono.sfc");
+        assert_eq!((g.rating, g.missing), (5, false));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_download_leaves_nothing_behind() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
+    lib.put("snes/Zelda (USA).sfc", "rom");
+    scan(&t, &lib).await;
+    c.put("roms/PlayStation/Epic/Epic.cue", "FILE \"Epic 1.bin\" BINARY\nFILE \"Epic 2.bin\" BINARY\n");
+    c.put("roms/PlayStation/Epic/Epic 1.bin", "1");
+    c.put("roms/PlayStation/Epic/Epic 2.bin", "2");
+    c.put("roms/SNES/Aladdin.sfc", "from the console");
+    connect(&t, &c, "Brick").await;
+    let root = lib.path().to_string_lossy().to_string();
+    let all = || vec!["PlayStation/Epic/Epic.cue".to_string(), "SNES/Aladdin.sfc".to_string()];
+    console_only(t.state()).await.unwrap();
+
+    // A file that appeared since is not written over, and the other game still comes.
+    std::fs::remove_file(c.card.path().join("roms/PlayStation/Epic/Epic 2.bin")).unwrap();
+    lib.put("snes/Aladdin.sfc", "mine");
+    let before = lib.files();
+    let d = download_from_console(t.handle(), t.state(), all(), root.clone()).await.unwrap();
+    assert_eq!((d.downloaded, d.errors.len()), (0, 2), "{d:?}");
+    assert!(d.errors[0].contains("not found") && d.errors[1].contains("another file with this name"), "{d:?}");
+    assert_eq!(lib.files(), before);
+    assert!(!lib.path().join("PlayStation").exists());
+    assert_eq!(lib.read("snes/Aladdin.sfc"), b"mine");
+
+    // The console goes away: one clear reason, not one for every game.
+    c.reopened.store(true, Ordering::Relaxed);
+    let d = download_from_console(t.handle(), t.state(), all(), root.clone()).await.unwrap();
+    assert_eq!(d.errors.len(), 2);
+    assert!(d.errors[1].contains("1 more not downloaded: the console has a new PIN"), "{d:?}");
+    assert!(download_from_console(t.handle(), t.state(), all(), "elsewhere".into()).await.is_err());
+}

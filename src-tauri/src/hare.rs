@@ -8,7 +8,7 @@ use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::header::{CONTENT_LENGTH, COOKIE, SET_COOKIE};
 use serde::Deserialize;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -275,6 +275,46 @@ impl Session {
         match self.get_api("apps", "").await? {
             None => Ok(None),
             Some(b) => serde_json::from_slice(&b).map(Some).map_err(|e| e.to_string()),
+        }
+    }
+
+    /// Downloads a file, reporting every piece. The local file is only complete if this is Ok.
+    pub async fn get_file(&self, remote: &str, local: &Path, stop: &AtomicBool, mut progress: impl FnMut(u64)) -> Result<(), String> {
+        let (start, mut got) = (Instant::now(), 0u64);
+        let r = self.get_stream(remote, local, stop, &mut got, &mut progress).await;
+        let (mb, secs) = (got as f64 / 1048576.0, start.elapsed().as_secs_f64());
+        match &r {
+            Ok(()) => log!("received {remote}: {mb:.1} MB in {secs:.0} s, {:.1} MB/s", mb / secs.max(0.001)),
+            Err(e) => log!("NOT received after {mb:.1} MB and {secs:.0} s: {e}"),
+        }
+        r
+    }
+
+    async fn get_stream(&self, remote: &str, local: &Path, stop: &AtomicBool, got: &mut u64, progress: &mut impl FnMut(u64)) -> Result<(), String> {
+        use tokio::io::AsyncWriteExt;
+        let silent = |got: u64| format!("Download {remote}: the console stopped answering after {} MB. Check its Wi-Fi and that it is awake.", got >> 20);
+        let request = self.client.get(self.url("file", remote)).header(COOKIE, &self.cookie).send();
+        let resp = tokio::time::timeout(STALL, request).await.map_err(|_| silent(0))?.map_err(|e| format!("Download {remote}: {}", why(&e)))?;
+        if !resp.status().is_success() {
+            return Err(status_err(&format!("Download {remote}"), resp.status()));
+        }
+        let total = resp.content_length();
+        let here = |e: std::io::Error| format!("{}: {e}", local.display());
+        let mut file = tokio::fs::File::create(local).await.map_err(here)?;
+        let mut body = resp.bytes_stream();
+        while let Some(chunk) = tokio::time::timeout(STALL, body.next()).await.map_err(|_| silent(*got))? {
+            if stop.load(Ordering::Relaxed) {
+                return Err("Stopped".into());
+            }
+            let chunk = chunk.map_err(|e| format!("Download {remote}: the connection broke after {} MB ({})", *got >> 20, why(&e)))?;
+            file.write_all(&chunk).await.map_err(here)?;
+            *got += chunk.len() as u64;
+            progress(chunk.len() as u64);
+        }
+        file.flush().await.map_err(here)?;
+        match total {
+            Some(t) if t != *got => Err(format!("Download {remote}: only {got} of {t} bytes came")),
+            _ => Ok(()),
         }
     }
 
