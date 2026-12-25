@@ -336,8 +336,8 @@ const NOT_GAMES: [&str; 19] = [
 ];
 
 /// Files in a system's folder on the console and in the folders inside it, as ("Game/", "Game.cue").
-/// Games copied by hand often have a folder of their own. `seen` gets the number of files after each folder.
-async fn games_in(s: &hare::Session, folder: &str, mut seen: impl FnMut(usize)) -> Res<Vec<(String, String)>> {
+/// Games copied by hand often have a folder of their own.
+async fn games_in(s: &hare::Session, folder: &str) -> Res<Vec<(String, String)>> {
     let mut out = Vec::new();
     let mut dirs = vec![String::new()];
     while let Some(dir) = dirs.pop() {
@@ -353,7 +353,6 @@ async fn games_in(s: &hare::Session, folder: &str, mut seen: impl FnMut(usize)) 
                 dirs.push(format!("{}/", e.name));
             }
         }
-        seen(out.len());
     }
     Ok(out)
 }
@@ -370,14 +369,13 @@ async fn console_refresh<R: Runtime>(app: AppHandle<R>, state: State<'_, AppStat
     }
     let mut r = OnConsole::default();
     let mut there: Vec<i64> = Vec::new();
-    let (total, mut seen) = (games.len(), 0);
-    for (done, (folder, games)) in games.iter().enumerate() {
-        let tell = |files| {
-            let _ = app.emit("console-progress", pull::LookedAt { step: pull::Step::Library, done, total, folder: folder.clone(), files });
-        };
-        tell(seen);
-        let mut files = games_in(&s, folder, |n| tell(seen + n)).await?;
-        seen += files.len();
+    let changes = forget_card(&state);
+    let card = pull::Card::look(&s, |at| {
+        let _ = app.emit("console-progress", at);
+    })
+    .await?;
+    for (folder, games) in &games {
+        let mut files = card.games_in(folder)?;
         // Playlists first: the discs they list are not games of their own.
         files.sort_by_key(|(dir, f)| (!dir.is_empty(), !f.to_lowercase().ends_with(".m3u")));
         let parts_of = |g: &db::Game| -> Vec<String> {
@@ -438,6 +436,7 @@ async fn console_refresh<R: Runtime>(app: AppHandle<R>, state: State<'_, AppStat
     }
     tx.commit().map_err(err)?;
     log!("on the console: {} library games; incomplete: {:?}; discs without a playlist: {:?}; not in the library: {:?}", r.found, r.incomplete, r.loose, r.unknown);
+    keep_card(&state, changes, device, card);
     Ok(r)
 }
 
@@ -637,7 +636,7 @@ async fn place_for(s: &hare::Session, folder: &str, g: &db::Game, files: usize, 
     if top.contains(&g.file_name) {
         return Ok(String::new());
     }
-    let there = if g.devices.is_empty() { None } else { games_in(s, folder, |_| ()).await?.into_iter().find(|(_, f)| *f == g.file_name) };
+    let there = if g.devices.is_empty() { None } else { games_in(s, folder).await?.into_iter().find(|(_, f)| *f == g.file_name) };
     Ok(there.map_or(format!("{own}/"), |(dir, _)| dir))
 }
 
@@ -724,7 +723,7 @@ struct OnlyThere {
     problems: Vec<String>,
 }
 
-/// What was on the card of a console when `console_only` looked, so that opening the list does not take a new look.
+/// What was on the card of a console at the last look, so that opening the list does not take a new look.
 #[derive(Default)]
 struct LastLook {
     card: Option<(i64, pull::Card)>,
@@ -748,10 +747,19 @@ impl Drop for CardChanges<'_> {
     }
 }
 
-fn forget_card(state: &AppState) {
+fn forget_card(state: &AppState) -> u64 {
     let mut last = state.last_look.lock().unwrap();
     last.card = None;
     last.changes += 1;
+    last.changes
+}
+
+/// `changes` as it was when the look began.
+fn keep_card(state: &AppState, changes: u64, device: i64, card: pull::Card) {
+    let mut last = state.last_look.lock().unwrap();
+    if last.changes == changes {
+        last.card = Some((device, card));
+    }
 }
 
 /// A folder just chosen for new systems.
@@ -766,14 +774,11 @@ fn library(state: &AppState) -> Res<pull::Library> {
     Ok(pull::Library { roots, games: db::list_games(&conn).map_err(err)? })
 }
 
-/// Games on the connected console that this PC does not have. Looks at the console itself if `fresh`,
-/// or if it did not since something changed there.
+/// Games on the connected console that this PC does not have. Looks at the console itself only
+/// if that was not done since something changed there; `console_refresh` always does.
 #[tauri::command]
-async fn console_only<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, fresh: bool) -> Res<OnlyThere> {
+async fn console_only<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> Res<OnlyThere> {
     let (device, s) = session(&state).await?;
-    if fresh {
-        forget_card(&state);
-    }
     let (card, changes) = {
         let last = state.last_look.lock().unwrap();
         (last.card.clone().filter(|(d, _)| *d == device).map(|(_, c)| c), last.changes)
@@ -783,12 +788,7 @@ async fn console_only<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     })
     .await?;
     let problems = card.problems.clone();
-    {
-        let mut last = state.last_look.lock().unwrap();
-        if last.changes == changes {
-            last.card = Some((device, card));
-        }
-    }
+    keep_card(&state, changes, device, card);
     log!("only on the console: {} games; not looked at: {problems:?}", games.len());
     let lib = library(&state)?;
     let systems: std::collections::HashSet<&String> = games.iter().map(|g| &g.system).collect();
@@ -1017,7 +1017,7 @@ async fn remove_from_console(state: State<'_, AppState>, ids: Vec<i64>) -> Res<R
         let main = PathBuf::from(&g.path);
         let base_dir = main.parent().map(Path::to_path_buf).unwrap_or_default();
         // The playlist/cue goes first, so the shelf never lists a game whose tracks are half gone.
-        let files = match games_in(&s, &folder, |_| ()).await {
+        let files = match games_in(&s, &folder).await {
             Ok(f) => f,
             Err(e) => {
                 res.errors.push(format!("{}: {e}", g.title));
@@ -1900,7 +1900,7 @@ async fn prepare_transfer(state: &State<'_, AppState>, s: &hare::Session, device
         return Ok(Transfer { plan, game: g, same_console, current });
     }
 
-    let roms: Vec<String> = games_in(s, &system, |_| ()).await?.into_iter().map(|(_, f)| f).collect();
+    let roms: Vec<String> = games_in(s, &system).await?.into_iter().map(|(_, f)| f).collect();
     let found = transfer::find_rom(&roms, &g.file_name).map(String::from);
     let rom = found.clone().unwrap_or_else(|| g.file_name.clone());
     // Saves made before the discs became one game, unless this console still has the discs by themselves.

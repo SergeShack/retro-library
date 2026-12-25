@@ -28,7 +28,7 @@ export function showOnlyThere(n: number | null): void {
 /** What to say about them after connecting. Empty if there are none. */
 export async function countOnlyThere(): Promise<string> {
   const con = state.console;
-  const { games } = await invoke("console_only", { fresh: true });
+  const { games } = await invoke("console_only");
   if (state.console !== con) return "";
   const whole = games.filter((g) => !g.lacks);
   showOnlyThere(whole.length);
@@ -40,7 +40,7 @@ export async function openOnlyThere(): Promise<void> {
   const con = state.console;
   if (!con) return;
   if (!state.roots.length && !(await addRoot())) return;
-  const r = await call("console_only", { fresh: false });
+  const r = await call("console_only");
   if (state.console !== con) return;
   showOnlyThere(r.games.filter((g) => !g.lacks).length);
   if (!r.games.length) {
@@ -155,6 +155,6 @@ async function download(paths: string[], root: string, withSaves: boolean): Prom
 
 on("download-progress", (p) => {
   const pct = p.total ? Math.round((p.sent / p.total) * 100) : 100;
-  hud.set({ done: pct, total: 100, text: `${p.count > 1 ? `[${p.index + 1}/${p.count}] ` : ""}${p.title}`, sub: `${p.file} — ${fmtSize(p.sent)} of ${fmtSize(p.total)}` });
+  hud.set({ done: pct, total: 100, exact: [p.sent, p.total], text: `${p.count > 1 ? `[${p.index + 1}/${p.count}] ` : ""}${p.title}`, sub: `${p.file} — ${fmtSize(p.sent)} of ${fmtSize(p.total)}` });
   hud.count(pct + "%");
 });

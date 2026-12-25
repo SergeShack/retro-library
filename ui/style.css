@@ -227,6 +227,9 @@ code { background: #0a0c0e; padding: 1px 5px; border-radius: 3px; color: var(--a
 .progress-text { font-size: 13px; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bar { height: 10px; background: #0a0c0e; border-radius: 2px; overflow: hidden; box-shadow: inset 0 2px 3px #000; }
 #c-progress { margin-top: 12px; }
+#c-progress .progress-head { display: flex; gap: 10px; font-size: 13px; }
+#c-progress .progress-text { flex: 1; min-width: 0; }
+#c-progress .progress-eta { color: #aab1ba; white-space: nowrap; }
 #only-root-wrap:not([hidden]) { display: grid; grid-template-columns: 1fr auto; gap: 0 8px; align-items: end; }
 #only-root-wrap .hint { grid-column: 1 / -1; margin-bottom: 0; }
 .fill { height: 100%; width: 0; background: repeating-linear-gradient(90deg, var(--accent) 0 8px, #b97900 8px 10px); box-shadow: 0 0 8px var(--accent); transition: width .2s; }
@@ -324,7 +327,8 @@ button.danger:hover:not(:disabled) { color: #ffb4a3; }
 @keyframes hud-in { from { transform: translate(-50%, 140%); } }
 .hud-head { display: flex; align-items: center; gap: 10px; padding: 0 6px 8px; }
 .hud-title { font: 14px var(--title); letter-spacing: 3px; text-transform: uppercase; color: var(--accent); text-shadow: 0 1px 0 #000, 0 0 8px #ffb21e55; }
-.hud-count { margin-left: auto; font: 600 15px "Chakra Petch", monospace; font-variant-numeric: tabular-nums; letter-spacing: 1px;
+.hud-eta { margin-left: auto; font-size: 12px; color: #aab1ba; white-space: nowrap; }
+.hud-count { font: 600 15px "Chakra Petch", monospace; font-variant-numeric: tabular-nums; letter-spacing: 1px;
   color: var(--ok); background: #050607; padding: 1px 9px; border-radius: 3px; border: 1px solid #000;
   box-shadow: inset 0 2px 4px #000, 0 1px 0 #ffffff1c; text-shadow: 0 0 6px #5ee08a; min-width: 70px; text-align: right; }
 .hud-count:empty { visibility: hidden; }

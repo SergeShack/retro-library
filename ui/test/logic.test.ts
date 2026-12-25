@@ -1,6 +1,7 @@
 // Logic that needs no page.
 import { mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import { beforeEach, describe, expect, it } from "vitest";
+import { Eta, fmtLeft } from "../src/eta";
 import { call, coverSrc, invoke, saveShotSrc } from "../src/api";
 import { levelsFilter } from "../src/covers";
 import { fmtDuration, fmtSize } from "../src/format";
@@ -128,4 +129,31 @@ it.each([
   ["io.github.sergeshack.descent2ds", null], ["io.github.kyannon.gbads", null], ["com.retroarchive", null],
 ])("knows what is not a game: %s", (pkg, kind) => {
   expect(notAGame(pkg)).toBe(kind);
+});
+
+describe("time left", () => {
+  it("comes from the speed of late, and only when that says something", () => {
+    const eta = new Eta();
+    expect(eta.left(0, 100, 0)).toBe("");
+    expect(eta.left(2, 100, 2_000)).toBe("");
+    expect(eta.left(4, 100, 4_000)).toBe("about 2 min left");
+    // Ten times faster from here on: the slow start is forgotten.
+    for (let s = 5; s <= 8; s++) eta.left(4 + (s - 4) * 10, 1000, s * 1000);
+    for (let s = 9; s <= 45; s++) eta.left(44 + (s - 8) * 10, 1000, s * 1000);
+    expect(eta.left(424, 1000, 46_000)).toBe("about 1 min left");
+    expect(eta.left(1000, 1000, 100_000)).toBe("");
+    // Something else begins.
+    expect(eta.left(0, 50, 101_000)).toBe("");
+  });
+
+  it("says nothing while nothing moves", () => {
+    const eta = new Eta();
+    eta.left(5, 10, 0);
+    expect(eta.left(5, 10, 60_000)).toBe("");
+  });
+
+  it("is rounded", () => {
+    expect([1_000, 21_000, 58_000, 150_000, 3_700_000, 9_000_000].map(fmtLeft)).toEqual(
+      ["about 5 s left", "about 25 s left", "about 1 min left", "about 3 min left", "about 1 h left", "about 2 h 30 min left"]);
+  });
 });

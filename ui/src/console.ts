@@ -1,6 +1,7 @@
 // The network console dialog, and adding the Android games installed on a handheld.
 import { call, consoleCalls, invoke, on } from "./api";
 import { $, el, onBusyClick, onEnter } from "./dom";
+import { Eta } from "./eta";
 import { notAGame } from "./emulators";
 import { countOnlyThere, openOnlyThere, showOnlyThere } from "./pull";
 import { reload, render } from "./render";
@@ -162,6 +163,7 @@ function describe(r: OnConsole, only?: string): string {
 
 // ---------- how far the look at its card is ----------
 let looks = 0;
+const eta = new Eta();
 
 /** Shows the progress line while `fn` looks at the console's card. A second look would only slow down the first. */
 async function look(fn: () => Promise<void>): Promise<void> {
@@ -169,23 +171,24 @@ async function look(fn: () => Promise<void>): Promise<void> {
     $("#c-progress").hidden = !looks;
     for (const b of ["#c-refresh", "#c-only"]) $<HTMLButtonElement>(b).disabled = looks > 0;
   };
-  if (!looks++) drawProgress(null);
+  if (!looks++) { eta.reset(); drawProgress(null); }
   show();
   try { await fn(); } finally { looks--; show(); }
 }
 
 function drawProgress(p: ConsoleProgress | null): void {
-  const steps = { library: "Your games", only: "Games only here", sheets: "Discs only here" };
-  const files = p?.files && p.step !== "sheets" ? ` · ${p.files} file${p.files === 1 ? "" : "s"}` : "";
+  const steps = { folders: "Looking at", sheets: "Reading discs" };
+  const at = p?.total ? `, ${p.done + 1} of ${p.total}` : "";
   $("#c-progress .progress-text").textContent = p
-    ? `${steps[p.step]}: ${sysByFolder(p.folder)?.name ?? p.folder}, ${p.done + 1} of ${p.total}${files}` : "Asking the console…";
+    ? `${steps[p.step]}: ${sysByFolder(p.folder)?.name ?? p.folder}${at}` : "Asking the console…";
+  $("#c-progress .progress-eta").textContent = p?.total ? eta.left(p.done, p.total) : "";
   $("#c-progress .fill").style.width = `${p?.total ? Math.round((p.done / p.total) * 100) : 0}%`;
 }
 
 async function refreshGames(quiet = false): Promise<void> {
   const r = await call("console_refresh");
   await reload();
-  // The marks are right already; this takes longer on a full card.
+  // The marks are right already; the discs of the other games take longer.
   let only: string | undefined;
   try { only = await countOnlyThere(); } catch (e) { if (!quiet) throw e; }
   toast(describe(r, only));

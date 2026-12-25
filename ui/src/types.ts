@@ -273,9 +273,8 @@ export interface UploadProgress {
 
 /** pull.rs: LookedAt */
 export interface ConsoleProgress {
-  /** Folders for games of the library, folders for games that are only there, or the sheets of those. */
-  step: "library" | "only" | "sheets";
-  /** Systems' folders or sheets that are done, and all of them. */
+  step: "folders" | "sheets";
+  /** Folders or sheets that are done, and all of them. The total is 0 while the systems' own folders are looked at: they tell how many more there are. */
   done: number;
   total: number;
   /** The system's folder being looked at. */

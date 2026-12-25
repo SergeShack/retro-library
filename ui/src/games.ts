@@ -195,7 +195,7 @@ export async function sendGames(selected: number[]): Promise<void> {
 on("upload-progress", (p) => {
   const pct = p.total ? Math.round((p.sent / p.total) * 100) : 100;
   const prefix = p.count > 1 ? `[${p.index + 1}/${p.count}] ` : "";
-  hud.set({ done: pct, total: 100, text: `${prefix}${p.title}`, sub: `${p.file} — ${fmtSize(p.sent)} of ${fmtSize(p.total)}` });
+  hud.set({ done: pct, total: 100, exact: [p.sent, p.total], text: `${prefix}${p.title}`, sub: `${p.file} — ${fmtSize(p.sent)} of ${fmtSize(p.total)}` });
   hud.count(pct + "%");
 });
 

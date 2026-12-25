@@ -2,7 +2,7 @@
 //! Copying them is done in lib.rs.
 
 use crate::{db, hare, playlists, saves, scan, systems};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -45,11 +45,8 @@ pub struct Found {
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Step {
-    /// Folders, for the games of the library.
-    Library,
-    /// Folders, for games that are only there.
-    Only,
-    /// Sheets and playlists of those games.
+    Folders,
+    /// Sheets and playlists of the games that are only there.
     Sheets,
 }
 
@@ -57,7 +54,8 @@ pub enum Step {
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct LookedAt {
     pub step: Step,
-    /// Systems' folders or sheets that are done, and all of them.
+    /// Folders or sheets that are done, and all of them. The total is 0 while the systems' own folders are looked at:
+    /// they tell how many more there are.
     pub done: usize,
     pub total: usize,
     /// The system's folder being looked at.
@@ -149,26 +147,30 @@ fn ext(path: &str) -> String {
     base_name(path).rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default()
 }
 
-/// Every file of the systems' folders on the console, and what could not be read.
-async fn walk(s: &hare::Session, seen: &impl Fn(LookedAt)) -> Res<(Vec<RemoteFile>, Vec<String>)> {
-    let (mut out, mut problems) = (Vec::new(), Vec::new());
-    let mut dirs: Vec<(String, usize)> = s
+/// Every file of the systems' folders on the console.
+async fn walk(s: &hare::Session, seen: &impl Fn(LookedAt)) -> Res<Card> {
+    let mut card = Card { files: Vec::new(), problems: Vec::new(), unread: Vec::new(), sheets: HashMap::new() };
+    // The systems' own folders come first: after them it is known about how much there is to do.
+    let mut dirs: VecDeque<(String, usize)> = s
         .list("roms")
         .await?
         .into_iter()
         .filter(|e| e.dir && safe(&e.name) && systems::by_dir_name(&e.name).is_some())
         .map(|e| (e.name, 0))
         .collect();
-    let total = dirs.len();
-    // Taken from the end, so a system is done with all its folders before the next one begins.
-    while let Some((dir, depth)) = dirs.pop() {
-        let done = total - 1 - dirs.iter().filter(|(_, depth)| *depth == 0).count();
-        seen(LookedAt { step: Step::Only, done, total, folder: dir.split('/').next().unwrap_or(&dir).into(), files: out.len() });
+    let mut done = 0;
+    while let Some((dir, depth)) = dirs.pop_front() {
+        let total = if depth == 0 { 0 } else { done + 1 + dirs.len() };
+        seen(LookedAt { step: Step::Folders, done, total, folder: dir.split('/').next().unwrap_or(&dir).into(), files: card.files.len() });
+        done += usize::from(depth > 0);
         let entries = match s.list(&format!("roms/{dir}")).await {
             Ok(l) => l,
             // Gone since, or more files than TortOS can list. If the console itself is gone, so are the rest.
             Err(e) if s.check().await == hare::Health::Ok => {
-                problems.push(format!("{dir}: {e}"));
+                card.problems.push(format!("{dir}: {e}"));
+                if !e.contains("not found") {
+                    card.unread.push((dir, e));
+                }
                 continue;
             }
             Err(e) => return Err(e),
@@ -176,15 +178,36 @@ async fn walk(s: &hare::Session, seen: &impl Fn(LookedAt)) -> Res<(Vec<RemoteFil
         for e in entries.into_iter().filter(|e| !e.name.starts_with('.')) {
             let path = format!("{dir}/{}", e.name);
             if !safe(&e.name) {
-                problems.push(format!("{path}: this name cannot be used on the PC"));
+                card.problems.push(format!("{path}: this name cannot be used on the PC"));
             } else if !e.dir {
-                out.push(RemoteFile { path, size: e.size });
+                card.files.push(RemoteFile { path, size: e.size });
             } else if depth < DEPTH {
-                dirs.push((path, depth + 1));
+                dirs.push_back((path, depth + 1));
             }
         }
     }
-    Ok((out, problems))
+    Ok(card)
+}
+
+impl Card {
+    pub async fn look(s: &hare::Session, seen: impl Fn(LookedAt)) -> Res<Card> {
+        walk(s, &seen).await
+    }
+
+    /// Files in a system's folder and in the folders inside it, as ("Game/", "Game.cue"). An error if some
+    /// could not be read: then nobody knows which games are not there.
+    pub fn games_in(&self, folder: &str) -> Res<Vec<(String, String)>> {
+        let inside = |p: &str| p == folder || p.strip_prefix(folder).is_some_and(|r| r.starts_with('/') && r.matches('/').count() == 1);
+        if let Some((_, e)) = self.unread.iter().find(|(d, _)| inside(d)) {
+            return Err(e.clone());
+        }
+        let split = |f: &RemoteFile| {
+            let rel = f.path.strip_prefix(folder)?.strip_prefix('/')?;
+            let (dir, name) = rel.split_at(rel.rfind('/').map_or(0, |i| i + 1));
+            (dir.matches('/').count() < 2).then(|| (dir.to_string(), name.to_string()))
+        };
+        Ok(self.files.iter().filter_map(split).collect())
+    }
 }
 
 /// Leaves out the games the PC has, with their tracks and discs.
@@ -293,6 +316,8 @@ pub struct Card {
     files: Vec<RemoteFile>,
     /// What could not be read.
     pub problems: Vec<String>,
+    /// Folders that are there but did not open, and why.
+    unread: Vec<(String, String)>,
     /// Text of the sheets and playlists that were needed so far.
     sheets: HashMap<String, Vec<u8>>,
 }
@@ -302,10 +327,7 @@ pub struct Card {
 pub async fn look(s: &hare::Session, lib: Library, card: Option<Card>, seen: impl Fn(LookedAt)) -> Res<(Vec<Found>, Card)> {
     let mut card = match card {
         Some(c) => c,
-        None => {
-            let (files, problems) = walk(s, &seen).await?;
-            Card { files, problems, sheets: HashMap::new() }
-        }
+        None => walk(s, &seen).await?,
     };
     let all = card.files.clone();
     let (files, lib) = tauri::async_runtime::spawn_blocking(move || (without_known(all, &lib), lib)).await.map_err(|e| e.to_string())?;

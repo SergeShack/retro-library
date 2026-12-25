@@ -380,7 +380,6 @@ describe("games only on the console", () => {
     expect($("#toasts").textContent).toContain("3 games only on this console");
     expect($("#c-only").textContent).toBe("Games only on this console (3)…");
     await click("#c-only");
-    expect(app.sent("console_only")).toEqual([{ fresh: true }, { fresh: false }]);
     expect($<HTMLDialogElement>("#only-dlg").open).toBe(true);
     expect(boxes().map((b) => [b.checked, b.disabled])).toEqual([[true, false], [false, false], [true, false], [false, true]]);
     expect(texts("#only-list .only-note")).toEqual(['Looks like "Zelda.sfc", which is in the library', "Not complete, the console has no SNES/Half.bin"]);
@@ -697,11 +696,11 @@ describe("connection to the console", () => {
     const busy = () => [$("#c-progress").hidden, $<HTMLButtonElement>("#c-refresh").disabled, $<HTMLButtonElement>("#c-only").disabled];
     expect(busy()).toEqual([false, true, true]);
     expect(line()).toBe("Asking the console…");
-    await emit("console-progress", { step: "library", done: 1, total: 4, folder: "SNES", files: 12 });
-    expect(line()).toBe("Your games: SNES, 2 of 4 · 12 files");
+    await emit("console-progress", { step: "folders", done: 1, total: 4, folder: "SNES", files: 12 });
+    expect(line()).toBe("Looking at: SNES, 2 of 4");
     expect($("#c-progress .fill").style.width).toBe("25%");
     await emit("console-progress", { step: "sheets", done: 0, total: 9, folder: "SNES", files: 30 });
-    expect(line()).toBe("Discs only here: SNES, 1 of 9");
+    expect(line()).toBe("Reading discs: SNES, 1 of 9");
     finish(); await settle();
     expect(busy()).toEqual([true, false, false]);
     // And again by hand.

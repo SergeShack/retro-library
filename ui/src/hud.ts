@@ -1,5 +1,6 @@
 // The LED progress panel in the corner. It never blocks clicks.
 import { $, el } from "./dom";
+import { Eta } from "./eta";
 
 const LEDS = 36;
 
@@ -7,6 +8,8 @@ interface HudUpdate {
   done?: number;
   /** 0 = unknown: the LEDs sweep. */
   total?: number;
+  /** [done, total] in finer steps than the LEDs, for the time left. */
+  exact?: [number, number];
   text?: string;
   sub?: string;
 }
@@ -15,6 +18,7 @@ class Hud {
   private readonly box = $("#progress");
   private readonly leds = Array.from({ length: LEDS }, () => el("i"));
   private timer: number | undefined;
+  private readonly eta = new Eta();
 
   constructor() { this.part("leds").append(...this.leds); }
 
@@ -31,14 +35,17 @@ class Hud {
     stop.hidden = !opts.cancel;
     stop.disabled = false;
     stop.onclick = () => { stop.disabled = true; return opts.cancel?.(); };
+    this.eta.reset();
     this.set({ text: opts.text ?? "", sub: "", done: 0, total: 0 });
   }
 
-  set({ done, total = 0, text, sub }: HudUpdate): void {
+  set({ done, total = 0, exact, text, sub }: HudUpdate): void {
     if (text !== undefined) this.part("hud-text").textContent = text;
     if (sub !== undefined) this.part("hud-sub").textContent = sub;
     if (done === undefined) return;
     const pad = (n: number) => String(n).padStart(String(total || n).length, "0");
+    const [d, t] = exact ?? [done, total];
+    this.part("hud-eta").textContent = t ? this.eta.left(d, t) : "";
     this.count(total ? `${pad(done)}/${total}` : done ? String(done) : "");
     this.box.classList.toggle("sweep", !total);
     const lit = total ? Math.round((Math.min(done, total) / total) * LEDS) : 0;
@@ -57,6 +64,7 @@ class Hud {
     this.box.classList.remove("sweep");
     this.box.classList.add("complete");
     this.part("hud-stop").hidden = true;
+    this.part("hud-eta").textContent = "";
     this.part("hud-title").textContent = "Complete";
     if (text) this.part("hud-text").textContent = text;
     if (sub !== undefined) this.part("hud-sub").textContent = sub;
