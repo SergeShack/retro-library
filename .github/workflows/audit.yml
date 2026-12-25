@@ -35,7 +35,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      # The Gradle that comes with the runner is too new for the Android plugin used here.
+      # The Gradle and the Java that the runner uses by default are too new for the Android plugin used here.
       - name: Gradle
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
@@ -43,5 +43,6 @@ jobs:
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
       - name: Android
         run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64"
           (cd android && "$RUNNER_TEMP/gradle-8.10.2/bin/gradle" --no-daemon -q buildEnvironment :app:buildEnvironment :app:dependencies) > "$RUNNER_TEMP/deps.txt"
           python3 tools/audit_android.py "$RUNNER_TEMP/deps.txt"
