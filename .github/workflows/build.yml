@@ -146,6 +146,8 @@ jobs:
             mkdir -p ~/.android
             base64 -di <<< "$KEYSTORE" > ~/.android/debug.keystore
             echo "SIGNED=1" >> "$GITHUB_ENV"
+            # Otherwise the Android plugin looks in XDG_CONFIG_HOME, which the runner sets.
+            echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
           elif [ "$GITHUB_REF_TYPE" = tag ]; then
             echo "::error::The secret ANDROID_KEYSTORE is missing: the .apk would not install over the released one"
             exit 1
