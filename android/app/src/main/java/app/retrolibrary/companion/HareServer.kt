@@ -40,7 +40,7 @@ class HareServer(
     @Volatile var port: Int = 0; private set
 
     companion object {
-        const val VERSION = "0.5.2"
+        const val VERSION = "0.5.3"
         fun newPin(): String = (SecureRandom().nextInt(9000) + 1000).toString()
     }
 

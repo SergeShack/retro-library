@@ -111,9 +111,12 @@ class MainActivity : Activity() {
 
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(title("▶ Retro Library Companion", 20f, Ui.ACCENT).apply {
+            addView(LinearLayout(this@MainActivity).apply {
+                gravity = Gravity.CENTER_VERTICAL
                 background = SteelDrawable(resources.displayMetrics.density, 0f)
                 setPadding(dp(22), dp(14), dp(22), dp(14))
+                addView(title("▶ Retro Library Companion", 20f, Ui.ACCENT), LinearLayout.LayoutParams(0, WRAP, 1f))
+                addView(text("v${HareServer.VERSION}", 14f, Ui.HINT), LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = dp(12) })
             })
             addView(columns.apply { setPadding(dp(6), dp(6), dp(6), dp(6)) })
         }
