@@ -98,24 +98,29 @@ class VirtualFs(private val cfg: Config) {
                 .maxByOrNull { File(it, "log/azahar_log.txt").lastModified() }
         }
 
-        /** Names launchers give the ROM folder. */
-        val ROM_FOLDERS = listOf("ROMs", "Roms", "roms", "ROMS", "Games", "games")
+        /** Names launchers give the ROM folder, in any case: to Android "ROMs" and "ROMS" are the same folder. */
+        private val ROM_FOLDERS = listOf("roms", "games")
+
+        /** Does this system's folder hold anything? ES-DE puts a systeminfo.txt in every one it makes. */
+        private fun entries(d: File): List<String> = d.list()?.filter { !it.startsWith(".") && !it.equals("systeminfo.txt", true) } ?: emptyList()
 
         /** Volumes in /storage besides internal storage: SD cards and USB drives ("1234-ABCD"). */
         fun volumes(storage: File): List<File> =
             storage.listFiles()?.filter { it.isDirectory && it.name != "emulated" && it.name != "self" && it.canRead() }
                 ?.sortedBy { it.name } ?: emptyList()
 
-        private fun hasRoms(d: File) = dirs(d).count { s -> ALIASES.values.any { it.any { a -> a.equals(s.name, true) } } && s.list()?.isNotEmpty() == true }
+        // PPSSPP's own PSP folder is no folder of games.
+        private fun hasRoms(d: File) = dirs(d).count { s -> !isMemstick(s) && ALIASES.values.any { it.any { a -> a.equals(s.name, true) } } && entries(s).isNotEmpty() }
 
         /**
          * ROM folders on every storage. The one with games of the most systems comes first:
          * new games go there. An empty folder counts only when there is nothing else.
+         * On some cards the systems' folders are right at the top, with no folder around them.
          */
         fun findRoms(storages: List<File>): List<File> {
-            val found = storages.flatMap { s -> ROM_FOLDERS.map { File(s, it) } }.filter { it.isDirectory }
+            val found = storages.flatMap { s -> dirs(s).filter { it.name.lowercase() in ROM_FOLDERS }.sortedBy { ROM_FOLDERS.indexOf(it.name.lowercase()) } }
                 .distinctBy { it.canonicalPath }
-            val full = found.filter { hasRoms(it) > 0 }.sortedByDescending { hasRoms(it) }
+            val full = (found + storages).distinctBy { it.canonicalPath }.filter { hasRoms(it) > 0 }.sortedByDescending { hasRoms(it) }
             return full.ifEmpty { found.take(1) }
         }
 
@@ -125,6 +130,16 @@ class VirtualFs(private val cfg: Config) {
         /** RetroArch's folder with its retroarch.cfg; the one used last wins. */
         fun findRetroArch(storages: List<File>): File? =
             storages.map { File(it, "RetroArch") }.filter { File(it, "retroarch.cfg").isFile }.maxByOrNull { File(it, "retroarch.cfg").lastModified() }
+
+        /**
+         * The folder with the systems' folders, when one of those was picked instead. Android's picker does not
+         * give the top of a card, so for games lying there this is the only way to choose it.
+         */
+        fun aboveSystem(path: String): String {
+            val f = File(path)
+            val system = ALIASES.any { (name, aliases) -> (aliases + name).any { it.equals(f.name, ignoreCase = true) } }
+            return if (system) f.parent ?: path else path
+        }
 
         fun stem(name: String): String = name.substringBeforeLast('.', name)
 
@@ -142,10 +157,28 @@ class VirtualFs(private val cfg: Config) {
     private fun romDirIn(root: File, system: String): File? {
         // PPSSPP's own PSP folder can lie right in the ROMs folder; it holds no games.
         val names = (root.listFiles() ?: return null).filter { it.isDirectory && !(system == PSP && isMemstick(it)) }
-        for (alias in ALIASES[system] ?: listOf(system)) {
-            names.firstOrNull { it.name.equals(alias, ignoreCase = true) }?.let { return it }
+        val own = ((ALIASES[system] ?: emptyList()) + system).mapNotNull { a -> names.firstOrNull { it.name.equals(a, ignoreCase = true) } }
+        // Launchers make a folder for every name (genesis and megadrive): an empty one must not hide the games.
+        return own.firstOrNull { entries(it).isNotEmpty() } ?: own.firstOrNull()
+    }
+
+    /** What was found in each ROM folder, for the log: without it an empty list on the PC says nothing. */
+    fun describe(): List<String> = romRoots.map { root ->
+        val full = ALIASES.keys.mapNotNull { romDirIn(root, it) }.map { it.name to entries(it).size }.filter { it.second > 0 }
+        if (full.isNotEmpty()) "Games in ${root.path}: ${full.joinToString { "${it.first} ${it.second}" }}"
+        else {
+            val there = root.list()?.sortedBy { it.lowercase() } ?: emptyList()
+            "No games by system in ${root.path}. " + (if (there.isEmpty()) "It looks empty."
+                else "There: ${there.take(8).joinToString()}${if (there.size > 8) "…" else ""}. Files visible: ${if (seesFiles(root)) "yes" else "no"}")
         }
-        return names.firstOrNull { it.name.equals(system, ignoreCase = true) }
+    }
+
+    /** Folders without a single file in them: either there is nothing yet, or Android hides the files. */
+    fun looksHidden(): Boolean = romRoots.any { dirs(it).isNotEmpty() } && romRoots.none { seesFiles(it) }
+
+    private fun seesFiles(d: File, depth: Int = 2): Boolean {
+        val (folders, files) = (d.listFiles() ?: return false).partition { it.isDirectory }
+        return files.isNotEmpty() || depth > 0 && folders.any { it.name != "Android" && seesFiles(it, depth - 1) }
     }
 
     /** Existing ROM folders of a system, the main ROM folder's first. */

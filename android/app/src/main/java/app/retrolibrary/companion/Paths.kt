@@ -69,7 +69,7 @@ object Paths {
         return VirtualFs.Config(f("roms", d.romsRoot), f("saves", d.savesDir), f("states", d.statesDir), f("bios", d.biosDir),
             f("drastic", d.drasticDir!!), d.gbaDs, f("azahar", d.azaharDir ?: File("")), f("psp", d.pspDir ?: File("")),
             // Folders typed or picked by hand are the main one; the others found still count.
-            (listOf(d.romsRoot) + d.moreRoms).filter { it.absolutePath != f("roms", d.romsRoot).absolutePath })
+            (listOf(d.romsRoot) + d.moreRoms).filter { !it.absolutePath.equals(f("roms", d.romsRoot).absolutePath, ignoreCase = true) })
     }
 
     fun save(ctx: Context, c: VirtualFs.Config) {

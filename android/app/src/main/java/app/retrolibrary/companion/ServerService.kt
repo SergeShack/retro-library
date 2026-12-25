@@ -24,6 +24,10 @@ class ServerService : Service() {
         private const val NOTE_ID = 1
 
         @Volatile var server: HareServer? = null; private set
+        /** The file access was on when the server started: the folders were looked for with it. */
+        @Volatile var hadAccess = false; private set
+        /** There are ROM folders, but not one file to be seen in them. */
+        @Volatile var looksHidden = false; private set
         val log = ArrayDeque<String>()
         var listener: (() -> Unit)? = null
 
@@ -65,7 +69,15 @@ class ServerService : Service() {
         if (server == null) {
             val cfg = Paths.load(this)
             val fs = VirtualFs(cfg)
-            if (cfg.moreRoms.isNotEmpty()) addLog("Games also from: ${cfg.moreRoms.joinToString { it.absolutePath }}")
+            hadAccess = Access.granted(this)
+            looksHidden = false
+            addLog(Access.describe(this))
+            // Counting takes a while on a big card.
+            Thread({
+                val found = fs.describe()
+                looksHidden = fs.looksHidden()
+                found.asReversed().forEach { addLog(it) } // the newest line is on top
+            }, "look").start()
             val s = HareServer(fs, HareServer.newPin(), InstalledApps(this)) { addLog(it) }
             try {
                 s.start(listOf(8080, 8081, 8088, 0))

@@ -63,6 +63,55 @@ class SdCardTest {
         assertFalse(File(sd, "Roms/SNES/Mario.sfc").exists())
     }
 
+    @Test fun systemsAtTheTopOfTheCard() {
+        put(internal, "ROMS/snes/systeminfo.txt"); put(internal, "PSP/SAVEDATA/ULUS10041/DATA.BIN")
+        put(sd, "gba/Quest.gba"); put(sd, "GBC/Crystal.zip"); put(sd, "Android/data/x"); put(sd, "DCIM/photo.jpg")
+        assertEquals(listOf(sd), VirtualFs.findRoms(storages()))
+        val f = fs()
+        assertEquals(listOf("Game Boy Color", "Game Boy Advance"), f.list("roms")!!.map { it.name })
+        assertEquals(listOf("Quest.gba"), f.list("roms/Game Boy Advance")!!.map { it.name })
+        assertEquals(File(sd, "gba/New.gba"), f.real("roms/Game Boy Advance/New.gba", forWrite = true))
+        assertEquals(listOf("Games in ${sd.path}: GBC 1, gba 1"), f.describe())
+        // Games in both places are shown together.
+        put(internal, "ROMS/snes/Chrono.zip")
+        assertEquals(listOf(sd, File(internal, "ROMS")), VirtualFs.findRoms(storages()))
+        assertEquals(listOf("SNES", "Game Boy Color", "Game Boy Advance"), fs().list("roms")!!.map { it.name })
+    }
+
+    @Test fun thePspFolderOfPpssppIsNoGames() {
+        put(internal, "PSP/SAVEDATA/ULUS10041/DATA.BIN"); put(internal, "ROMs/readme.txt")
+        assertEquals(listOf(File(internal, "ROMs")), VirtualFs.findRoms(storages()))
+        assertEquals(listOf("No games by system in ${File(internal, "ROMs").path}. There: readme.txt. Files visible: yes"), fs().describe())
+    }
+
+    @Test fun aNamedFolderComesBeforeTheTopOfACard() {
+        put(sd, "gba/Quest.gba"); put(sd, "Games/snes/Chrono.sfc")
+        assertEquals(listOf(File(sd, "Games"), sd), VirtualFs.findRoms(storages()))
+    }
+
+    @Test fun foldersWithoutFilesLookHidden() {
+        File(internal, "ROMS/gba/Quest").mkdirs()
+        assertTrue(fs().looksHidden())
+        assertEquals(listOf("No games by system in ${File(internal, "ROMS").path}. There: snes. Files visible: no"),
+            run { File(internal, "ROMS/gba").deleteRecursively(); File(internal, "ROMS/snes").mkdirs(); fs().describe() })
+        put(internal, "ROMS/snes/Chrono.sfc")
+        assertFalse(fs().looksHidden())
+    }
+
+    @Test fun anEmptyFolderDoesNotHideTheOther() {
+        File(sd, "ROMs/megadrive").mkdirs(); put(sd, "ROMs/genesis/Sonic.md")
+        assertEquals(listOf("Sonic.md"), fs().list("roms/Genesis")!!.map { it.name })
+        assertEquals(File(sd, "ROMs/genesis/New.md"), fs().real("roms/Genesis/New.md", forWrite = true))
+    }
+
+    @Test fun aPickedSystemFolderMeansTheOneAbove() {
+        fun above(p: String) = VirtualFs.aboveSystem(p).replace('\\', '/')
+        assertEquals("/storage/0118-0480", above("/storage/0118-0480/gba"))
+        assertEquals("/storage/emulated/0/ROMS", above("/storage/emulated/0/ROMS/GBC"))
+        assertEquals("/storage/emulated/0/ROMS", above("/storage/emulated/0/ROMS/Game Boy Advance"))
+        assertEquals("/storage/emulated/0/ROMS", above("/storage/emulated/0/ROMS"))
+    }
+
     @Test fun emulatorsOnTheCard() {
         put(sd, "RetroArch/retroarch.cfg", "savefile_directory = \"/x\"\n")
         File(sd, "DraStic").mkdirs(); File(sd, "GBA DS").mkdirs()

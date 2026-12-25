@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private lateinit var pin: TextView
     private lateinit var toggle: Button
     private lateinit var access: Button
+    private lateinit var warning: TextView
     private lateinit var logView: TextView
     private val fields = LinkedHashMap<String, EditText>()
     private val fieldLabels = HashMap<String, Pair<TextView, String>>()
@@ -57,6 +58,8 @@ class MainActivity : Activity() {
         link.addView(led, gap(12))
         toggle = KeyButton(this, "Start", true) { toggleServer() }
         access = KeyButton(this, "Allow file access", false) { askAccess() }
+        warning = text("", 14f, Ui.ERR)
+        link.addView(warning, gap(12))
         link.addView(buttonRow(toggle, access), gap(12))
 
         val folders = panel()
@@ -150,18 +153,34 @@ class MainActivity : Activity() {
         super.onResume()
         ServerService.listener = { runOnUiThread { refresh() } }
         // Start right away once files are reachable: that is what the app is for.
-        if (hasAccess() && ServerService.server == null) startServer()
+        if (ServerService.server == null) { if (Access.canStart(this)) startServer() }
+        else if (Access.granted(this) && !ServerService.hadAccess) {
+            ServerService.addLog("File access is on now: looking for the folders again")
+            showFolders(Paths.load(this))
+            restartIfRunning()
+        }
+        // From Android 13 the question about notifications comes first.
+        if (Build.VERSION.SDK_INT < 33) askAccessOnce()
         refresh()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 1) askAccessOnce()
+    }
+
+    /** Opens the switch in the settings by itself, the first time only. Before Android 11 the system asks. */
+    private fun askAccessOnce() {
+        val p = getSharedPreferences("app", MODE_PRIVATE)
+        if (Build.VERSION.SDK_INT < 30 || Access.granted(this) || p.getBoolean("asked", false)) return
+        p.edit().putBoolean("asked", true).apply()
+        askAccess()
     }
 
     override fun onPause() {
         ServerService.listener = null
         super.onPause()
     }
-
-    private fun hasAccess(): Boolean =
-        if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
-        else checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
     private fun askAccess() {
         if (Build.VERSION.SDK_INT >= 30) {
@@ -184,7 +203,7 @@ class MainActivity : Activity() {
         if (ServerService.server != null) {
             startService(Intent(this, ServerService::class.java).setAction(ServerService.ACTION_STOP))
         } else {
-            if (!hasAccess()) { askAccess(); return }
+            if (!Access.canStart(this)) { askAccess(); return }
             startServer()
         }
     }
@@ -221,8 +240,10 @@ class MainActivity : Activity() {
             Toast.makeText(this, "That folder has no path the companion can use. Pick one on the internal storage or the SD card.", Toast.LENGTH_LONG).show()
             return
         }
-        fields[key]!!.setText(path)
-        ServerService.addLog("${fieldLabels[key]!!.second}: $path. Tap Save folders to use it.")
+        val use = if (key == "roms") VirtualFs.aboveSystem(path) else path
+        if (use != path) ServerService.addLog("${File(path).name} is a system folder, using the folder above it: $use")
+        fields[key]!!.setText(use)
+        ServerService.addLog("${fieldLabels[key]!!.second}: $use. Tap Save folders to use it.")
         refresh()
     }
 
@@ -244,7 +265,12 @@ class MainActivity : Activity() {
 
     private fun redetect() {
         Paths.reset(this)
-        val c = Paths.detect(this)
+        showFolders(Paths.detect(this))
+        ServerService.addLog("Folders detected again")
+        restartIfRunning()
+    }
+
+    private fun showFolders(c: VirtualFs.Config) {
         fields["roms"]!!.setText(c.romsRoot.absolutePath)
         fields["saves"]!!.setText(c.savesDir.absolutePath)
         fields["states"]!!.setText(c.statesDir.absolutePath)
@@ -252,8 +278,6 @@ class MainActivity : Activity() {
         fields["drastic"]!!.setText(c.drasticDir?.absolutePath ?: "")
         fields["azahar"]!!.setText(c.azaharDir?.absolutePath ?: "")
         fields["psp"]!!.setText(c.pspDir?.absolutePath ?: "")
-        ServerService.addLog("Folders detected again")
-        restartIfRunning()
     }
 
     private fun refresh() {
@@ -264,7 +288,13 @@ class MainActivity : Activity() {
         addr.text = if (s == null) "Server is off" else ServerService.address() ?: "No Wi-Fi"
         pin.text = s?.pin ?: "----"
         toggle.text = if (s == null) "Start" else "Stop"
-        access.visibility = if (hasAccess()) View.GONE else View.VISIBLE
+        val granted = Access.granted(this)
+        val hidden = granted && s != null && ServerService.looksHidden
+        warning.text = if (!granted) "Android hides the games until file access is on. Tap Allow file access and switch it on for this app."
+            else "No files can be seen in the ROM folders. If there are games in them, close this app completely and open it again. " +
+                "If that does not help, tap Allow file access and switch it off and on."
+        warning.visibility = if (granted && !hidden) View.GONE else View.VISIBLE
+        access.visibility = warning.visibility
         for ((key, e) in fields) {
             val (l, name) = fieldLabels[key]!!
             // DraStic is optional: no warning without it.

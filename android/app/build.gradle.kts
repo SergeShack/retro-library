@@ -11,8 +11,8 @@ android {
         applicationId = "app.retrolibrary.companion"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "0.5.3"
+        versionCode = 11
+        versionName = "0.5.4"
     }
 
     buildTypes {
