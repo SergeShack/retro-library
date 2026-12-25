@@ -26,10 +26,10 @@ jobs:
         shell: bash
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add $TARGET
       - run: npm ci
@@ -58,7 +58,7 @@ jobs:
           Get-Content "$env:RUNNER_TEMP/app/RetroLibraryData/logs/retro-library.log"
           Stop-Process $p
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: RetroLibrary-win64
           path: RetroLibrary-win64.zip
@@ -71,10 +71,10 @@ jobs:
     env:
       TARGETS: aarch64-apple-darwin x86_64-apple-darwin
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add $TARGETS
       - run: npm ci
@@ -106,12 +106,12 @@ jobs:
           mkdir "$RUNNER_TEMP/out"
           cp dmg/*.dmg "$RUNNER_TEMP/out/RetroLibrary-macos-universal.dmg"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: RetroLibrary-macos
           path: ${{ runner.temp }}/out/*.dmg
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: screen
@@ -126,7 +126,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: RetroLibrary-*
           merge-multiple: true

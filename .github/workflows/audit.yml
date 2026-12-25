@@ -1,0 +1,31 @@
+# Looks up every dependency in the public lists of known vulnerabilities:
+# npm for the interface, RustSec for the app. Fails when one of them is affected.
+name: Dependency audit
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, windows, macos]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1" # new advisories appear while the code stays the same
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: npm
+        run: npm audit
+      - name: Rust
+        if: always()
+        run: |
+          cargo install --locked cargo-audit
+          cd src-tauri && cargo audit
