@@ -28,6 +28,8 @@ class VirtualFs(private val cfg: Config) {
         val azaharDir: File? = null,
         /** PPSSPP's PSP folder, the one with SAVEDATA inside. */
         val pspDir: File? = null,
+        /** More ROM folders, e.g. on the SD card besides internal storage. New games go to [romsRoot]. */
+        val moreRoms: List<File> = emptyList(),
     )
 
     data class Entry(val name: String, val path: String, val dir: Boolean, val size: Long, val mtime: Long = 0)
@@ -96,6 +98,34 @@ class VirtualFs(private val cfg: Config) {
                 .maxByOrNull { File(it, "log/azahar_log.txt").lastModified() }
         }
 
+        /** Names launchers give the ROM folder. */
+        val ROM_FOLDERS = listOf("ROMs", "Roms", "roms", "ROMS", "Games", "games")
+
+        /** Volumes in /storage besides internal storage: SD cards and USB drives ("1234-ABCD"). */
+        fun volumes(storage: File): List<File> =
+            storage.listFiles()?.filter { it.isDirectory && it.name != "emulated" && it.name != "self" && it.canRead() }
+                ?.sortedBy { it.name } ?: emptyList()
+
+        private fun hasRoms(d: File) = dirs(d).count { s -> ALIASES.values.any { it.any { a -> a.equals(s.name, true) } } && s.list()?.isNotEmpty() == true }
+
+        /**
+         * ROM folders on every storage. The one with games of the most systems comes first:
+         * new games go there. An empty folder counts only when there is nothing else.
+         */
+        fun findRoms(storages: List<File>): List<File> {
+            val found = storages.flatMap { s -> ROM_FOLDERS.map { File(s, it) } }.filter { it.isDirectory }
+                .distinctBy { it.canonicalPath }
+            val full = found.filter { hasRoms(it) > 0 }.sortedByDescending { hasRoms(it) }
+            return full.ifEmpty { found.take(1) }
+        }
+
+        /** The first storage that has this folder. */
+        fun findOn(storages: List<File>, name: String): File? = storages.map { File(it, name) }.firstOrNull { it.isDirectory }
+
+        /** RetroArch's folder with its retroarch.cfg; the one used last wins. */
+        fun findRetroArch(storages: List<File>): File? =
+            storages.map { File(it, "RetroArch") }.filter { File(it, "retroarch.cfg").isFile }.maxByOrNull { File(it, "retroarch.cfg").lastModified() }
+
         fun stem(name: String): String = name.substringBeforeLast('.', name)
 
         fun segments(path: String): List<String> {
@@ -107,18 +137,28 @@ class VirtualFs(private val cfg: Config) {
 
     private fun systemOf(name: String): String? = ALIASES.keys.firstOrNull { it.equals(name, ignoreCase = true) }
 
-    /** Existing ROM folder of a system, or null. */
-    fun romDir(system: String): File? {
+    private val romRoots: List<File> = (listOf(cfg.romsRoot) + cfg.moreRoms).distinctBy { it.absolutePath }
+
+    private fun romDirIn(root: File, system: String): File? {
         // PPSSPP's own PSP folder can lie right in the ROMs folder; it holds no games.
-        val names = (cfg.romsRoot.listFiles() ?: return null).filter { it.isDirectory && !(system == PSP && isMemstick(it)) }
+        val names = (root.listFiles() ?: return null).filter { it.isDirectory && !(system == PSP && isMemstick(it)) }
         for (alias in ALIASES[system] ?: listOf(system)) {
             names.firstOrNull { it.name.equals(alias, ignoreCase = true) }?.let { return it }
         }
         return names.firstOrNull { it.name.equals(system, ignoreCase = true) }
     }
 
+    /** Existing ROM folders of a system, the main ROM folder's first. */
+    fun romDirs(system: String): List<File> = romRoots.mapNotNull { romDirIn(it, system) }
+
+    /** Existing ROM folder of a system, or null. */
+    fun romDir(system: String): File? = romDirs(system).firstOrNull()
+
+    /** The ROM folder of a system that has this file or folder, or null. */
+    private fun romDirWith(system: String, name: String): File? = romDirs(system).firstOrNull { File(it, name).exists() }
+
     private fun romDirForWrite(system: String): File =
-        romDir(system) ?: File(cfg.romsRoot, (ALIASES[system] ?: listOf(system)).first { !isMemstick(File(cfg.romsRoot, it)) }).also { it.mkdirs() }
+        romDirIn(cfg.romsRoot, system) ?: File(cfg.romsRoot, (ALIASES[system] ?: listOf(system)).first { !isMemstick(File(cfg.romsRoot, it)) }).also { it.mkdirs() }
 
     private fun systemsWithRoms(): List<String> = ALIASES.keys.filter { romDir(it) != null }
 
@@ -133,9 +173,8 @@ class VirtualFs(private val cfg: Config) {
 
     /** Top level and one folder deeper, e.g. multi-disc sets. */
     private fun readStems(system: String): Set<String> {
-        val dir = romDir(system) ?: return emptySet()
         val out = HashSet<String>()
-        dir.listFiles()?.forEach { f ->
+        for (dir in romDirs(system)) dir.listFiles()?.forEach { f ->
             if (f.isFile && !f.name.startsWith(".")) out += stem(f.name)
             else if (f.isDirectory && !f.name.startsWith(".")) f.listFiles()?.forEach { g -> if (g.isFile) out += stem(g.name) }
         }
@@ -257,7 +296,7 @@ class VirtualFs(private val cfg: Config) {
 
     /** Saves emulators keep next to the ROM (GBA DS, melonDS): <stem>.sav. */
     private fun sideSaves(sys: String, stems: Set<String>): List<File> =
-        romDir(sys)?.listFiles()?.filter { it.isFile && it.name.endsWith(".sav", true) && owns("saves", it.name, stems) } ?: emptyList()
+        romDirs(sys).flatMap { d -> d.listFiles()?.filter { it.isFile && it.name.endsWith(".sav", true) && owns("saves", it.name, stems) } ?: emptyList() }
 
     /**
      * Folder RetroArch uses for a system. It usually sorts saves by core ("saves/VBA Next/"), and a file
@@ -305,7 +344,7 @@ class VirtualFs(private val cfg: Config) {
         else note = "RetroArch keeps saves in a folder per core and has none for this system yet. " +
             "Start any game of this system in RetroArch once, quit it, and try again."
         if (kind == "saves" && !drastic) {
-            val side = romDir(sys)?.let { File(it, "$stem.sav") }
+            val side = (romDirs(sys).firstOrNull { d -> d.list()?.any { stem(it) == stem } == true } ?: romDir(sys))?.let { File(it, "$stem.sav") }
             if (side != null && (side.isFile || (cfg.gbaDs && sys == "Game Boy Advance")))
                 out += Place(side.name, if (cfg.gbaDs && sys == "Game Boy Advance") "GBA DS" else "next to the ROM", side)
         }
@@ -322,7 +361,10 @@ class VirtualFs(private val cfg: Config) {
                 s.size == 1 -> cfg.romsRoot
                 else -> {
                     val sys = systemOf(s[1])
-                    val base = if (sys != null) (if (forWrite) romDirForWrite(sys) else romDir(sys) ?: File(cfg.romsRoot, s[1]))
+                    // A game stays on the card it is on; an upload's .part goes next to the file it becomes.
+                    val top = s.getOrNull(2)?.removeSuffix(".part")
+                    val there = if (sys != null && top != null) romDirWith(sys, top) else null
+                    val base = there ?: if (sys != null) (if (forWrite) romDirForWrite(sys) else romDir(sys) ?: File(cfg.romsRoot, s[1]))
                                else File(cfg.romsRoot, s[1])
                     s.drop(2).fold(base) { f, p -> File(f, p) }
                 }
@@ -337,7 +379,8 @@ class VirtualFs(private val cfg: Config) {
                         val name = s.last()
                         val sys = if (s.size >= 3) systemOf(s[1]) else null
                         existing(s[0], sys, name)
-                            ?: if (sys != null && s[0] == "saves" && name.endsWith(".sav", true) && romDir(sys) != null) File(romDir(sys), name)
+                            ?: if (sys != null && s[0] == "saves" && name.endsWith(".sav", true) && romDir(sys) != null)
+                                File(romDirs(sys).firstOrNull { d -> d.list()?.any { stem(it) == stem(name) } == true } ?: romDir(sys), name)
                             else File((if (sys != null && forWrite) coreDir(s[0], sys) else null) ?: root, name)
                     }
                 }
@@ -369,6 +412,13 @@ class VirtualFs(private val cfg: Config) {
             return null
         }
         if (s[0] == "roms" && s.size == 1) return systemsWithRoms().map { dir(it, "roms/$it") }
+        if (s[0] == "roms" && s.size == 2) systemOf(s[1])?.let { sys ->
+            val all = romDirs(sys).takeIf { it.size > 1 } ?: return@let
+            // Internal storage and the SD card together; a name on both is shown once, as the main folder has it.
+            return all.flatMap { d -> d.listFiles()?.toList() ?: emptyList() }.filter { !it.name.endsWith(".part") }.distinctBy { it.name }
+                .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+                .map { Entry(it.name, "roms/${s[1]}/${it.name}", it.isDirectory, if (it.isFile) it.length() else 0, it.lastModified() / 1000) }
+        }
         val d = real(path) ?: return null
         if (!d.isDirectory) return null
         val prefix = s.joinToString("/")

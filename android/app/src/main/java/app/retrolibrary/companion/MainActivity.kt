@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
@@ -20,6 +21,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.io.File
 
 class MainActivity : Activity() {
@@ -85,7 +87,12 @@ class MainActivity : Activity() {
                 setPadding(dp(10), dp(9), dp(10), dp(9))
             }
             fields[key] = e
-            folders.addView(e, gap(4))
+            val choose = KeyButton(this, "Choose…", false) { chooseFolder(key) }
+            folders.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(e, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(8) })
+                addView(choose, LinearLayout.LayoutParams(WRAP, WRAP))
+            }, gap(4))
         }
         folders.addView(buttonRow(
             KeyButton(this, "Save folders", true) { saveFolders() },
@@ -186,6 +193,38 @@ class MainActivity : Activity() {
         }
     }
 
+    /** The system's folder picker, opened at the folder in the field when it can be. */
+    private fun chooseFolder(key: String) {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        val now = fields[key]!!.text.toString().trim()
+        TreePath.toDocId(now, primary())?.let { id ->
+            i.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(TreePath.AUTHORITY, id))
+        }
+        try {
+            startActivityForResult(i, PICK + fields.keys.indexOf(key))
+        } catch (_: Exception) {
+            Toast.makeText(this, "This handheld has no folder picker. Type the path instead.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    @Deprecated("Activity result API of the platform")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val key = fields.keys.elementAtOrNull(requestCode - PICK) ?: return
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return
+        val path = try { TreePath.toPath(uri.authority, DocumentsContract.getTreeDocumentId(uri), primary()) } catch (_: Exception) { null }
+        if (path == null) {
+            Toast.makeText(this, "That folder has no path the companion can use. Pick one on the internal storage or the SD card.", Toast.LENGTH_LONG).show()
+            return
+        }
+        fields[key]!!.setText(path)
+        ServerService.addLog("${fieldLabels[key]!!.second}: $path. Tap Save folders to use it.")
+        refresh()
+    }
+
+    private fun primary() = Environment.getExternalStorageDirectory().absolutePath
+
     private fun saveFolders() {
         Paths.save(this, VirtualFs.Config(
             File(fields["roms"]!!.text.toString().trim()),
@@ -278,6 +317,8 @@ class MainActivity : Activity() {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     private companion object {
+        /** Request codes of the folder picker, one per field. */
+        const val PICK = 40
         const val MATCH = LinearLayout.LayoutParams.MATCH_PARENT
         const val WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
     }
