@@ -1,4 +1,4 @@
-// The LED progress panel in the corner. It never blocks clicks.
+// The LED progress panel in the corner. What is under it gets no clicks and no hover.
 import { $, el } from "./dom";
 import { Eta } from "./eta";
 
