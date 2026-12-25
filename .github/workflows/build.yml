@@ -1,4 +1,5 @@
-# Tests and builds the app for Windows (a .zip) and for the Mac (one .dmg for Apple silicon and Intel).
+# Tests and builds the app for Windows (a .zip) and for the Mac (one .dmg for Apple silicon and Intel),
+# and the companion for Android handhelds (an .apk).
 # Started by hand, it keeps the files with the run. For a v* tag it adds them to a draft release:
 # nothing is public until the draft is published.
 name: Build
@@ -6,7 +7,7 @@ name: Build
 on:
   workflow_dispatch:
   push:
-    branches: [windows, macos] # to try changes of one system before they go to main
+    branches: [main, windows, macos, android] # main builds all; the others are to try changes of one system first
     tags: ["v*"]
 
 permissions:
@@ -14,7 +15,7 @@ permissions:
 
 jobs:
   windows:
-    if: github.ref != 'refs/heads/macos'
+    if: ${{ !contains(fromJSON('["refs/heads/macos", "refs/heads/android"]'), github.ref) }}
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -65,7 +66,7 @@ jobs:
           if-no-files-found: error
 
   macos:
-    if: github.ref != 'refs/heads/windows'
+    if: ${{ !contains(fromJSON('["refs/heads/windows", "refs/heads/android"]'), github.ref) }}
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -118,17 +119,66 @@ jobs:
           path: ${{ runner.temp }}/screen.png
           if-no-files-found: ignore
 
+  android:
+    if: ${{ !contains(fromJSON('["refs/heads/windows", "refs/heads/macos"]'), github.ref) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The certificate of every released .apk. With another one an update does not install over the old version.
+      CERTIFICATE: 5bdbaeec183ee41ec9ec18cd607a65f1d84b5631ebb6d41c005dbd4839bf7fb5
+    steps:
+      - uses: actions/checkout@v7
+      # The Gradle and the Java that the runner uses by default are too new for the Android plugin used here.
+      - name: Gradle
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
+          echo "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26  $RUNNER_TEMP/gradle.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-8.10.2/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+      - run: gradle -p android --no-daemon test
+
+      - name: Signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            mkdir -p ~/.android
+            base64 -di <<< "$KEYSTORE" > ~/.android/debug.keystore
+            echo "SIGNED=1" >> "$GITHUB_ENV"
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "::error::The secret ANDROID_KEYSTORE is missing: the .apk would not install over the released one"
+            exit 1
+          else
+            echo "::warning::The secret ANDROID_KEYSTORE is missing: the .apk is only built, not kept"
+          fi
+      - run: gradle -p android --no-daemon assembleRelease
+
+      - name: Check the certificate
+        if: env.SIGNED
+        run: |
+          mkdir out
+          cp android/app/build/outputs/apk/release/app-release.apk out/RetroLibraryCompanion.apk
+          signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$signer" verify --print-certs out/RetroLibraryCompanion.apk | tee /dev/stderr | grep -q "SHA-256 digest: $CERTIFICATE"
+      - uses: actions/upload-artifact@v7
+        if: env.SIGNED
+        with:
+          name: RetroLibraryCompanion
+          path: out/RetroLibraryCompanion.apk
+          if-no-files-found: error
+
   # Apart from the build, so that only this short job may write to the repository.
   draft:
     if: github.ref_type == 'tag'
-    needs: [windows, macos]
+    needs: [windows, macos, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: RetroLibrary-*
+          pattern: RetroLibrary*
           merge-multiple: true
       - name: Add to the draft release
         env:
@@ -137,4 +187,4 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Retro Library ${TAG#v}" --notes "Draft"
-          gh release upload "$TAG" *.dmg *.zip --clobber
+          gh release upload "$TAG" *.dmg *.zip *.apk --clobber

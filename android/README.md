@@ -12,4 +12,5 @@ API as TortOS "Over The Hare", so Retro Library connects to it like to a TortOS 
 - `/api/apps` lists installed Android games for import into the library.
 
 Build: `gradle assembleRelease` (needs the Android SDK; `ANDROID_HOME` or `local.properties`).
-The APK lands in `app/build/outputs/apk/release/`.
+The APK lands in `app/build/outputs/apk/release/`, signed with `~/.android/debug.keystore`. GitHub builds the released one with the keystore
+from the repository secret `ANDROID_KEYSTORE` (the file in base64), because an update only installs over a version with the same key.

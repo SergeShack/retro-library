@@ -160,8 +160,8 @@ npm run typecheck  # check the interface code without building
 Only one window opens per library: a second start shows the one that is already running.
 `RETROLIBRARY_DATA_DIR` (a full path) makes the app use another data folder.
 
-The releases are built on GitHub (`.github/workflows/build.yml`): a `v*` tag makes a draft release with the `.zip` and the `.dmg`, and a run
-started by hand keeps them with the run. On a Mac: `npx tauri build --bundles dmg`.
+The releases are built on GitHub (`.github/workflows/build.yml`): a `v*` tag makes a draft release with the `.zip`, the `.dmg`
+and the companion's `.apk`. A push to `main` and a run started by hand build all three too and keep them with the run. On a Mac: `npx tauri build --bundles dmg`.
 
 ## Tests
 
