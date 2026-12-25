@@ -1038,7 +1038,7 @@ async fn downloads_games_that_are_only_on_the_console() {
         let steps = std::sync::Arc::new(Mutex::new(Vec::new()));
         let heard = steps.clone();
         t.handle().listen_any("console-progress", move |e| heard.lock().unwrap().push(serde_json::from_str::<serde_json::Value>(e.payload()).unwrap()));
-        let r = console_only(t.handle(), t.state()).await.unwrap();
+        let r = console_only(t.handle(), t.state(), true).await.unwrap();
         console_refresh(t.handle(), t.state()).await.unwrap();
         // They tell how far they are: from the start, never backwards, and up to the last one.
         for step in ["only", "sheets", "library"] {
@@ -1075,7 +1075,7 @@ async fn downloads_games_that_are_only_on_the_console() {
         for n in ["Epic.m3u", "F-Zero.sfc"] {
             assert!(t.game(n).cover.is_some_and(|p| std::fs::read(p).unwrap() == picture), "{n}");
         }
-        assert_eq!(only(&console_only(t.handle(), t.state()).await.unwrap()), [("SNES", "Metroid (Japan).sfc"), ("Saturn", "Half.cue")]);
+        assert_eq!(only(&console_only(t.handle(), t.state(), true).await.unwrap()), [("SNES", "Metroid (Japan).sfc"), ("Saturn", "Half.cue")]);
         let old = download_from_console(t.handle(), t.state(), want, root).await;
         assert!(old.err().unwrap().contains("out of date"));
     }
@@ -1098,7 +1098,7 @@ async fn a_game_deleted_from_the_pc_comes_back_to_its_place() {
             std::fs::remove_file(&file).unwrap();
             scan(&t, &lib).await;
         }
-        let r = console_only(t.handle(), t.state()).await.unwrap();
+        let r = console_only(t.handle(), t.state(), true).await.unwrap();
         assert_eq!(only(&r), [("SNES", "Chrono.sfc")]);
         let d = download_from_console(t.handle(), t.state(), vec!["SNES/Chrono.sfc".into()], lib.path().to_string_lossy().to_string()).await.unwrap();
         assert_eq!(d.ids, [id], "{d:?}");
@@ -1106,6 +1106,49 @@ async fn a_game_deleted_from_the_pc_comes_back_to_its_place() {
         let g = t.game("Chrono.sfc");
         assert_eq!((g.rating, g.missing), (5, false));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_opens_without_a_new_look_at_the_console() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
+    let zelda = lib.put("snes/Zelda.sfc", "rom");
+    scan(&t, &lib).await;
+    for f in ["SNES/Zelda.sfc", "SNES/F-Zero.sfc", "SNES/Pilotwings.sfc"] {
+        c.put(&format!("roms/{f}"), "rom");
+    }
+    c.put("roms/Saturn/Doom.cue", "FILE \"Doom.bin\" BINARY\n");
+    c.put("roms/Saturn/Doom.bin", "1");
+    connect(&t, &c, "Brick").await;
+    let asked = || c.log.lock().unwrap().len();
+    let names = |r: &OnlyThere| r.games.iter().map(|g| g.file_name.clone()).collect::<Vec<_>>();
+    let open = |fresh| console_only(t.handle(), t.state(), fresh);
+    // Nothing is known yet, so it looks.
+    assert_eq!(names(&open(false).await.unwrap()), ["F-Zero.sfc", "Pilotwings.sfc", "Doom.cue"]);
+    let n = asked();
+    assert_eq!(names(&open(false).await.unwrap()).len(), 3);
+    assert_eq!(asked(), n, "from memory");
+
+    // What changes on the PC counts at once: a download, and a game whose file is gone.
+    let root = lib.path().to_string_lossy().to_string();
+    let d = download_from_console(t.handle(), t.state(), vec!["SNES/F-Zero.sfc".into()], root).await.unwrap();
+    assert_eq!(d.downloaded, 1, "{d:?}");
+    std::fs::remove_file(zelda).unwrap();
+    let n = asked();
+    assert_eq!(names(&open(false).await.unwrap()), ["Pilotwings.sfc", "Zelda.sfc", "Doom.cue"]);
+    assert_eq!(asked(), n);
+
+    // What changes on the console does after a fresh look, or when the app changed it.
+    c.put("roms/SNES/Aladdin.sfc", "rom");
+    assert_eq!(open(false).await.unwrap().games.len(), 3);
+    assert_eq!(open(true).await.unwrap().games.len(), 4);
+    c.put("roms/SNES/Mario.sfc", "rom");
+    remove_from_console(t.state(), vec![t.game("F-Zero.sfc").id]).await.unwrap();
+    assert_eq!(open(false).await.unwrap().games.len(), 5);
+    // And a file that is gone there shows when it fails.
+    std::fs::remove_file(c.card.path().join("roms/SNES/Mario.sfc")).unwrap();
+    let root = lib.path().to_string_lossy().to_string();
+    assert_eq!(download_from_console(t.handle(), t.state(), vec!["SNES/Mario.sfc".into()], root).await.unwrap().errors.len(), 1);
+    assert_eq!(open(false).await.unwrap().games.len(), 4);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1131,7 +1174,7 @@ async fn a_folder_chosen_for_new_systems_joins_the_library() {
         ("Game Boy Advance/Fusion.gba", "new", "new/Game Boy Advance/Fusion.gba", vec!["games", "new"]),
         ("Genesis/Sonic.md", "", "Genesis/Sonic.md", vec!["", "games", "new"]),
     ] {
-        console_only(t.handle(), t.state()).await.unwrap();
+        console_only(t.handle(), t.state(), true).await.unwrap();
         let root = if to.is_empty() { disk.path().to_string_lossy().to_string() } else { path(to) };
         let d = download_from_console(t.handle(), t.state(), vec![game.into()], root).await.unwrap();
         assert_eq!((d.downloaded, d.ids.len(), d.errors.len()), (1, 1, 0), "{game}: {d:?}");
@@ -1156,7 +1199,7 @@ async fn a_failed_download_leaves_nothing_behind() {
     connect(&t, &c, "Brick").await;
     let root = lib.path().to_string_lossy().to_string();
     let all = || vec!["PlayStation/Epic/Epic.cue".to_string(), "SNES/Aladdin.sfc".to_string()];
-    console_only(t.handle(), t.state()).await.unwrap();
+    console_only(t.handle(), t.state(), true).await.unwrap();
 
     // A file that appeared since is not written over, and the other game still comes.
     std::fs::remove_file(c.card.path().join("roms/PlayStation/Epic/Epic 2.bin")).unwrap();

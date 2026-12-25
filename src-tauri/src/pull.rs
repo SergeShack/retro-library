@@ -287,19 +287,37 @@ fn plain(file_name: &str) -> String {
     scan::clean_title(saves::stem(file_name)).chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
-/// The games on the console that the PC does not have, and what could not be read.
-pub async fn look(s: &hare::Session, lib: Library, seen: impl Fn(LookedAt)) -> Res<(Vec<Found>, Vec<String>)> {
-    let (files, problems) = walk(s, &seen).await?;
-    let (files, lib) = tauri::async_runtime::spawn_blocking(move || (without_known(files, &lib), lib)).await.map_err(|e| e.to_string())?;
-    let mut sheets = HashMap::new();
-    let to_read: Vec<&RemoteFile> = files.iter().filter(|f| matches!(ext(&f.path).as_str(), "cue" | "gdi" | "m3u") && f.size <= SHEET_MAX).collect();
+/// What was on the console's card at the last look.
+#[derive(Clone)]
+pub struct Card {
+    files: Vec<RemoteFile>,
+    /// What could not be read.
+    pub problems: Vec<String>,
+    /// Text of the sheets and playlists that were needed so far.
+    sheets: HashMap<String, Vec<u8>>,
+}
+
+/// The games on the console that the PC does not have. With the `card` of an earlier look only the library is
+/// looked at again, and the console is asked for no more than sheets not read yet.
+pub async fn look(s: &hare::Session, lib: Library, card: Option<Card>, seen: impl Fn(LookedAt)) -> Res<(Vec<Found>, Card)> {
+    let mut card = match card {
+        Some(c) => c,
+        None => {
+            let (files, problems) = walk(s, &seen).await?;
+            Card { files, problems, sheets: HashMap::new() }
+        }
+    };
+    let all = card.files.clone();
+    let (files, lib) = tauri::async_runtime::spawn_blocking(move || (without_known(all, &lib), lib)).await.map_err(|e| e.to_string())?;
+    let to_read: Vec<&RemoteFile> = files.iter().filter(|f| matches!(ext(&f.path).as_str(), "cue" | "gdi" | "m3u") && f.size <= SHEET_MAX && !card.sheets.contains_key(&f.path)).collect();
     for (done, f) in to_read.iter().enumerate() {
         let folder = f.path.split('/').next().unwrap_or_default().to_string();
         seen(LookedAt { step: Step::Sheets, done, total: to_read.len(), folder, files: files.len() });
         if let Some(b) = s.download(&format!("roms/{}", f.path)).await? {
-            sheets.insert(f.path.clone(), b);
+            card.sheets.insert(f.path.clone(), b);
         }
     }
+    let sheets = card.sheets.clone();
     let mut found = tauri::async_runtime::spawn_blocking(move || games_of(&files, &sheets)).await.map_err(|e| e.to_string())??;
     let mut here: HashMap<(&str, String), &str> = HashMap::new();
     for g in lib.games.iter().filter(|g| lib.on_pc(g)) {
@@ -312,7 +330,7 @@ pub async fn look(s: &hare::Session, lib: Library, seen: impl Fn(LookedAt)) -> R
     let mut seen = HashSet::new();
     found.sort_by_key(|f| (f.system.clone(), f.title.to_lowercase(), f.lacks.is_some(), f.path.clone()));
     found.retain(|f| seen.insert((f.system.clone(), f.file_name.to_lowercase())));
-    Ok((found, problems))
+    Ok((found, card))
 }
 
 /// Pictures a cover can be in on the console, best first.

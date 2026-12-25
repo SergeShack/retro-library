@@ -380,6 +380,7 @@ describe("games only on the console", () => {
     expect($("#toasts").textContent).toContain("3 games only on this console");
     expect($("#c-only").textContent).toBe("Games only on this console (3)…");
     await click("#c-only");
+    expect(app.sent("console_only")).toEqual([{ fresh: true }, { fresh: false }]);
     expect($<HTMLDialogElement>("#only-dlg").open).toBe(true);
     expect(boxes().map((b) => [b.checked, b.disabled])).toEqual([[true, false], [false, false], [true, false], [false, true]]);
     expect(texts("#only-list .only-note")).toEqual(['Looks like "Zelda.sfc", which is in the library', "Not complete, the console has no SNES/Half.bin"]);

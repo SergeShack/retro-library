@@ -41,6 +41,7 @@ pub struct AppState {
     stop_join: std::sync::Arc<AtomicBool>,
     /// What `console_only` found last, on this device.
     only_there: Mutex<(i64, Vec<pull::Found>)>,
+    last_look: Mutex<LastLook>,
     /// Set to stop the running download of games.
     stop_download: AtomicBool,
 }
@@ -48,7 +49,7 @@ pub struct AppState {
 impl AppState {
     fn open(data_dir: PathBuf) -> rusqlite::Result<Self> {
         let db = Mutex::new(db::open(&data_dir.join("library.db"))?);
-        Ok(AppState { db, data_dir, console: tokio::sync::Mutex::new(None), stop_join: Default::default(), only_there: Default::default(), stop_download: Default::default() })
+        Ok(AppState { db, data_dir, console: tokio::sync::Mutex::new(None), stop_join: Default::default(), only_there: Default::default(), last_look: Default::default(), stop_download: Default::default() })
     }
 }
 
@@ -263,6 +264,7 @@ async fn console_connect(
         db::get_device(&conn, id).map_err(err)?
     };
     let base = s.base.clone();
+    forget_card(&state);
     *state.console.lock().await = Some((device.id, s));
     Ok(ConsoleInfo { device, base, rom_folders })
 }
@@ -566,6 +568,7 @@ struct SendResult {
 #[tauri::command]
 async fn send_to_console<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, ids: Vec<i64>) -> Res<Vec<SendResult>> {
     let (device, s) = session(&state).await?;
+    let _changes = CardChanges::begin(&state);
     let mut results = Vec::new();
     let mut gone = None;
     let count = ids.len();
@@ -721,6 +724,36 @@ struct OnlyThere {
     problems: Vec<String>,
 }
 
+/// What was on the card of a console when `console_only` looked, so that opening the list does not take a new look.
+#[derive(Default)]
+struct LastLook {
+    card: Option<(i64, pull::Card)>,
+    /// Goes up when the card changes. A look that began before that is not kept.
+    changes: u64,
+}
+
+/// While it exists, the app changes games on the console. What was seen there before is forgotten.
+struct CardChanges<'a>(&'a AppState);
+
+impl<'a> CardChanges<'a> {
+    fn begin(state: &'a AppState) -> Self {
+        forget_card(state);
+        CardChanges(state)
+    }
+}
+
+impl Drop for CardChanges<'_> {
+    fn drop(&mut self) {
+        forget_card(self.0);
+    }
+}
+
+fn forget_card(state: &AppState) {
+    let mut last = state.last_look.lock().unwrap();
+    last.card = None;
+    last.changes += 1;
+}
+
 /// A folder just chosen for new systems.
 #[tauri::command]
 fn folder_info(path: String) -> Folder {
@@ -733,14 +766,29 @@ fn library(state: &AppState) -> Res<pull::Library> {
     Ok(pull::Library { roots, games: db::list_games(&conn).map_err(err)? })
 }
 
-/// Games on the connected console that this PC does not have.
+/// Games on the connected console that this PC does not have. Looks at the console itself if `fresh`,
+/// or if it did not since something changed there.
 #[tauri::command]
-async fn console_only<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> Res<OnlyThere> {
+async fn console_only<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, fresh: bool) -> Res<OnlyThere> {
     let (device, s) = session(&state).await?;
-    let (games, problems) = pull::look(&s, library(&state)?, |at| {
+    if fresh {
+        forget_card(&state);
+    }
+    let (card, changes) = {
+        let last = state.last_look.lock().unwrap();
+        (last.card.clone().filter(|(d, _)| *d == device).map(|(_, c)| c), last.changes)
+    };
+    let (games, card) = pull::look(&s, library(&state)?, card, |at| {
         let _ = app.emit("console-progress", at);
     })
     .await?;
+    let problems = card.problems.clone();
+    {
+        let mut last = state.last_look.lock().unwrap();
+        if last.changes == changes {
+            last.card = Some((device, card));
+        }
+    }
     log!("only on the console: {} games; not looked at: {problems:?}", games.len());
     let lib = library(&state)?;
     let systems: std::collections::HashSet<&String> = games.iter().map(|g| &g.system).collect();
@@ -814,6 +862,10 @@ async fn download_from_console<R: Runtime>(app: AppHandle<R>, state: State<'_, A
                 break;
             }
         }
+    }
+    if !res.errors.is_empty() {
+        // Maybe the files are not there any more.
+        forget_card(&state);
     }
     if done.is_empty() {
         return Ok(res);
@@ -954,6 +1006,7 @@ struct RemoveResult {
 #[tauri::command]
 async fn remove_from_console(state: State<'_, AppState>, ids: Vec<i64>) -> Res<RemoveResult> {
     let (device, s) = session(&state).await?;
+    let _changes = CardChanges::begin(&state);
     let mut res = RemoveResult::default();
     for id in ids {
         let g = db::get_game(&state.db.lock().unwrap(), id).map_err(err)?;

@@ -28,7 +28,7 @@ export function showOnlyThere(n: number | null): void {
 /** What to say about them after connecting. Empty if there are none. */
 export async function countOnlyThere(): Promise<string> {
   const con = state.console;
-  const { games } = await invoke("console_only");
+  const { games } = await invoke("console_only", { fresh: true });
   if (state.console !== con) return "";
   const whole = games.filter((g) => !g.lacks);
   showOnlyThere(whole.length);
@@ -40,7 +40,7 @@ export async function openOnlyThere(): Promise<void> {
   const con = state.console;
   if (!con) return;
   if (!state.roots.length && !(await addRoot())) return;
-  const r = await call("console_only");
+  const r = await call("console_only", { fresh: false });
   if (state.console !== con) return;
   showOnlyThere(r.games.filter((g) => !g.lacks).length);
   if (!r.games.length) {
