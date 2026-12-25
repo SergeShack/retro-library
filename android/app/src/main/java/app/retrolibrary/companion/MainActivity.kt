@@ -2,6 +2,7 @@ package app.retrolibrary.companion
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
@@ -241,7 +242,11 @@ class MainActivity : Activity() {
             return
         }
         val use = if (key == "roms") VirtualFs.aboveSystem(path) else path
-        if (use != path) ServerService.addLog("${File(path).name} is a system folder, using the folder above it: $use")
+        if (use != path) {
+            val why = "${File(path).name} is one system's folder. Using the folder above it: $use"
+            ServerService.addLog(why)
+            AlertDialog.Builder(this).setMessage("$why\n\nTap Save folders to use it.").setPositiveButton("OK", null).show()
+        }
         fields[key]!!.setText(use)
         ServerService.addLog("${fieldLabels[key]!!.second}: $use. Tap Save folders to use it.")
         refresh()

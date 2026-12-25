@@ -110,6 +110,15 @@ class SdCardTest {
         assertEquals("/storage/emulated/0/ROMS", above("/storage/emulated/0/ROMS/GBC"))
         assertEquals("/storage/emulated/0/ROMS", above("/storage/emulated/0/ROMS/Game Boy Advance"))
         assertEquals("/storage/emulated/0/ROMS", above("/storage/emulated/0/ROMS"))
+        put(sd, "gba/Quest.gba"); put(sd, "psx/Epic/Epic.cue"); File(sd, "Stuff").mkdirs()
+        assertEquals(sd.path, VirtualFs.aboveSystem(File(sd, "gba").path))
+        assertEquals("a game's own folder is no system", sd.path, VirtualFs.aboveSystem(File(sd, "psx").path))
+        assertEquals(File(sd, "Stuff").path, VirtualFs.aboveSystem(File(sd, "Stuff").path))
+    }
+
+    @Test fun aPickedFolderWithSystemsInsideStays() {
+        put(sd, "Arcade/gba/Quest.gba"); put(sd, "Arcade/snes/Chrono.sfc")
+        assertEquals(File(sd, "Arcade").path, VirtualFs.aboveSystem(File(sd, "Arcade").path))
     }
 
     @Test fun emulatorsOnTheCard() {

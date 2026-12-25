@@ -134,12 +134,15 @@ class VirtualFs(private val cfg: Config) {
         /**
          * The folder with the systems' folders, when one of those was picked instead. Android's picker does not
          * give the top of a card, so for games lying there this is the only way to choose it.
+         * A folder that has systems' folders inside is right as it is, whatever its name. One that cannot be read goes by its name.
          */
         fun aboveSystem(path: String): String {
             val f = File(path)
-            val system = ALIASES.any { (name, aliases) -> (aliases + name).any { it.equals(f.name, ignoreCase = true) } }
-            return if (system) f.parent ?: path else path
+            val inside = f.listFiles()?.any { it.isDirectory && isSystem(it.name) } ?: false
+            return if (isSystem(f.name) && !inside) f.parent ?: path else path
         }
+
+        private fun isSystem(folder: String) = ALIASES.any { (name, aliases) -> (aliases + name).any { it.equals(folder, ignoreCase = true) } }
 
         fun stem(name: String): String = name.substringBeforeLast('.', name)
 
