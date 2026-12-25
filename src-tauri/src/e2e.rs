@@ -829,7 +829,7 @@ async fn a_game_on_two_discs_gets_its_own_folder_on_the_console() {
     let loose = c.card.files();
     set_on_device(t.state(), vec![one], dev, false).unwrap();
     let on = console_refresh(t.handle(), t.state()).await.unwrap();
-    assert_eq!((on.found, on.incomplete, t.game("Epic (USA).m3u").devices), (1, vec!["Epic".to_string()], vec![dev]));
+    assert_eq!((on.found, on.incomplete.len(), on.loose, t.game("Epic (USA).m3u").devices), (1, 0, vec!["Epic".to_string()], vec![dev]));
     let r = remove_from_console(t.state(), vec![one]).await.unwrap();
     assert_eq!((r.removed, r.files, r.errors.len()), (1, 4, 0));
     assert_eq!(c.card.files(), ["roms/PlayStation/Other.chd", "saves/Epic (USA) (Disc 1).srm"]);

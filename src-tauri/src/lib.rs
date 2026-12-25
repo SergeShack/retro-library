@@ -322,6 +322,8 @@ struct OnConsole {
     found: usize,
     /// Library games with only some of their files there.
     incomplete: Vec<String>,
+    /// Games with all their discs there, but not the playlist that makes them one game.
+    loose: Vec<String>,
     /// Games there that the library does not have under that name.
     unknown: Vec<String>,
 }
@@ -399,14 +401,17 @@ async fn console_refresh<R: Runtime>(app: AppHandle<R>, state: State<'_, AppStat
         if !rest.is_empty() {
             for g in &off {
                 if parts_of(g).iter().any(|n| rest.iter().any(|(_, f)| f == n)) {
-                    r.incomplete.push(g.title.clone());
                     // All its discs are there, sent by themselves before they were one game. It counts as
                     // being there, so that it can be deleted.
                     let discs = playlists::discs_of(Path::new(&g.path));
                     let has = |d: &PathBuf| d.file_name().is_some_and(|n| rest.iter().any(|(_, f)| *f == n.to_string_lossy()));
-                    if !discs.is_empty() && discs.iter().all(has) {
+                    let all_discs = !discs.is_empty() && discs.iter().all(has);
+                    if all_discs {
                         there.push(g.id);
                     }
+                    // The tracks count too.
+                    let whole = all_discs && needed_files(Path::new(&g.path)).iter().all(has);
+                    if whole { &mut r.loose } else { &mut r.incomplete }.push(g.title.clone());
                 }
             }
         }
@@ -430,7 +435,7 @@ async fn console_refresh<R: Runtime>(app: AppHandle<R>, state: State<'_, AppStat
         r.found += tx.execute("INSERT OR IGNORE INTO game_devices(game_id, device_id) VALUES(?1,?2)", [id, device]).map_err(err)?;
     }
     tx.commit().map_err(err)?;
-    log!("on the console: {} library games; incomplete: {:?}; not in the library: {:?}", r.found, r.incomplete, r.unknown);
+    log!("on the console: {} library games; incomplete: {:?}; discs without a playlist: {:?}; not in the library: {:?}", r.found, r.incomplete, r.loose, r.unknown);
     Ok(r)
 }
 

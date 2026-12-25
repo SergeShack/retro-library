@@ -54,7 +54,7 @@ export async function startApp(games: Game[], answers: Backend = {}, answerDialo
     }),
     show_main: () => null,
     log_shown: () => null,
-    console_refresh: () => ({ found: 0, incomplete: [], unknown: [] }),
+    console_refresh: () => ({ found: 0, incomplete: [], loose: [], unknown: [] }),
     console_only: () => ({ games: [], places: {}, roots: [], problems: [] }),
     console_check: () => "ok",
     console_disconnect: () => null,

@@ -156,6 +156,7 @@ function describe(r: OnConsole, only?: string): string {
   const some = (l: string[]) => l.slice(0, 5).join(", ") + (l.length > 5 ? ` and ${l.length - 5} more` : "");
   return [`On "${state.console?.device.name}": ${r.found} library game${r.found === 1 ? "" : "s"}.`,
     r.incomplete.length ? `Only partly there, send again: ${some(r.incomplete)}.` : "",
+    r.loose.length ? `All discs are there, only the disc list (.m3u) is missing: ${some(r.loose)}.` : "",
     only ?? (r.unknown.length ? `Also there, but not in the library under that name: ${some(r.unknown)}.` : "")].filter(Boolean).join("\n");
 }
 

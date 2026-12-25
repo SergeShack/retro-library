@@ -678,17 +678,18 @@ describe("connection to the console", () => {
   const pill = () => [$("#btn-console").textContent, $("#btn-console").className];
 
   it("tells what is on the console right after connecting", async () => {
-    const app = await startApp(library(), { console_refresh: () => ({ found: 2, incomplete: ["Enemy Zero"], unknown: ["Saturn/Doom.cue"] }) });
+    const app = await startApp(library(), { console_refresh: () => ({ found: 2, incomplete: ["Enemy Zero"], loose: ["Deep Fear"], unknown: ["Saturn/Doom.cue"] }) });
     await connect();
     expect(app.sent("console_refresh").length).toBe(1);
     expect($("#toasts").textContent).toContain('On "Brick": 2 library games.');
-    expect($("#toasts").textContent).toContain("send again: Enemy Zero");
+    expect($("#toasts").textContent).toContain("send again: Enemy Zero.");
+    expect($("#toasts").textContent).toContain("only the disc list (.m3u) is missing: Deep Fear.");
   });
 
   it("shows how far the look at the console is", async () => {
     let finish = () => {};
     const app = await startApp(library(), {
-      console_refresh: () => new Promise((r) => { finish = () => r({ found: 1, incomplete: [], unknown: [] }); }),
+      console_refresh: () => new Promise((r) => { finish = () => r({ found: 1, incomplete: [], loose: [], unknown: [] }); }),
     });
     await connect();
     const line = () => $("#c-progress .progress-text").textContent;

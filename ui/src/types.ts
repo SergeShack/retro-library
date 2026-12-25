@@ -313,6 +313,8 @@ export interface OnConsole {
   found: number;
   /** Titles of library games with only some of their files there. */
   incomplete: string[];
+  /** Titles of games with all their discs there, but not the playlist that makes them one game. */
+  loose: string[];
   /** "system/file" of games there that the library does not have under that name. */
   unknown: string[];
 }
