@@ -11,8 +11,8 @@ android {
         applicationId = "app.retrolibrary.companion"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "0.5.1"
+        versionCode = 9
+        versionName = "0.5.2"
     }
 
     buildTypes {
@@ -27,6 +27,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    // Calls that the oldest supported Android does not have stop the release build.
+    lint { fatal += "NewApi" }
 }
 
 dependencies {

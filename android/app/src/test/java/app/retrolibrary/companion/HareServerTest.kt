@@ -23,9 +23,11 @@ class HareServerTest {
         override fun iconPng(pkg: String) = if (pkg == "com.game") byteArrayOf(1, 2, 3) else null
     }
 
+    private val log = java.util.concurrent.CopyOnWriteArrayList<String>()
+
     private fun start(apps: HareServer.AppSource? = Apps) {
         File(tmp.root, "ROMs/snes").mkdirs()
-        server = HareServer(VirtualFs(VirtualFs.Config(File(tmp.root, "ROMs"), File(tmp.root, "RA/saves"), File(tmp.root, "RA/states"), File(tmp.root, "RA/system"))), "4321", apps)
+        server = HareServer(VirtualFs(VirtualFs.Config(File(tmp.root, "ROMs"), File(tmp.root, "RA/saves"), File(tmp.root, "RA/states"), File(tmp.root, "RA/system"))), "4321", apps) { log += it }
         server.start(listOf(0))
     }
 
@@ -61,6 +63,18 @@ class HareServerTest {
         assertEquals(401, ask("GET", "list", "roms").code)
         // The app recognises the companion before logging in.
         assertTrue(ask("GET", "info").text.contains("\"kind\":\"retrolibrary-companion\""))
+    }
+
+    @Test fun aCallThisAndroidDoesNotHaveLosesOnlyTheRequest() {
+        server.stop()
+        start(object : HareServer.AppSource {
+            override fun list(): List<HareServer.AppSource.App> = throw NoSuchMethodError("readNBytes")
+            override fun iconPng(pkg: String): ByteArray? = null
+        })
+        login()
+        assertThrows(java.io.IOException::class.java) { ask("GET", "apps") }
+        assertTrue(log.toString(), log.any { "readNBytes" in it })
+        assertEquals(200, ask("GET", "list", "roms").code)
     }
 
     @Test fun uploadsListsDownloadsAndDeletes() {

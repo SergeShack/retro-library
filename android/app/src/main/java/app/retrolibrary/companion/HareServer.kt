@@ -40,7 +40,7 @@ class HareServer(
     @Volatile var port: Int = 0; private set
 
     companion object {
-        const val VERSION = "0.5.1"
+        const val VERSION = "0.5.2"
         fun newPin(): String = (SecureRandom().nextInt(9000) + 1000).toString()
     }
 
@@ -127,6 +127,9 @@ class HareServer(
                 }
             } catch (_: Exception) {
                 // client went away or sent garbage; nothing to answer
+            } catch (e: Error) {
+                // Out of memory, or something this Android does not have: lose the request, not the app.
+                log("Request failed: $e")
             }
         }
     }
@@ -176,7 +179,15 @@ class HareServer(
         }
         if (r.api == "/api/auth" && r.method == "POST") {
             if (r.length > 64) { drain(r); return text(out, 400, "bad pin") }
-            val body = String(r.body.readNBytes(r.length.toInt())).trim()
+            // Not readNBytes: Android has it only since 13, and before that the call takes the whole app down.
+            val sent = ByteArray(r.length.toInt())
+            var got = 0
+            while (got < sent.size) {
+                val n = r.body.read(sent, got, sent.size - got)
+                if (n < 0) break
+                got += n
+            }
+            val body = String(sent, 0, got).trim()
             if (body != pin) { log("Wrong PIN attempt"); return text(out, 401, "wrong pin") }
             val bytes = ByteArray(16).also { rnd.nextBytes(it) }
             val token = bytes.joinToString("") { "%02x".format(it) }
