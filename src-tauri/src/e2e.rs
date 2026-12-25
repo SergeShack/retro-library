@@ -1109,6 +1109,42 @@ async fn a_game_deleted_from_the_pc_comes_back_to_its_place() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_folder_chosen_for_new_systems_joins_the_library() {
+    let (t, disk, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
+    // The library is one folder of the disk: a folder next to it, one inside it, and the one above it.
+    disk.put("games/snes/Zelda.sfc", "rom");
+    let path = |p: &str| disk.path().join(p).to_string_lossy().to_string();
+    add_root(t.state(), path("games")).unwrap();
+    scan_library(t.handle(), t.state()).await.unwrap();
+    for d in ["new", "games/more"] {
+        std::fs::create_dir(path(d)).unwrap();
+    }
+    for f in ["SNES/F-Zero.sfc", "Game Boy/Tetris.gb", "Game Boy Advance/Fusion.gba", "Genesis/Sonic.md"] {
+        c.put(&format!("roms/{f}"), "rom");
+    }
+    connect(&t, &c, "Brick").await;
+    let roots = || db::list_roots(&t.state().db.lock().unwrap()).unwrap();
+    for (game, to, at, want) in [
+        // Its system has a folder, so nothing goes into the chosen one.
+        ("SNES/F-Zero.sfc", "new", "games/snes/F-Zero.sfc", vec!["games"]),
+        ("Game Boy/Tetris.gb", "games/more", "games/more/Game Boy/Tetris.gb", vec!["games"]),
+        ("Game Boy Advance/Fusion.gba", "new", "new/Game Boy Advance/Fusion.gba", vec!["games", "new"]),
+        ("Genesis/Sonic.md", "", "Genesis/Sonic.md", vec!["", "games", "new"]),
+    ] {
+        console_only(t.handle(), t.state()).await.unwrap();
+        let root = if to.is_empty() { disk.path().to_string_lossy().to_string() } else { path(to) };
+        let d = download_from_console(t.handle(), t.state(), vec![game.into()], root).await.unwrap();
+        assert_eq!((d.downloaded, d.ids.len(), d.errors.len()), (1, 1, 0), "{game}: {d:?}");
+        assert!(disk.path().join(at).is_file(), "{at}: {:?}", disk.files());
+        let want: Vec<PathBuf> = want.iter().map(|w| if w.is_empty() { disk.path().to_path_buf() } else { disk.path().join(w) }).collect();
+        assert_eq!(roots().iter().map(PathBuf::from).collect::<Vec<_>>(), want, "{game}");
+    }
+    // One library folder inside another: every game is there once.
+    let n = db::list_games(&t.state().db.lock().unwrap()).unwrap().len();
+    assert_eq!(n, 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_failed_download_leaves_nothing_behind() {
     let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
     lib.put("snes/Zelda (USA).sfc", "rom");

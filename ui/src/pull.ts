@@ -1,6 +1,7 @@
 // Games that are only on the connected console: the list to choose from, and downloading them into the library.
 import { call, invoke, on } from "./api";
 import { consoleTrouble } from "./console";
+import { open } from "@tauri-apps/plugin-dialog";
 import { $, el } from "./dom";
 import { fmtSize } from "./format";
 import { addRoot } from "./games";
@@ -13,6 +14,11 @@ import type { OnlyThere, OnlyThereGame } from "./types";
 
 const plural = (n: number) => `${n} game${n === 1 ? "" : "s"}`;
 let downloading = false;
+
+/** "E:\\" ends with a separator already. */
+const join = (dir: string, name: string) => dir.replace(/[\\/]$/, "") + (dir.includes("\\") ? "\\" : "/") + name;
+/** Is it one of the library folders, or inside one? */
+const inLibrary = (dir: string) => state.roots.some((r) => dir === r || dir.startsWith(join(r, "")));
 
 /** Shows on the button how many there are. */
 export function showOnlyThere(n: number | null): void {
@@ -51,8 +57,9 @@ function choose(r: OnlyThere, name: string): void {
   // What the library seems to have already is up to the user.
   const chosen = new Set(r.games.filter((g) => !g.lacks && !g.like).map((g) => g.path));
   const systems = [...new Set(r.games.map((g) => g.system))];
-  const free = (sys: string) => (r.places[sys] ?? r.roots.find((x) => x.path === root.value))?.free ?? null;
-  const place = (sys: string) => r.places[sys]?.path ?? root.value + (root.value.includes("\\") ? "\\" : "/") + sys;
+  const roots = [...r.roots];
+  const free = (sys: string) => (r.places[sys] ?? roots.find((x) => x.path === root.value))?.free ?? null;
+  const place = (sys: string) => r.places[sys]?.path ?? join(root.value, sys);
 
   const whole = (sys: string) => r.games.filter((g) => g.system === sys && !g.lacks);
   const isWhole = (sys: string) => whole(sys).length > 0 && whole(sys).every((g) => chosen.has(g.path));
@@ -83,10 +90,22 @@ function choose(r: OnlyThere, name: string): void {
   };
 
   $("#only-title").textContent = `Only on ${name}`;
-  root.replaceChildren(...r.roots.map((x) => el("option", { value: x.path, text: x.path })));
-  // Nothing to choose when every system has its folder already, or there is only one library folder.
-  $("#only-root-wrap").hidden = r.roots.length < 2 || systems.every((s) => r.places[s]);
-  root.onchange = draw;
+  root.replaceChildren(...roots.map((x) => el("option", { value: x.path, text: x.path })));
+  // Nothing to choose when every system has its folder already.
+  $("#only-root-wrap").hidden = systems.every((s) => r.places[s]);
+  root.onchange = () => { $("#only-root-new").hidden = !root.value || inLibrary(root.value); draw(); };
+  $("#only-root-new").hidden = true;
+  $("#only-root-pick").onclick = async () => {
+    // The system's window can make a new folder too.
+    const dir = await open({ directory: true, title: "Folder for new systems", defaultPath: root.value || undefined });
+    if (!dir) return;
+    if (!roots.some((x) => x.path === dir)) {
+      roots.push(await call("folder_info", { path: dir }));
+      root.append(el("option", { value: dir, text: dir }));
+    }
+    root.value = dir;
+    root.dispatchEvent(new Event("change"));
+  };
   list.onchange = (e) => {
     const box = e.target as HTMLInputElement;
     if (!box.value.includes("/")) return; // a whole system, see above

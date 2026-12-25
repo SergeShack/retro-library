@@ -3,7 +3,7 @@ import { convertFileSrc, invoke as tauriInvoke, type InvokeArgs } from "@tauri-a
 import { listen } from "@tauri-apps/api/event";
 import { toast } from "./toast";
 import type {
-  ConsoleProgress,
+  ConsoleProgress, Folder,
   AppInfo, BackupResult, CatalogHit, ConsoleApp, ConsoleInfo, Device, Game, GamePatch, RemoveResult, SaveBackup,
   Health, JoinPlan, JoinProgress, JoinResult, ManualProgress, ManualResult, Nearby, OldTracks, ScreenScraperView, OnConsole, OnlyThere, DownloadResult, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
   TransferPlan, UploadProgress,
@@ -49,7 +49,8 @@ export interface Commands {
   send_to_console: [{ ids: number[] }, SendResult[]];
   /** Games there that this PC does not have. */
   console_only: [void, OnlyThere];
-  /** `paths` as console_only gave them; `root` is for systems that have no folder yet. */
+  folder_info: [{ path: string }, Folder];
+  /** `paths` as console_only gave them; `root` is for systems that have no folder yet. It joins the library folders. */
   download_from_console: [{ paths: string[]; root: string }, DownloadResult];
   cancel_download: [void, null];
   remove_from_console: [{ ids: number[] }, RemoveResult];

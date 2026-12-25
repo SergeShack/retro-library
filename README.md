@@ -80,7 +80,7 @@ titles and folder names stay, so look through it first.
   - the cover goes to `Roms/<system>/.media/<name>.png` (jpg/webp are converted to png);
   - "Refresh the list of games on this console" (checks the marks against what is really on the card);
   - "Games only on this console…" lists the games there that this PC does not have, and downloads the chosen ones into the library:
-    to the folder where the games of that system are, or to a new one, with all discs and tracks and the cover. A game that looks like
+    to the folder where the games of that system are, or to a new one in any folder you choose, with all discs and tracks and the cover. A game that looks like
     one in the library (another region or version) is not ticked. A game deleted from the PC comes back to its old place with its
     rating and tags. Files on the PC are never written over, and nothing changes on the console. The app tells after connecting how
     many there are. This works with Android handhelds too;

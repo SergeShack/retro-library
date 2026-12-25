@@ -716,6 +716,12 @@ struct OnlyThere {
     problems: Vec<String>,
 }
 
+/// A folder just chosen for new systems.
+#[tauri::command]
+fn folder_info(path: String) -> Folder {
+    folder(Path::new(&path))
+}
+
 fn library(state: &AppState) -> Res<pull::Library> {
     let conn = state.db.lock().unwrap();
     let roots = db::list_roots(&conn).map_err(err)?.into_iter().map(PathBuf::from).collect();
@@ -749,8 +755,8 @@ struct DownloadResult {
     stopped: bool,
 }
 
-/// Downloads games `console_only` has found into the library and scans it. `root` is the library folder
-/// for systems that have none yet. Never writes over a file, never changes anything on the console.
+/// Downloads games `console_only` has found into the library and scans it. `root` is the folder for systems
+/// that have none yet. It becomes a library folder if games were put into it and it is not inside one. Never writes over a file, never changes anything on the console.
 #[tauri::command]
 async fn download_from_console<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, paths: Vec<String>, root: String) -> Res<DownloadResult> {
     let (device, s) = session(&state).await?;
@@ -761,8 +767,8 @@ async fn download_from_console<R: Runtime>(app: AppHandle<R>, state: State<'_, A
     };
     let lib = library(&state)?;
     let root = PathBuf::from(root);
-    if !lib.roots.contains(&root) || !root.is_dir() {
-        return Err("Pick a library folder that is there now".into());
+    if !root.is_absolute() || !root.is_dir() {
+        return Err("Choose a folder that is there now".into());
     }
     state.stop_download.store(false, Ordering::Relaxed);
     let mut res = DownloadResult::default();
@@ -806,6 +812,10 @@ async fn download_from_console<R: Runtime>(app: AppHandle<R>, state: State<'_, A
     }
     if done.is_empty() {
         return Ok(res);
+    }
+    if !lib.roots.iter().any(|r| root.starts_with(r)) && done.iter().any(|(_, to)| to.iter().any(|p| p.starts_with(&root))) {
+        db::add_root(&state.db.lock().unwrap(), &root.to_string_lossy()).map_err(err)?;
+        log!("new library folder: {}", root.display());
     }
     scan_library(app.clone(), state.clone()).await?;
     let all = library(&state)?.games;
@@ -2232,6 +2242,7 @@ pub fn run() {
             import_console_apps,
             send_to_console,
             console_only,
+            folder_info,
             download_from_console,
             cancel_download,
             import_stats,

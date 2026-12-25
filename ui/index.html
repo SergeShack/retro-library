@@ -195,7 +195,11 @@
       <h3 id="only-title">Only on the console</h3>
       <p class="hint">These games are on the console but not on this PC. Nothing is deleted from the console.</p>
       <div id="only-list" class="apps-list"></div>
-      <label id="only-root-wrap">Library folder for new systems<select id="only-root"></select></label>
+      <div id="only-root-wrap">
+        <label>Folder for new systems<select id="only-root"></select></label>
+        <button id="only-root-pick" type="button" data-icon="folderplus"><span class="lbl">Choose folder…</span></button>
+        <p class="hint" id="only-root-new" hidden>This folder will be added to your library folders.</p>
+      </div>
       <label class="check"><input id="only-saves" type="checkbox" /> Back up their saves too</label>
       <p class="hint" id="only-total"></p>
       <p class="hint" id="only-problems"></p>

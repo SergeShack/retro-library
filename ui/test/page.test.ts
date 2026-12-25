@@ -1,6 +1,7 @@
 // The page itself: what is drawn and which commands the buttons send.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OnlyThere, OnlyThereGame, SaveBackup, TransferPlan } from "../src/types";
+import type { Backend } from "./app";
 import { $, BRICK, cardOf, click, connect, DUO, emit, game, settle, startApp, texts, titles, type } from "./app";
 
 const library = () => [
@@ -342,6 +343,32 @@ describe("games only on the console", () => {
   const boxes = () => [...document.querySelectorAll<HTMLInputElement>("#only-list .app-row:not(.only-head) input")];
   const tick = async (b: HTMLInputElement, on: boolean) => { b.checked = on; b.dispatchEvent(new Event("change", { bubbles: true })); await settle(); };
 
+  it("takes a folder that is not in the list for new systems", async () => {
+    const answers = (dir: string): [Backend, string] => [{
+      console_only: () => found({ roots: [{ path: "C:\\games", free: 5 * (1 << 30) }] }),
+      folder_info: ({ path }) => ({ path, free: 1 << 20 }),
+      download_from_console: ({ paths }) => ({ ids: [2], downloaded: paths.length, bytes: 1, errors: [], stopped: false }),
+    }, dir];
+    const to = () => texts("#only-list .only-head .app-pkg")[0];
+    let app = await startApp(library(), ...answers("E:\\"));
+    await connect();
+    await click("#c-only");
+    expect([$("#only-root-wrap").hidden, $("#only-root-new").hidden, to()]).toEqual([false, true, "to C:\\games\\Game Boy Advance"]);
+    await click("#only-root-pick");
+    expect([$("#only-root-new").hidden, to()]).toEqual([false, "to E:\\Game Boy Advance"]);
+    expect($("#only-total").classList.contains("short")).toBe(true);
+    await click("#only-root-pick");
+    expect(texts("#only-root option")).toEqual(["C:\\games", "E:\\"]);
+    await click("#only-go");
+    expect(app.sent("download_from_console")[0]!.root).toBe("E:\\");
+    // One inside a library folder is in the library already.
+    app = await startApp(library(), ...answers("C:\\games\\new"));
+    await connect();
+    await click("#c-only");
+    await click("#only-root-pick");
+    expect([$("#only-root-new").hidden, to()]).toEqual([true, "to C:\\games\\new\\Game Boy Advance"]);
+  });
+
   it("tells about them after connecting, then downloads the ticked ones", async () => {
     let finish = () => {};
     const app = await startApp(library(), {
@@ -363,6 +390,7 @@ describe("games only on the console", () => {
     await type("#only-root", "D:\\more", "change");
     expect(texts("#only-list .only-head .app-pkg")[0]).toBe("to D:\\more\\Game Boy Advance");
     expect($("#only-total").classList.contains("short")).toBe(true);
+    expect($("#only-root-new").hidden).toBe(false); // the test's library is only C:\\games
     await tick($<HTMLInputElement>("#only-list .only-head input"), false);
     expect(boxes().map((b) => b.checked)).toEqual([false, false, true, false]);
     await tick(boxes()[1]!, true);
