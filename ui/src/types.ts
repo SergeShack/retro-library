@@ -38,7 +38,10 @@ export interface Device {
   name: string;
   /** "tortos" speaks Over The Hare, so it can be connected to. */
   kind: DeviceKind;
+  /** Address on Wi-Fi. */
   host: string;
+  /** Address on the USB cable. */
+  usb_host: string;
 }
 
 export type DeviceKind = "tortos" | "other";

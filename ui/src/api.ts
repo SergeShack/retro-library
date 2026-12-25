@@ -35,7 +35,7 @@ export interface Commands {
   /** An empty `src` removes the cover. */
   set_cover: [{ id: number; src: string }, Game];
 
-  console_connect: [{ deviceId: number; name: string; host: string; pin: string }, ConsoleInfo];
+  console_connect: [{ deviceId: number; name: string; host: string; usbHost: string; pin: string }, ConsoleInfo];
   console_disconnect: [void, null];
   console_refresh: [void, OnConsole];
   console_check: [void, Health];

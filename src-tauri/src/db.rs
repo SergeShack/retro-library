@@ -159,6 +159,14 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              PRAGMA user_version = 9;",
         )?;
     }
+    if v < 10 {
+        // A console has one address on Wi-Fi and another on the USB cable.
+        conn.execute_batch(
+            "ALTER TABLE devices ADD COLUMN usb_host TEXT NOT NULL DEFAULT '';
+             UPDATE devices SET usb_host=host, host='' WHERE host IN ('10.42.0.1', '10.55.0.2');
+             PRAGMA user_version = 10;",
+        )?;
+    }
     Ok(())
 }
 
@@ -212,19 +220,23 @@ pub struct Device {
     pub name: String,
     /// "tortos" (has Over The Hare) or "other".
     pub kind: String,
+    /// Its address on Wi-Fi.
     #[serde(default)]
     pub host: String,
+    /// Its address on the USB cable.
+    #[serde(default)]
+    pub usb_host: String,
 }
 
 pub fn list_devices(conn: &Connection) -> rusqlite::Result<Vec<Device>> {
-    let mut st = conn.prepare("SELECT id, name, kind, host FROM devices ORDER BY id")?;
-    let rows = st.query_map([], |r| Ok(Device { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, host: r.get(3)? }))?;
+    let mut st = conn.prepare("SELECT id, name, kind, host, usb_host FROM devices ORDER BY id")?;
+    let rows = st.query_map([], |r| Ok(Device { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, host: r.get(3)?, usb_host: r.get(4)? }))?;
     rows.collect()
 }
 
 pub fn get_device(conn: &Connection, id: i64) -> rusqlite::Result<Device> {
-    conn.query_row("SELECT id, name, kind, host FROM devices WHERE id=?1", [id], |r| {
-        Ok(Device { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, host: r.get(3)? })
+    conn.query_row("SELECT id, name, kind, host, usb_host FROM devices WHERE id=?1", [id], |r| {
+        Ok(Device { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, host: r.get(3)?, usb_host: r.get(4)? })
     })
 }
 
@@ -236,11 +248,11 @@ pub fn save_device(conn: &Connection, d: &Device) -> Result<i64, String> {
     }
     let kind = if d.kind == "tortos" { "tortos" } else { "other" };
     if d.id == 0 {
-        conn.execute("INSERT INTO devices(name, kind, host) VALUES(?1,?2,?3)", params![name, kind, d.host.trim()])
+        conn.execute("INSERT INTO devices(name, kind, host, usb_host) VALUES(?1,?2,?3,?4)", params![name, kind, d.host.trim(), d.usb_host.trim()])
             .map_err(|e| e.to_string())?;
         Ok(conn.last_insert_rowid())
     } else {
-        conn.execute("UPDATE devices SET name=?1, kind=?2, host=?3 WHERE id=?4", params![name, kind, d.host.trim(), d.id])
+        conn.execute("UPDATE devices SET name=?1, kind=?2, host=?3, usb_host=?4 WHERE id=?5", params![name, kind, d.host.trim(), d.usb_host.trim(), d.id])
             .map_err(|e| e.to_string())?;
         Ok(d.id)
     }
@@ -508,7 +520,7 @@ mod tests {
         assert_eq!(list_tags(&c).unwrap().len(), 1);
         assert!(update_game(&c, 1, &GamePatch { status: Some("x".into()), ..Default::default() }).is_err());
 
-        let d = save_device(&c, &Device { id: 0, name: "Miyoo".into(), kind: "other".into(), host: String::new() }).unwrap();
+        let d = save_device(&c, &Device { id: 0, name: "Miyoo".into(), kind: "other".into(), host: String::new(), usb_host: String::new() }).unwrap();
         set_on_device(&mut c, &[1], d, true).unwrap();
         set_on_device(&mut c, &[1], d, true).unwrap();
         assert_eq!(get_game(&c, 1).unwrap().devices, vec![d]);
@@ -534,13 +546,14 @@ mod tests {
         let c = open(&p).unwrap();
         c.execute("INSERT INTO games(path,file_name,title,system,added_at) VALUES('m','RR (USA)_mixed.cue','RR mixed','Saturn',0)", []).unwrap();
         // Back to what version 2 looked like.
-        c.execute_batch("ALTER TABLE games DROP COLUMN title_id; ALTER TABLE games DROP COLUMN encrypted; ALTER TABLE save_backups DROP COLUMN hashes; ALTER TABLE games DROP COLUMN manual; ALTER TABLE games DROP COLUMN discs; DROP TABLE playlists; PRAGMA user_version = 2;").unwrap();
+        c.execute_batch("ALTER TABLE games DROP COLUMN title_id; ALTER TABLE games DROP COLUMN encrypted; ALTER TABLE save_backups DROP COLUMN hashes; ALTER TABLE games DROP COLUMN manual; ALTER TABLE games DROP COLUMN discs; DROP TABLE playlists; ALTER TABLE devices DROP COLUMN usb_host; INSERT INTO devices(name, kind, host) VALUES('Cable', 'tortos', '10.42.0.1'); PRAGMA user_version = 2;").unwrap();
         drop(c);
         let c = open(&p).unwrap();
         assert_eq!(c.query_row("SELECT title FROM games WHERE path='m'", [], |r| r.get::<_, String>(0)).unwrap(), "RR");
         assert_eq!(list_roots(&c).unwrap(), vec!["E:\\games"]);
         let devs = list_devices(&c).unwrap();
-        assert_eq!((devs.len(), devs[0].kind.as_str(), devs[0].host.as_str()), (1, "tortos", "192.168.1.9"));
+        assert_eq!((devs.len(), devs[0].kind.as_str(), devs[0].host.as_str()), (2, "tortos", "192.168.1.9"));
+        assert_eq!((devs[0].usb_host.as_str(), devs[1].host.as_str(), devs[1].usb_host.as_str()), ("", "", "10.42.0.1"));
         let games = list_games(&c).unwrap();
         assert_eq!(games[0].devices, vec![devs[0].id]);
         assert!(games[1].devices.is_empty());

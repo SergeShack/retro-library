@@ -37,7 +37,8 @@ For an Android handheld, install `RetroLibraryCompanion.apk` from the same relea
 2. **Scan**, then **Scrape** to get covers and info.
 3. To connect a handheld, open **MENU > Over The Hare** on it (**MENU > Down To The Wire** on the USB cable;
    on plorpOS, **MENU > Network Services > Over The Hare**), or start the companion app. Then
-   press **Console sync** and type the address and the PIN from its screen.
+   press **Console sync** and type the address and the PIN from its screen. There is a field for the Wi-Fi address and one for the
+   USB cable; both are remembered, and the app connects by the one that answers.
 
 <img src="docs/console.jpg" width="420" alt="The console window: refresh games, import play stats, back up saves">
 

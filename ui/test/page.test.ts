@@ -274,7 +274,7 @@ describe("console", () => {
       console_disconnect: () => null,
     }, "Delete");
     await connect();
-    expect(app.sent("console_connect")).toEqual([{ deviceId: 1, name: "", host: "10.0.0.5", pin: "1234" }]);
+    expect(app.sent("console_connect")).toEqual([{ deviceId: 1, name: "", host: "10.0.0.5", usbHost: "", pin: "1234" }]);
     expect($("#btn-console").textContent).toBe("● Brick");
     await click(cardOf("Zelda"));
     await click("#details button.primary");
@@ -291,12 +291,23 @@ describe("console", () => {
     expect($("#btn-console").textContent).toBe("● Console sync");
   });
 
+  it("connects with the cable address alone and keeps an address for each way", async () => {
+    const app = await startApp(library());
+    await click("#btn-console");
+    await type("#c-device", String(DUO.id), "change");
+    expect([$<HTMLInputElement>("#c-host").value, $<HTMLInputElement>("#c-usb").value]).toEqual(["10.0.0.6", "10.42.0.1"]);
+    await type("#c-host", "");
+    await type("#c-pin", "1234");
+    await click("#c-connect");
+    expect(app.sent("console_connect")).toEqual([{ deviceId: 2, name: "", host: "", usbHost: "10.42.0.1", pin: "1234" }]);
+  });
+
   it("asks for the PIN and shows why a login failed", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const app = await startApp(library(), { console_connect: () => { throw "Wrong PIN"; } });
     await click("#btn-console");
     await click("#c-connect");
-    expect([$("#c-msg").textContent, app.sent("console_connect").length]).toEqual(["Enter the address and PIN", 0]);
+    expect([$("#c-msg").textContent, app.sent("console_connect").length]).toEqual(["Enter an address and the PIN", 0]);
     await type("#c-pin", "9999");
     await click("#c-connect");
     expect([$("#c-msg").textContent, $("#c-connect").textContent, $<HTMLButtonElement>("#c-connect").disabled]).toEqual(["Wrong PIN", "Connect", false]);
@@ -456,7 +467,7 @@ describe("setup", () => {
     await click("#btn-settings");
     await type("#d-name", "  Miyoo ");
     await click("#d-add");
-    expect(app.sent("save_device")).toEqual([{ device: { id: 0, name: "Miyoo", kind: "other", host: "" } }]);
+    expect(app.sent("save_device")).toEqual([{ device: { id: 0, name: "Miyoo", kind: "other", host: "", usb_host: "" } }]);
     await click("#s-enhance");
     expect(app.sent("set_setting")).toEqual([{ key: "enhance_covers", value: "0" }]);
   });

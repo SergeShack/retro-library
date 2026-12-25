@@ -61,6 +61,7 @@ function fillConsoleForm(): void {
   const id = Number($<HTMLSelectElement>("#c-device").value);
   $("#c-name-wrap").hidden = id !== 0;
   input("#c-host").value = devById(id)?.host ?? "";
+  input("#c-usb").value = devById(id)?.usb_host ?? "";
 }
 
 export function openConsole(): void {
@@ -75,17 +76,17 @@ export function openConsole(): void {
   $("#c-msg").textContent = "";
   const dlg = $<HTMLDialogElement>("#console-dlg");
   if (!dlg.open) dlg.showModal();
-  $(state.console ? "#c-refresh" : input("#c-host").value ? "#c-pin" : "#c-host").focus();
+  $(state.console ? "#c-refresh" : input("#c-host").value || input("#c-usb").value ? "#c-pin" : "#c-host").focus();
 }
 
 async function connectConsole(): Promise<void> {
-  const host = input("#c-host").value.trim(), pin = input("#c-pin").value.trim();
-  if (!host || !pin) { toast("Enter the address and PIN", true); return; }
+  const host = input("#c-host").value.trim(), usbHost = input("#c-usb").value.trim(), pin = input("#c-pin").value.trim();
+  if (!(host || usbHost) || !pin) { toast("Enter an address and the PIN", true); return; }
   const btn = $<HTMLButtonElement>("#c-connect");
   btn.disabled = true; btn.textContent = "Connecting…";
   try {
     const info = await call("console_connect", {
-      deviceId: Number($<HTMLSelectElement>("#c-device").value), name: input("#c-name").value.trim(), host, pin });
+      deviceId: Number($<HTMLSelectElement>("#c-device").value), name: input("#c-name").value.trim(), host, usbHost, pin });
     state.settings.last_device = String(info.device.id);
     void call("set_setting", { key: "last_device", value: String(info.device.id) });
     state.devices = await call("list_devices");

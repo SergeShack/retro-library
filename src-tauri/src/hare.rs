@@ -126,6 +126,38 @@ impl Session {
         Err(first.unwrap_or_default())
     }
 
+    /// By the cable or by Wi-Fi, whichever answers; the cable if both do. An empty address is left out.
+    pub async fn connect_either(usb: &str, wifi: &str, pin: &str) -> Result<Session, String> {
+        /// The cable gets this much longer to answer.
+        const AHEAD: Duration = Duration::from_millis(1500);
+        let (usb, wifi) = (usb.trim(), wifi.trim());
+        if usb.is_empty() || wifi.is_empty() || usb == wifi {
+            return Self::connect(if usb.is_empty() { wifi } else { usb }, pin).await;
+        }
+        let (by_usb, by_wifi) = (Self::connect(usb, pin), Self::connect(wifi, pin));
+        tokio::pin!(by_usb, by_wifi);
+        let (first, other) = tokio::select! {
+            r = &mut by_usb => match r {
+                Ok(s) => return Ok(s),
+                Err(e) => (Err(e), by_wifi.await),
+            },
+            r = &mut by_wifi => match r {
+                Ok(s) => return Ok(match tokio::time::timeout(AHEAD, by_usb).await { Ok(Ok(u)) => u, _ => s }),
+                Err(e) => (by_usb.await, Err(e)),
+            },
+        };
+        match (first, other) {
+            (Ok(s), _) | (_, Ok(s)) => Ok(s),
+            // A console that answered says more than one that did not.
+            (Err(a), Err(b)) if a == b => Err(a),
+            (Err(a), Err(b)) => Err(match (a.starts_with("Cannot reach"), b.starts_with("Cannot reach")) {
+                (true, false) => b,
+                (false, true) => a,
+                _ => format!("{a}\n{b}"),
+            }),
+        }
+    }
+
     /// The error's flag: true when a server answered, false when nothing was reachable.
     async fn connect_at(base: String, pin: &str) -> Result<Session, (bool, String)> {
         // The console is on the LAN: never route through a system proxy.

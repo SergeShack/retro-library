@@ -17,18 +17,19 @@ let rootsChanged = false;
 
 function deviceRow(d: Device): HTMLElement {
   const name = el("input", { value: d.name, title: "Name" });
-  const kind = el("select", {}, el("option", { value: "other", text: "Other", selected: d.kind !== "tortos" }),
+  const kind = el("select", { style: "max-width:105px" }, el("option", { value: "other", text: "Other", selected: d.kind !== "tortos" }),
     el("option", { value: "tortos", text: "TortOS / Android companion", selected: d.kind === "tortos" }));
-  const host = el("input", { value: d.host, placeholder: "address", title: "Over The Hare address", style: "max-width:130px" });
-  host.hidden = d.kind !== "tortos";
+  const host = el("input", { value: d.host, placeholder: "Wi-Fi", title: "Wi-Fi address", style: "max-width:122px" });
+  const usb = el("input", { value: d.usb_host, placeholder: "USB", title: "USB cable address (TortOS)", style: "max-width:98px" });
+  host.hidden = usb.hidden = d.kind !== "tortos";
   const save = async () => {
-    await call("save_device", { device: { id: d.id, name: name.value, kind: kind.value as DeviceKind, host: host.value } });
+    await call("save_device", { device: { id: d.id, name: name.value, kind: kind.value as DeviceKind, host: host.value, usb_host: usb.value } });
     await reload(); renderSettings();
   };
-  for (const x of [name, kind, host]) x.addEventListener("change", save);
+  for (const x of [name, kind, host, usb]) x.addEventListener("change", save);
   const n = state.games.filter((g) => g.devices.includes(d.id)).length;
   return el("div", { class: "item" },
-    el("span", { class: "dot", style: `background:${devColor(d)}` }), name, kind, host,
+    el("span", { class: "dot", style: `background:${devColor(d)}` }), name, kind, host, usb,
     el("button", { class: "x", type: "button", title: `Delete console (marks on ${n} games will be lost)`, text: "✕",
       onclick: async () => {
         await call("delete_device", { id: d.id });
@@ -88,7 +89,7 @@ async function addDevice(): Promise<void> {
   const name = $<HTMLInputElement>("#d-name");
   const value = name.value.trim();
   if (!value) { name.focus(); return; }
-  await call("save_device", { device: { id: 0, name: value, kind: $<HTMLSelectElement>("#d-kind").value as DeviceKind, host: "" } });
+  await call("save_device", { device: { id: 0, name: value, kind: $<HTMLSelectElement>("#d-kind").value as DeviceKind, host: "", usb_host: "" } });
   name.value = "";
   await reload(); renderSettings();
 }

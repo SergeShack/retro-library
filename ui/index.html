@@ -81,12 +81,14 @@
   <dialog id="console-dlg">
     <form method="dialog" class="dlg">
       <h3>Network console</h3>
-      <p class="hint"><b>TortOS:</b> open <b>MENU → Network Services → Over The Hare</b>; the server runs while that screen is open.<br>
+      <p class="hint"><b>TortOS:</b> open <b>MENU → Network Services → Over The Hare</b>, or <b>Down To The Wire</b> for the USB cable; the server runs while that screen is open.<br>
       <b>Android handheld:</b> open the <b>Retro Library Companion</b> app. Both show the address and PIN.</p>
       <div id="console-off">
         <label>Console<select id="c-device"></select></label>
         <label id="c-name-wrap">Name<input id="c-name" placeholder="TortOS" autocomplete="off" /></label>
-        <label>Console address<input id="c-host" placeholder="192.168.1.42" autocomplete="off" /></label>
+        <label>Wi-Fi address<input id="c-host" placeholder="192.168.1.42" autocomplete="off" /></label>
+        <label>USB cable address (TortOS)<input id="c-usb" placeholder="10.42.0.1" title="RG353VS, RG ARC-D and Pixel 2: 10.42.0.1. Trimui Brick: 10.55.0.2" autocomplete="off" /></label>
+        <p class="hint">One is enough. With both, the app uses the one that answers, the cable first.</p>
         <label>PIN<input id="c-pin" placeholder="1234" maxlength="8" inputmode="numeric" autocomplete="off" /></label>
         <p class="msg" id="c-msg"></p>
         <div class="row">

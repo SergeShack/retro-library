@@ -7,7 +7,7 @@ const GBA: &str = "Game Boy Advance";
 
 async fn connect(t: &TestApp, c: &Console, name: &str) -> i64 {
     let known = db::list_devices(&t.state().db.lock().unwrap()).unwrap().into_iter().find(|d| d.name == name).map_or(0, |d| d.id);
-    console_connect(t.state(), known, name.into(), c.host.clone(), PIN.into()).await.unwrap().device.id
+    console_connect(t.state(), known, name.into(), c.host.clone(), String::new(), PIN.into()).await.unwrap().device.id
 }
 
 async fn scan(t: &TestApp, lib: &TempDir) -> scan::ScanResult {
@@ -153,7 +153,7 @@ async fn connection_and_sending_errors() {
     let (t, lib, id) = gba_app().await;
     let c = Console::start(Kind::TortOs);
     assert_eq!(send_to_console(t.handle(), t.state(), vec![id]).await.err().unwrap(), "Console is not connected");
-    let wrong = console_connect(t.state(), 0, "X".into(), c.host.clone(), "0000".into()).await;
+    let wrong = console_connect(t.state(), 0, "X".into(), c.host.clone(), String::new(), "0000".into()).await;
     assert_eq!(wrong.err().unwrap(), "Wrong PIN");
     assert!(list_devices(t.state()).unwrap().is_empty(), "a failed login adds no console");
 
@@ -1126,4 +1126,23 @@ async fn a_failed_download_leaves_nothing_behind() {
     assert_eq!(d.errors.len(), 2);
     assert!(d.errors[1].contains("1 more not downloaded: the console has a new PIN"), "{d:?}");
     assert!(download_from_console(t.handle(), t.state(), all(), "elsewhere".into()).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn connects_by_the_cable_or_by_wifi() {
+    let (t, usb, wifi) = (TestApp::new(), Console::start(Kind::TortOs), Console::start(Kind::TortOs));
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    let go = |wifi: &str, usb: &str, pin: &str| console_connect(t.state(), 0, "RG".into(), wifi.into(), usb.into(), pin.into());
+    let at = |c: &Console| format!("http://{}", c.host);
+
+    let both = go(&wifi.host, &usb.host, PIN).await.unwrap();
+    assert_eq!(both.base, at(&usb), "the cable is faster");
+    assert_eq!((both.device.host.as_str(), both.device.usb_host.as_str()), (wifi.host.as_str(), usb.host.as_str()), "both are kept");
+    assert_eq!(go(&wifi.host, &closed, PIN).await.unwrap().base, at(&wifi));
+    assert_eq!(go(&closed, &usb.host, PIN).await.unwrap().base, at(&usb));
+    assert_eq!(go("", &usb.host, PIN).await.unwrap().base, at(&usb));
+    assert_eq!(go(&wifi.host, "", PIN).await.unwrap().base, at(&wifi));
+    assert_eq!(go(&wifi.host, &closed, "0000").await.err().unwrap(), "Wrong PIN");
+    let none = go(&closed, &closed.replace("127.0.0.1", "localhost"), PIN).await.err().unwrap();
+    assert!(none.starts_with("Cannot reach") && none.lines().count() == 2, "{none}");
 }

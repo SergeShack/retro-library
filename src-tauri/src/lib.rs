@@ -242,19 +242,22 @@ async fn console_connect(
     device_id: i64,
     name: String,
     host: String,
+    usb_host: String,
     pin: String,
 ) -> Res<ConsoleInfo> {
-    let s = hare::Session::connect(&host, &pin).await?;
+    let usb = if !host.trim().is_empty() && nearby::unplugged(&usb_host) { "" } else { usb_host.as_str() };
+    let s = hare::Session::connect_either(usb, &host, &pin).await?;
     log!("connected to {} (device {device_id})", s.base);
     let rom_folders = s.list("roms").await?.into_iter().filter(|e| e.dir).map(|e| e.name).collect();
     let device = {
         let conn = state.db.lock().unwrap();
         let mut d = if device_id == 0 {
-            db::Device { id: 0, name: if name.trim().is_empty() { "TortOS".into() } else { name }, kind: "tortos".into(), host: String::new() }
+            db::Device { id: 0, name: if name.trim().is_empty() { "TortOS".into() } else { name }, kind: "tortos".into(), host: String::new(), usb_host: String::new() }
         } else {
             db::get_device(&conn, device_id).map_err(err)?
         };
         d.host = host.trim().to_string();
+        d.usb_host = usb_host.trim().to_string();
         d.kind = "tortos".into();
         let id = db::save_device(&conn, &d)?;
         db::get_device(&conn, id).map_err(err)?

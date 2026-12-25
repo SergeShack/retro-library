@@ -56,6 +56,11 @@ pub fn on_cable() -> Vec<Place> {
         .collect()
 }
 
+/// Is this a console's address on the cable, with no such console plugged in? Then whatever answers there is something else.
+pub fn unplugged(host: &str) -> bool {
+    CABLE.iter().any(|c| c.to_string() == host.trim()) && !on_cable().iter().any(|p| p.host == host.trim())
+}
+
 /// A console serves the page to anyone, and its files only after the PIN. The Android companion has no page.
 async fn is_console(client: &reqwest::Client, base: &str) -> bool {
     let status = |path: &str| client.get(format!("{base}{path}")).send();
