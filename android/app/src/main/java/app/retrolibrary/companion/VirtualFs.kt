@@ -65,6 +65,7 @@ class VirtualFs(private val cfg: Config) {
             "NDS" to listOf("nds", "ds", "nintendods"),
             "3DS" to listOf("3ds", "n3ds", "nintendo3ds"),
             "PSP" to listOf("psp", "playstationportable"),
+            "Atari 2600" to listOf("atari2600", "2600", "a2600", "atarivcs"),
         )
 
         private const val N3DS = "3DS"

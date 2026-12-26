@@ -75,6 +75,7 @@ pub fn system_id(folder: &str) -> Option<u32> {
         "Saturn" => 22,
         "Dreamcast" => 23,
         "Neo Geo Pocket" => 25,
+        "Atari 2600" => 26,
         "TurboGrafx-16" => 31,
         "PlayStation" => 57,
         "PSP" => 61,

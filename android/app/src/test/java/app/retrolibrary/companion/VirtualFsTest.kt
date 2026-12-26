@@ -30,6 +30,15 @@ class VirtualFsTest {
         assertEquals("ROMs/gba/Quest.gba", rel(f.real("roms/Game Boy Advance/Quest.gba", forWrite = true)))
     }
 
+    @Test fun atari2600() {
+        assertEquals("ROMs/atari2600/Pitfall!.a26", rel(fs().real("roms/Atari 2600/Pitfall!.a26", forWrite = true)))
+        put("ROMs/atari2600/Adventure.bin"); put("RA/states/Stella/Adventure.state")
+        val f = fs()
+        assertEquals(listOf("Atari 2600"), f.names("roms"))
+        assertEquals("ROMs/atari2600/Adventure.bin", rel(f.real("roms/Atari 2600/Adventure.bin")))
+        assertEquals(listOf("Adventure.state"), f.names("states/Atari 2600"))
+    }
+
     @Test fun savesOfOneSystemOnly() {
         put("ROMs/snes/Chrono.sfc"); put("ROMs/gb/Tetris.gb")
         put("RA/saves/Snes9x/Chrono.srm"); put("RA/saves/Gambatte/Tetris.srm"); put("RA/saves/Chrono 2.srm"); put("RA/saves/Snes9x/Chrono.srm.part")

@@ -43,6 +43,7 @@ pub fn catalogs(folder: &str) -> &'static [&'static str] {
         "TurboGrafx-16" => &["NEC - PC Engine - TurboGrafx 16", "NEC - PC Engine CD - TurboGrafx-CD"],
         "Neo Geo Pocket" => &["SNK - Neo Geo Pocket"],
         "Neo Geo Pocket Color" => &["SNK - Neo Geo Pocket Color"],
+        "Atari 2600" => &["Atari - 2600"],
         _ => &[],
     }
 }
@@ -777,6 +778,14 @@ game (
         assert!(png.len() > 100_000);
         let dir = std::env::temp_dir().join("rl-scrape-cache");
         std::fs::create_dir_all(&dir).unwrap();
+        let atari = catalogs("Atari 2600")[0];
+        let covers = cover_index(&c, &dir, atari).await.unwrap();
+        let m = meta_index(&c, &dir, atari).await;
+        for game in ["Pitfall! (USA)", "Adventure (USA)", "Pitfall! (1982) (Activision) [!]"] {
+            let name = best_match(game, &covers).unwrap();
+            assert!(download_cover(&c, atari, name).await.unwrap().len() > 1000);
+            assert!(m[best_match(game, m.keys()).unwrap()].genre.is_some(), "{game}");
+        }
         let m = meta_index(&c, &dir, "Nintendo - Super Nintendo Entertainment System").await;
         let ct = &m[best_match("Chrono Trigger (USA)", m.keys()).unwrap()];
         assert_eq!(ct.year.as_deref(), Some("1995"));

@@ -470,6 +470,16 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn bin_goes_by_the_folder() {
+        let root = Path::new("/roms");
+        let of = |p: &str| detect_system(root, &root.join(p), "bin").map(|s| s.folder);
+        assert_eq!(of("atari2600/Pitfall! (USA).bin"), Some("Atari 2600"));
+        assert_eq!(of("Atari - 2600/P/Pitfall! (USA).bin"), Some("Atari 2600"));
+        assert_eq!(of("Mega Drive/Sonic (USA).bin"), Some("Genesis"));
+        assert_eq!(of("misc/Pitfall! (USA).bin"), None);
+    }
+
+    #[test]
     fn titles() {
         assert_eq!(clean_title("Contra (USA) [!]"), "Contra");
         assert_eq!(clean_title("Final_Fantasy_VI (Japan) (Rev 1)"), "Final Fantasy VI");

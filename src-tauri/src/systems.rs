@@ -51,6 +51,8 @@ pub const SYSTEMS: &[System] = &[
     // PPSSPP and Azahar on Android handhelds (companion). EBOOT.PBP is left out: mostly PS1 games, which PPSSPP cannot run.
     sys!("PSP", "PSP", "PSP", "#4F7CAC", ["iso", "cso", "chd"], ["playstationportable", "sonypsp"]),
     sys!("Nintendo 3DS", "3DS", "3DS", "#D4477A", ["3ds", "cci", "cxi", "cia", "zcci", "zcxi", "zcia"], ["n3ds", "nintendo3ds", "new3ds"]),
+    // Stella in RetroArch on Android handhelds (companion). Most ROMs are .bin, so only the folder tells them from Genesis.
+    sys!("Atari 2600", "Atari 2600", "A2600", "#B5703C", ["a26", "bin", "zip"], ["atari2600", "2600", "atarivcs", "a26"]),
     // Android games installed on a handheld; imported from the companion app, never scanned.
     sys!("Android", "Android", "ANDROID", "#3DDC84", [], []),
 ];
@@ -122,5 +124,11 @@ mod tests {
         assert_eq!(by_dir_name("PlayStation Portable").unwrap().folder, "PSP");
         assert_eq!(by_ext("cso").unwrap().folder, "PSP");
         assert_eq!(by_ext("cia").unwrap().folder, "3DS");
+        for dir in ["atari2600", "Atari 2600", "Atari - 2600", "Atari VCS", "2600"] {
+            assert_eq!(by_dir_name(dir).unwrap().folder, "Atari 2600", "{dir}");
+        }
+        assert!(by_dir_name("Atari 7800").is_none());
+        assert_eq!(by_ext("a26").unwrap().folder, "Atari 2600");
+        assert!(by_ext("bin").is_none());
     }
 }
