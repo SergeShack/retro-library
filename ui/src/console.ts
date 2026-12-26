@@ -68,7 +68,7 @@ function fillConsoleForm(): void {
 export function openConsole(): void {
   const tortos = state.devices.filter((d) => d.kind === "tortos");
   const sel = $<HTMLSelectElement>("#c-device");
-  sel.replaceChildren(...tortos.map((d) => el("option", { value: d.id, text: d.name })),
+  sel.replaceChildren(...tortos.map((d) => el("option", { value: d.id, text: d.name + (d.os ? ` · ${d.os === "android" ? "Android" : "TortOS"}` : "") })),
     el("option", { value: 0, text: "＋ New network console…" }));
   const last = Number(state.settings.last_device ?? 0);
   sel.value = String(tortos.some((d) => d.id === last) ? last : (tortos[0]?.id ?? 0));
@@ -85,15 +85,17 @@ async function connectConsole(): Promise<void> {
   if (!(host || usbHost) || !pin) { toast("Enter an address and the PIN", true); return; }
   const btn = $<HTMLButtonElement>("#c-connect");
   btn.disabled = true; btn.textContent = "Connecting…";
+  const chosen = Number($<HTMLSelectElement>("#c-device").value);
   try {
     const info = await call("console_connect", {
-      deviceId: Number($<HTMLSelectElement>("#c-device").value), name: input("#c-name").value.trim(), host, usbHost, pin });
+      deviceId: chosen, name: input("#c-name").value.trim(), host, usbHost, pin });
     state.settings.last_device = String(info.device.id);
     void call("set_setting", { key: "last_device", value: String(info.device.id) });
     state.devices = await call("list_devices");
     misses = 0;
     setConsole(info);
-    toast(`Connected: ${info.device.name}`);
+    const other = chosen !== 0 && chosen !== info.device.id;
+    toast(`Connected: ${info.device.name}${other ? `, because ${info.device.os === "android" ? "Android" : "TortOS"} is running there` : ""}`);
     // What is on it may have changed since the last time. Takes a moment, so nobody waits for it.
     void look(() => refreshGames(true)).catch(() => undefined);
   } finally {

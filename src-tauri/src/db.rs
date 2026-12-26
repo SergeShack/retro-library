@@ -167,6 +167,10 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              PRAGMA user_version = 10;",
         )?;
     }
+    if v < 11 {
+        // One handheld can start TortOS or Android, each with games of its own at the same address.
+        conn.execute_batch("ALTER TABLE devices ADD COLUMN os TEXT NOT NULL DEFAULT ''; PRAGMA user_version = 11;")?;
+    }
     Ok(())
 }
 
@@ -226,17 +230,46 @@ pub struct Device {
     /// Its address on the USB cable.
     #[serde(default)]
     pub usb_host: String,
+    /// What answers there: "tortos", "android" (the companion app) or "" until the first connection.
+    #[serde(default)]
+    pub os: String,
+}
+
+/// The entry to connect as, now that `os` has answered at `host`. A handheld with both systems has two
+/// entries with one address, and the marks of one must not be written over those of the other.
+pub fn entry_for(devices: &[Device], chosen: &Device, host: &str, os: &str) -> Result<i64, String> {
+    let label = |os: &str| if os == "android" { "Android" } else { "TortOS" };
+    if chosen.os == os {
+        return Ok(chosen.id);
+    }
+    let same: Vec<&Device> = devices.iter()
+        .filter(|d| d.id != chosen.id && d.kind == "tortos" && !d.host.is_empty() && (d.host == host.trim() || d.host == chosen.host))
+        .collect();
+    if let Some(d) = same.iter().find(|d| d.os == os) {
+        return Ok(d.id);
+    }
+    match same.iter().find(|d| d.os.is_empty()) {
+        Some(d) if chosen.os.is_empty() => Err(format!(
+            "\"{}\" and \"{}\" have the same address, and {} answers there now. In Setup, choose which of them is TortOS and which is Android, then connect again.",
+            chosen.name, d.name, label(os))),
+        // The chosen one is the other system, so this is the one left.
+        Some(d) => Ok(d.id),
+        None if chosen.os.is_empty() => Ok(chosen.id),
+        None => Err(format!(
+            "\"{}\" is {}, but {} answers at this address. Choose another console or add a new one. If it has changed for good, choose its system in Setup.",
+            chosen.name, label(&chosen.os), label(os))),
+    }
 }
 
 pub fn list_devices(conn: &Connection) -> rusqlite::Result<Vec<Device>> {
-    let mut st = conn.prepare("SELECT id, name, kind, host, usb_host FROM devices ORDER BY id")?;
-    let rows = st.query_map([], |r| Ok(Device { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, host: r.get(3)?, usb_host: r.get(4)? }))?;
+    let mut st = conn.prepare("SELECT id, name, kind, host, usb_host, os FROM devices ORDER BY id")?;
+    let rows = st.query_map([], |r| Ok(Device { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, host: r.get(3)?, usb_host: r.get(4)?, os: r.get(5)? }))?;
     rows.collect()
 }
 
 pub fn get_device(conn: &Connection, id: i64) -> rusqlite::Result<Device> {
-    conn.query_row("SELECT id, name, kind, host, usb_host FROM devices WHERE id=?1", [id], |r| {
-        Ok(Device { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, host: r.get(3)?, usb_host: r.get(4)? })
+    conn.query_row("SELECT id, name, kind, host, usb_host, os FROM devices WHERE id=?1", [id], |r| {
+        Ok(Device { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, host: r.get(3)?, usb_host: r.get(4)?, os: r.get(5)? })
     })
 }
 
@@ -247,12 +280,13 @@ pub fn save_device(conn: &Connection, d: &Device) -> Result<i64, String> {
         return Err("A console needs a name".into());
     }
     let kind = if d.kind == "tortos" { "tortos" } else { "other" };
+    let os = if kind == "tortos" && matches!(d.os.as_str(), "tortos" | "android") { d.os.as_str() } else { "" };
     if d.id == 0 {
-        conn.execute("INSERT INTO devices(name, kind, host, usb_host) VALUES(?1,?2,?3,?4)", params![name, kind, d.host.trim(), d.usb_host.trim()])
+        conn.execute("INSERT INTO devices(name, kind, host, usb_host, os) VALUES(?1,?2,?3,?4,?5)", params![name, kind, d.host.trim(), d.usb_host.trim(), os])
             .map_err(|e| e.to_string())?;
         Ok(conn.last_insert_rowid())
     } else {
-        conn.execute("UPDATE devices SET name=?1, kind=?2, host=?3, usb_host=?4 WHERE id=?5", params![name, kind, d.host.trim(), d.usb_host.trim(), d.id])
+        conn.execute("UPDATE devices SET name=?1, kind=?2, host=?3, usb_host=?4, os=?5 WHERE id=?6", params![name, kind, d.host.trim(), d.usb_host.trim(), os, d.id])
             .map_err(|e| e.to_string())?;
         Ok(d.id)
     }
@@ -525,12 +559,27 @@ mod tests {
         assert_eq!(list_tags(&c).unwrap().len(), 1);
         assert!(update_game(&c, 1, &GamePatch { status: Some("x".into()), ..Default::default() }).is_err());
 
-        let d = save_device(&c, &Device { id: 0, name: "Miyoo".into(), kind: "other".into(), host: String::new(), usb_host: String::new() }).unwrap();
+        let d = save_device(&c, &Device { id: 0, name: "Miyoo".into(), kind: "other".into(), host: String::new(), usb_host: String::new(), os: String::new() }).unwrap();
         set_on_device(&mut c, &[1], d, true).unwrap();
         set_on_device(&mut c, &[1], d, true).unwrap();
         assert_eq!(get_game(&c, 1).unwrap().devices, vec![d]);
         delete_device(&c, d).unwrap();
         assert!(list_games(&c).unwrap()[0].devices.is_empty());
+    }
+
+    #[test]
+    fn one_handheld_with_two_systems() {
+        let d = |id: i64, host: &str, os: &str| Device { id, name: format!("C{id}"), kind: "tortos".into(), host: host.into(), usb_host: String::new(), os: os.into() };
+        let go = |all: &[Device], os: &str| entry_for(all, &all[0], &all[0].host, os);
+        assert_eq!(go(&[d(1, "a", "tortos"), d(2, "a", "android")], "tortos"), Ok(1));
+        assert_eq!(go(&[d(1, "a", "tortos"), d(2, "a", "android")], "android"), Ok(2));
+        assert_eq!(go(&[d(1, "a", "tortos"), d(2, "a", "")], "android"), Ok(2));
+        assert_eq!(go(&[d(1, "a", ""), d(2, "a", "android")], "android"), Ok(2));
+        assert_eq!(go(&[d(1, "a", ""), d(2, "a", "android")], "tortos"), Ok(1));
+        assert_eq!(go(&[d(1, "a", ""), d(2, "b", "android")], "android"), Ok(1), "the first connection tells");
+        assert!(go(&[d(1, "a", ""), d(2, "a", "")], "android").unwrap_err().contains("same address"));
+        assert!(go(&[d(1, "a", "tortos"), d(2, "b", "android")], "android").unwrap_err().contains("is TortOS, but Android"));
+        assert!(go(&[d(1, "", "tortos"), d(2, "", "android")], "android").is_err(), "no address is not the same address");
     }
 
     #[test]
@@ -551,7 +600,7 @@ mod tests {
         let c = open(&p).unwrap();
         c.execute("INSERT INTO games(path,file_name,title,system,added_at) VALUES('m','RR (USA)_mixed.cue','RR mixed','Saturn',0)", []).unwrap();
         // Back to what version 2 looked like.
-        c.execute_batch("ALTER TABLE games DROP COLUMN title_id; ALTER TABLE games DROP COLUMN encrypted; ALTER TABLE save_backups DROP COLUMN hashes; ALTER TABLE games DROP COLUMN manual; ALTER TABLE games DROP COLUMN discs; DROP TABLE playlists; ALTER TABLE devices DROP COLUMN usb_host; INSERT INTO devices(name, kind, host) VALUES('Cable', 'tortos', '10.42.0.1'); PRAGMA user_version = 2;").unwrap();
+        c.execute_batch("ALTER TABLE games DROP COLUMN title_id; ALTER TABLE games DROP COLUMN encrypted; ALTER TABLE save_backups DROP COLUMN hashes; ALTER TABLE games DROP COLUMN manual; ALTER TABLE games DROP COLUMN discs; DROP TABLE playlists; ALTER TABLE devices DROP COLUMN usb_host; ALTER TABLE devices DROP COLUMN os; INSERT INTO devices(name, kind, host) VALUES('Cable', 'tortos', '10.42.0.1'); PRAGMA user_version = 2;").unwrap();
         drop(c);
         let c = open(&p).unwrap();
         assert_eq!(c.query_row("SELECT title FROM games WHERE path='m'", [], |r| r.get::<_, String>(0)).unwrap(), "RR");

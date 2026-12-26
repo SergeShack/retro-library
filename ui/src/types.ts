@@ -52,6 +52,8 @@ export interface Device {
   host: string;
   /** Address on the USB cable. */
   usb_host: string;
+  /** What answers there; empty until the first connection. */
+  os: "tortos" | "android" | "";
 }
 
 export type DeviceKind = "tortos" | "other";

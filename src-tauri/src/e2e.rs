@@ -477,7 +477,7 @@ async fn nintendo_3ds_saves_go_by_title() {
     // Consoles that have no Azahar are refused before anything is written.
     for kind in [Kind::TortOs, Kind::OldCompanion] {
         let c = Console::start(kind);
-        connect(&t, &c, "Other").await;
+        connect(&t, &c, if kind == Kind::TortOs { "Other" } else { "Other Android" }).await;
         assert!(plan_transfer(t.state(), b.id, false).await.is_err());
         let r = backup_saves(t.handle(), t.state(), vec![metroid.id]).await;
         assert!(r.map_or(true, |r| r.saved == 0 && r.notes.len() == 1));
@@ -1248,4 +1248,24 @@ async fn connects_by_the_cable_or_by_wifi() {
     assert_eq!(go(&wifi.host, &closed, "0000").await.err().unwrap(), "Wrong PIN");
     let none = go(&closed, &closed.replace("127.0.0.1", "localhost"), PIN).await.err().unwrap();
     assert!(none.starts_with("Cannot reach") && none.lines().count() == 2, "{none}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn marks_of_two_systems_on_one_handheld_stay_apart() {
+    let (t, _lib, id) = gba_app().await;
+    let (tortos, android) = (Console::start(Kind::TortOs), Console::start(Kind::Companion));
+    let brick = connect(&t, &tortos, "ARC").await;
+    // The handheld was started with Android instead: the same address, another system.
+    let go = |device: i64| console_connect(t.state(), device, "".into(), android.host.clone(), String::new(), PIN.into());
+    let refused = go(brick).await.err().unwrap();
+    assert!(refused.contains("\"ARC\" is TortOS, but Android"), "{refused}");
+    assert_eq!(db::get_device(&t.state().db.lock().unwrap(), brick).unwrap().host, tortos.host, "nothing is changed");
+
+    let duo = go(0).await.unwrap().device;
+    assert_eq!((duo.name.as_str(), duo.os.as_str()), ("Android", "android"));
+    android.put("roms/Game Boy Advance/Quest (USA).gba", "x");
+    assert_eq!(go(brick).await.unwrap().device.id, duo.id, "the entry of what answers there");
+    console_refresh(t.handle(), t.state()).await.unwrap();
+    assert_eq!(t.game("Quest (USA).gba").devices, [duo.id]);
+    assert_eq!(t.game("Quest (USA).gba").id, id);
 }

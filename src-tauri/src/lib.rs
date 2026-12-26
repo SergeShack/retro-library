@@ -287,22 +287,30 @@ async fn console_connect(
 ) -> Res<ConsoleInfo> {
     let usb = if !host.trim().is_empty() && nearby::unplugged(&usb_host) { "" } else { usb_host.as_str() };
     let s = hare::Session::connect_either(usb, &host, &pin).await?;
-    log!("connected to {} (device {device_id})", s.base);
+    let os = if s.is_companion().await? { "android" } else { "tortos" };
     let rom_folders = s.list("roms").await?.into_iter().filter(|e| e.dir).map(|e| e.name).collect();
     let device = {
         let conn = state.db.lock().unwrap();
         let mut d = if device_id == 0 {
-            db::Device { id: 0, name: if name.trim().is_empty() { "TortOS".into() } else { name }, kind: "tortos".into(), host: String::new(), usb_host: String::new() }
+            let name = if !name.trim().is_empty() { name } else if os == "android" { "Android".into() } else { "TortOS".into() };
+            db::Device { id: 0, name, kind: "tortos".into(), host: String::new(), usb_host: String::new(), os: os.into() }
         } else {
-            db::get_device(&conn, device_id).map_err(err)?
+            let chosen = db::get_device(&conn, device_id).map_err(err)?;
+            let right = db::entry_for(&db::list_devices(&conn).map_err(err)?, &chosen, &host, os).inspect_err(|e| log!("not connected to {}: {e}", s.base))?;
+            db::get_device(&conn, right).map_err(err)?
         };
         d.host = host.trim().to_string();
-        d.usb_host = usb_host.trim().to_string();
+        // Only TortOS has a cable address: another entry keeps its own.
+        if d.id == device_id || device_id == 0 {
+            d.usb_host = usb_host.trim().to_string();
+        }
         d.kind = "tortos".into();
+        d.os = os.into();
         let id = db::save_device(&conn, &d)?;
         db::get_device(&conn, id).map_err(err)?
     };
     let base = s.base.clone();
+    log!("connected to {base} (device {}, {os}{})", device.id, if device_id != 0 && device.id != device_id { format!("; {device_id} was chosen") } else { String::new() });
     forget_card(&state);
     *state.console.lock().await = Some((device.id, s));
     Ok(ConsoleInfo { device, base, rom_folders })

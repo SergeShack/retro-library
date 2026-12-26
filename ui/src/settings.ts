@@ -11,20 +11,26 @@ import { reload } from "./render";
 import { devColor, state } from "./state";
 import { toast } from "./toast";
 import { checksAtStart } from "./updates";
-import type { Device, DeviceKind, ScreenScraperView } from "./types";
+import type { Device, ScreenScraperView } from "./types";
 
 /** Folders were added or removed: scan when the dialog closes. */
 let rootsChanged = false;
 
+/** The choice in a list of systems, as a console keeps it. */
+const system = (v: string): Pick<Device, "kind" | "os"> =>
+  v === "other" ? { kind: "other", os: "" } : { kind: "tortos", os: v as Device["os"] };
+
 function deviceRow(d: Device): HTMLElement {
   const name = el("input", { value: d.name, title: "Name" });
   const kind = el("select", { style: "max-width:105px" }, el("option", { value: "other", text: "Other", selected: d.kind !== "tortos" }),
-    el("option", { value: "tortos", text: "TortOS / Android companion", selected: d.kind === "tortos" }));
+    el("option", { value: "tortos", text: "TortOS", selected: d.kind === "tortos" && d.os === "tortos" }),
+    el("option", { value: "android", text: "Android companion", selected: d.kind === "tortos" && d.os === "android" }));
+  if (d.kind === "tortos" && !d.os) kind.append(el("option", { value: "", text: "TortOS or Android?", selected: true }));
   const host = el("input", { value: d.host, placeholder: "Wi-Fi", title: "Wi-Fi address", style: "max-width:122px" });
   const usb = el("input", { value: d.usb_host, placeholder: "USB", title: "USB cable address (TortOS)", style: "max-width:98px" });
   host.hidden = usb.hidden = d.kind !== "tortos";
   const save = async () => {
-    await call("save_device", { device: { id: d.id, name: name.value, kind: kind.value as DeviceKind, host: host.value, usb_host: usb.value } });
+    await call("save_device", { device: { id: d.id, name: name.value, ...system(kind.value), host: host.value, usb_host: usb.value } });
     await reload(); renderSettings();
   };
   for (const x of [name, kind, host, usb]) x.addEventListener("change", save);
@@ -92,7 +98,7 @@ async function addDevice(): Promise<void> {
   const name = $<HTMLInputElement>("#d-name");
   const value = name.value.trim();
   if (!value) { name.focus(); return; }
-  await call("save_device", { device: { id: 0, name: value, kind: $<HTMLSelectElement>("#d-kind").value as DeviceKind, host: "", usb_host: "" } });
+  await call("save_device", { device: { id: 0, name: value, ...system($<HTMLSelectElement>("#d-kind").value), host: "", usb_host: "" } });
   name.value = "";
   await reload(); renderSettings();
 }

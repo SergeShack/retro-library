@@ -66,6 +66,7 @@ titles and folder names stay, so look through it first.
 - **Covers:** picked up automatically from `.media/`, `Imgs/`, `images/`,
   `boxart/`, `covers/` next to the ROM (by file name), or chosen by hand.
 - **Consoles.** A list of your consoles (⚙ Setup): with TortOS or any other.
+  A handheld that starts both TortOS and Android gets an entry for each; the app sees which one answers and uses the right entry.
   Each game is marked with the consoles it is installed on; the sidebar filters
   by "what can I play where" and "not installed anywhere". Marks can be set
   for several selected games at once.

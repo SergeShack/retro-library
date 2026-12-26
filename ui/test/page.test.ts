@@ -323,6 +323,16 @@ describe("console", () => {
     expect(app.sent("console_connect")).toEqual([{ deviceId: 2, name: "", host: "", usbHost: "10.42.0.1", pin: "1234" }]);
   });
 
+  it("says when another entry of the same handheld was meant", async () => {
+    await startApp(library(), { console_connect: () => ({ device: DUO, base: "http://10.0.0.5", rom_folders: [] }) });
+    await click("#btn-console");
+    expect(texts("#c-device option")).toEqual(["Brick · TortOS", "Duo · Android", "＋ New network console…"]);
+    await type("#c-pin", "1234");
+    await click("#c-connect");
+    expect($("#btn-console").textContent).toBe("● Duo");
+    expect($("#toasts").textContent).toContain("Connected: Duo, because Android is running there");
+  });
+
   it("asks for the PIN and shows why a login failed", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const app = await startApp(library(), { console_connect: () => { throw "Wrong PIN"; } });
@@ -515,7 +525,11 @@ describe("setup", () => {
     await click("#btn-settings");
     await type("#d-name", "  Miyoo ");
     await click("#d-add");
-    expect(app.sent("save_device")).toEqual([{ device: { id: 0, name: "Miyoo", kind: "other", host: "", usb_host: "" } }]);
+    expect(app.sent("save_device")).toEqual([{ device: { id: 0, name: "Miyoo", kind: "other", host: "", usb_host: "", os: "" } }]);
+    await type("#d-name", "Duo");
+    await type("#d-kind", "android", "change");
+    await click("#d-add");
+    expect(app.sent("save_device")[1]).toEqual({ device: { id: 0, name: "Duo", kind: "tortos", host: "", usb_host: "", os: "android" } });
     await click("#s-enhance");
     expect(app.sent("set_setting")).toEqual([{ key: "enhance_covers", value: "0" }]);
   });
