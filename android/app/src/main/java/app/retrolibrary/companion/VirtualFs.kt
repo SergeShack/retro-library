@@ -37,6 +37,9 @@ class VirtualFs(private val cfg: Config) {
     /** A file an emulator here reads its save from. */
     data class Place(val name: String, val app: String, val file: File)
 
+    /** Everything in a system's ROM folder; [unread] are folders that did not open, and why. */
+    class Tree(val files: List<Entry>, val unread: List<Pair<String, String>>)
+
     class BadPath(msg: String) : Exception(msg)
 
     companion object {
@@ -79,6 +82,11 @@ class VirtualFs(private val cfg: Config) {
         private val ID = Regex("[0-9A-Fa-f]{32}")
         /** What RetroArch's cores call battery saves, clocks and memory cards; anything else next to a ROM is no save. */
         private val SAVE_TYPES = setOf("sav", "srm", "rtc", "eep", "sra", "fla", "mpk", "bkr", "bcr", "smpc", "mcr")
+
+        /** How deep Retro Library looks inside a system's folder: "Game/discs/Game 1.cue". */
+        private const val TREE_DEPTH = 3
+        /** How long what was found on the card counts, in nanoseconds. Someone can copy games there at any time. */
+        private const val KEEP = 5_000_000_000
 
         private fun isMemstick(d: File) = File(d, "SAVEDATA").isDirectory || File(d, "PPSSPP_STATE").isDirectory
 
@@ -160,7 +168,20 @@ class VirtualFs(private val cfg: Config) {
 
     private val romRoots: List<File> = (listOf(cfg.romsRoot) + cfg.moreRoms).distinctBy { it.absolutePath }
 
+    private class Kept(val at: Long, val dir: File?)
+    private val romDirCache = java.util.concurrent.ConcurrentHashMap<Pair<File, String>, Kept>()
+
+    /** Kept for a few seconds: finding it lists the whole ROM folder and the system's, and every request asks for it. */
     private fun romDirIn(root: File, system: String): File? {
+        val now = System.nanoTime()
+        romDirCache[root to system]?.let { if (now - it.at < KEEP) return it.dir }
+        return findRomDir(root, system).also { romDirCache[root to system] = Kept(now, it) }
+    }
+
+    /** Something here is about to change, or has. */
+    private fun forget() { stemCache.clear(); romDirCache.clear() }
+
+    private fun findRomDir(root: File, system: String): File? {
         // PPSSPP's own PSP folder can lie right in the ROMs folder; it holds no games.
         val names = (root.listFiles() ?: return null).filter { it.isDirectory && !(system == PSP && isMemstick(it)) }
         val own = ((ALIASES[system] ?: emptyList()) + system).mapNotNull { a -> names.firstOrNull { it.name.equals(a, ignoreCase = true) } }
@@ -197,7 +218,7 @@ class VirtualFs(private val cfg: Config) {
     private fun romDirWith(system: String, name: String): File? = romDirs(system).firstOrNull { File(it, name).exists() }
 
     private fun romDirForWrite(system: String): File =
-        romDirIn(cfg.romsRoot, system) ?: File(cfg.romsRoot, (ALIASES[system] ?: listOf(system)).first { !isMemstick(File(cfg.romsRoot, it)) }).also { it.mkdirs() }
+        romDirIn(cfg.romsRoot, system) ?: File(cfg.romsRoot, (ALIASES[system] ?: listOf(system)).first { !isMemstick(File(cfg.romsRoot, it)) }).also { it.mkdirs(); forget() }
 
     private fun systemsWithRoms(): List<String> = ALIASES.keys.filter { romDir(it) != null }
 
@@ -206,7 +227,7 @@ class VirtualFs(private val cfg: Config) {
     /** Stems of every ROM of one system. Kept for a few seconds: one backup asks for them for every file. */
     private fun romStems(system: String): Set<String> {
         val now = System.nanoTime()
-        stemCache[system]?.let { (at, stems) -> if (now - at < 5_000_000_000) return stems }
+        stemCache[system]?.let { (at, stems) -> if (now - at < KEEP) return stems }
         return readStems(system).also { stemCache[system] = now to it }
     }
 
@@ -422,7 +443,7 @@ class VirtualFs(private val cfg: Config) {
     fun real(path: String, forWrite: Boolean = false): File? {
         val s = segments(path)
         if (s.isEmpty()) return null
-        if (forWrite && s[0] == "roms") stemCache.clear()
+        if (forWrite && s[0] == "roms") forget()
         return when (s[0]) {
             "roms" -> when {
                 s.size == 1 -> cfg.romsRoot
@@ -494,6 +515,40 @@ class VirtualFs(private val cfg: Config) {
             .map { Entry(it.name, "$prefix/${it.name}", it.isDirectory, if (it.isFile) it.length() else 0, it.lastModified() / 1000) }
     }
 
+    /**
+     * All files of roms/<System> at once, three folders deep, with paths that begin at the system. Asking for
+     * every folder by itself takes minutes when each game has its own. Null when the path is no system.
+     */
+    fun tree(path: String): Tree? {
+        val s = segments(path)
+        if (s.size != 2 || s[0] != "roms") return null
+        val sys = systemOf(s[1]) ?: return null
+        val files = ArrayList<Entry>()
+        val unread = ArrayList<Pair<String, String>>()
+        val top = HashSet<String>()
+        fun walk(dir: File, rel: String, depth: Int) {
+            try {
+                java.nio.file.Files.newDirectoryStream(dir.toPath()).use { all ->
+                    for (p in all) {
+                        val name = p.fileName.toString()
+                        // The main folder's comes first when a name is on internal storage and on the card, as in [list].
+                        if (name.startsWith(".") || name.endsWith(".part") || (depth == 0 && !top.add(name))) continue
+                        // One question to the card for all of it: File asks again for the kind, the size and the time.
+                        val a = try { java.nio.file.Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes::class.java) } catch (_: java.io.IOException) { continue }
+                        if (!a.isDirectory) files += Entry(name, "$rel/$name", false, a.size(), a.lastModifiedTime().toMillis() / 1000)
+                        else if (depth < TREE_DEPTH) walk(p.toFile(), "$rel/$name", depth + 1)
+                    }
+                }
+            } catch (e: java.io.IOException) {
+                unread += rel to "cannot be read (${e.javaClass.simpleName})"
+            } catch (e: java.nio.file.DirectoryIteratorException) {
+                unread += rel to "cannot be read (${e.cause?.javaClass?.simpleName})"
+            }
+        }
+        for (d in romDirs(sys)) walk(d, s[1], 0)
+        return Tree(files, unread)
+    }
+
     fun mkdir(path: String): Boolean {
         val s = segments(path)
         if (s.isEmpty()) return true
@@ -518,6 +573,6 @@ class VirtualFs(private val cfg: Config) {
         val f = real(path) ?: return Del.REFUSED
         if (!f.exists()) return Del.MISSING
         if (f.isDirectory && (f.list()?.isNotEmpty() == true)) return Del.NOT_EMPTY
-        return if (f.delete()) Del.OK else Del.REFUSED
+        return if (f.delete()) Del.OK.also { forget() } else Del.REFUSED
     }
 }

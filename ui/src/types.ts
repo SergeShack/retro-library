@@ -365,6 +365,8 @@ export interface OnlyThere {
   /** Library folders that are there now. */
   roots: Folder[];
   problems: string[];
+  /** Unix seconds of the look it comes from, if that was in an earlier connection. */
+  since: number | null;
 }
 
 /** lib.rs: DownloadResult */

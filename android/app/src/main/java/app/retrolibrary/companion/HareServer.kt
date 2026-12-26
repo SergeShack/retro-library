@@ -16,7 +16,8 @@ import java.util.concurrent.Executors
 /**
  * A small HTTP server speaking the Over The Hare API that Retro Library already uses for TortOS:
  * POST /api/auth (body = PIN) sets cookie `hare`; then /api/list, /api/file (GET/PUT),
- * /api/mkdir, /api/delete, all with ?p=<path>. Plus GET /api/info and /api/saveplace.
+ * /api/mkdir, /api/delete, all with ?p=<path>. Plus GET /api/info, /api/saveplace and
+ * /api/tree?p=roms/<System>, every file of a system at once.
  *
  * Pure JVM (no Android classes), so it runs in desktop tests too.
  */
@@ -40,7 +41,7 @@ class HareServer(
     @Volatile var port: Int = 0; private set
 
     companion object {
-        const val VERSION = "0.5.10"
+        const val VERSION = "0.5.11"
         fun newPin(): String = (SecureRandom().nextInt(9000) + 1000).toString()
     }
 
@@ -208,6 +209,13 @@ class HareServer(
                         "{\"name\":${q(it.name)},\"path\":${q(it.path)},\"dir\":${it.dir},\"size\":${it.size},\"mtime\":${it.mtime}}"
                     }
                     json(out, "{\"path\":${q(VirtualFs.segments(p).joinToString("/"))},\"entries\":[$entries]}")
+                }
+                "/api/tree" -> {
+                    drain(r)
+                    val t = fs.tree(p) ?: return text(out, 404, "not found")
+                    val files = t.files.joinToString(",") { "{\"path\":${q(it.path)},\"size\":${it.size},\"mtime\":${it.mtime}}" }
+                    val unread = t.unread.joinToString(",") { "{\"path\":${q(it.first)},\"why\":${q(it.second)}}" }
+                    json(out, "{\"files\":[$files],\"unread\":[$unread]}")
                 }
                 "/api/file" -> when (r.method) {
                     "GET" -> { drain(r); getFile(p, out) }

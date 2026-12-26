@@ -137,6 +137,16 @@ class HareServerTest {
         for (p in listOf("", "roms", "saves", "saves/SNES")) assertEquals(p, 400, ask("POST", "delete", p).code)
     }
 
+    @Test fun aWholeSystemAtOnce() {
+        assertEquals(401, ask("GET", "tree", "roms/SNES").code)
+        login()
+        File(tmp.root, "ROMs/snes/Say \"Hi\"").mkdirs()
+        File(tmp.root, "ROMs/snes/Say \"Hi\"/a.sfc").apply { writeText("rom"); setLastModified(1_700_000_000_000) }
+        assertEquals("{\"files\":[{\"path\":\"SNES/Say \\\"Hi\\\"/a.sfc\",\"size\":3,\"mtime\":1700000000}],\"unread\":[]}", ask("GET", "tree", "roms/SNES").text)
+        assertEquals(404, ask("GET", "tree", "roms").code)
+        assertEquals(400, ask("GET", "tree", "roms/../x").code)
+    }
+
     @Test fun androidGames() {
         login()
         assertEquals("[{\"package\":\"com.game\",\"label\":\"Say \\\"Hi\\\"\",\"game\":true,\"version\":\"1.0\",\"installed\":5}]", ask("GET", "apps").text)

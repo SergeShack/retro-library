@@ -86,7 +86,7 @@ pub enum Kind {
     TortOs,
     /// Retro Library Companion on a handheld with RetroArch (VBA Next), GBA DS and one Android game.
     Companion,
-    /// A companion from before it could receive saves of other consoles.
+    /// A companion from before it could receive saves of other consoles, or list a whole system.
     OldCompanion,
 }
 
@@ -207,6 +207,15 @@ fn answer(method: &str, api: &str, p: &str, body: Vec<u8>, kind: Kind, card: &Te
             places.push(place(format!("{stem}.sav"), "GBA DS", "Games/gba"));
         }
         return json(serde_json::json!({"places": places, "note": null}));
+    }
+    if kind == Kind::Companion && api == "/api/tree" {
+        let system = p.strip_prefix("roms/").unwrap_or_default();
+        let files: Vec<_> = crate::saves::walk(&card.path().join(p))
+            .into_iter()
+            .filter(|(rel, _)| rel.matches('/').count() <= 3)
+            .map(|(rel, f)| serde_json::json!({"path": format!("{system}/{rel}"), "size": f.metadata().unwrap().len(), "mtime": 1_700_000_000}))
+            .collect();
+        return json(serde_json::json!({"files": files, "unread": []}));
     }
     if p.split('/').any(|x| x == "..") || !["roms", "saves", "states", "bios"].contains(&p.split('/').next().unwrap_or("")) {
         return (400, vec![]);

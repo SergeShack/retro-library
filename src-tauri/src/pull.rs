@@ -13,11 +13,14 @@ const DEPTH: usize = 3;
 /// A .cue or .m3u is a few KB. Whatever is bigger is not one.
 const SHEET_MAX: u64 = 1 << 20;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct RemoteFile {
     /// "SNES/Game.sfc", as the console spells it, without "roms/".
     pub path: String,
     pub size: u64,
+    /// Unix seconds; 0 if the console does not say.
+    #[serde(default)]
+    pub mtime: u64,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -50,7 +53,7 @@ pub enum Step {
     Sheets,
 }
 
-/// How far a look at the console is. Every folder and sheet is a question of its own, so a full card takes a while.
+/// How far a look at the console is. Every folder (with the companion: system) and sheet is a question of its own, so a full card takes a while.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct LookedAt {
     pub step: Step,
@@ -159,9 +162,22 @@ async fn walk(s: &hare::Session, seen: &impl Fn(LookedAt)) -> Res<Card> {
         .map(|e| (e.name, 0))
         .collect();
     let mut done = 0;
+    let systems = dirs.len();
+    let mut whole = true;
     while let Some((dir, depth)) = dirs.pop_front() {
-        let total = if depth == 0 { 0 } else { done + 1 + dirs.len() };
-        seen(LookedAt { step: Step::Folders, done, total, folder: dir.split('/').next().unwrap_or(&dir).into(), files: card.files.len() });
+        let at = |done, total| seen(LookedAt { step: Step::Folders, done, total, folder: dir.split('/').next().unwrap_or(&dir).into(), files: card.files.len() });
+        if whole {
+            // Whether it can do that shows with the first one.
+            let done = systems - 1 - dirs.len();
+            at(done, if done == 0 { 0 } else { systems });
+            if let Some(t) = s.tree(&dir).await {
+                card.take(t);
+                continue;
+            }
+            // Then folder by folder, this one and the rest.
+            whole = false;
+        }
+        at(done, if depth == 0 { 0 } else { done + 1 + dirs.len() });
         done += usize::from(depth > 0);
         let entries = match s.list(&format!("roms/{dir}")).await {
             Ok(l) => l,
@@ -180,7 +196,7 @@ async fn walk(s: &hare::Session, seen: &impl Fn(LookedAt)) -> Res<Card> {
             if !safe(&e.name) {
                 card.problems.push(format!("{path}: this name cannot be used on the PC"));
             } else if !e.dir {
-                card.files.push(RemoteFile { path, size: e.size });
+                card.files.push(RemoteFile { path, size: e.size, mtime: e.mtime });
             } else if depth < DEPTH {
                 dirs.push_back((path, depth + 1));
             }
@@ -190,8 +206,37 @@ async fn walk(s: &hare::Session, seen: &impl Fn(LookedAt)) -> Res<Card> {
 }
 
 impl Card {
+    /// Sheets and playlists among these files whose text is not known yet.
+    fn not_read<'a>(&self, files: &'a [RemoteFile]) -> Vec<&'a RemoteFile> {
+        files.iter().filter(|f| matches!(ext(&f.path).as_str(), "cue" | "gdi" | "m3u") && f.size <= SHEET_MAX && !self.sheets.contains_key(&f.path)).collect()
+    }
+
     pub async fn look(s: &hare::Session, seen: impl Fn(LookedAt)) -> Res<Card> {
         walk(s, &seen).await
+    }
+
+    fn take(&mut self, t: hare::Tree) {
+        for u in t.unread {
+            self.problems.push(format!("{}: {}", u.path, u.why));
+            self.unread.push((u.path, u.why));
+        }
+        for f in t.files {
+            if !f.path.split('/').all(safe) {
+                self.problems.push(format!("{}: this name cannot be used on the PC", f.path));
+            } else if !f.path.split('/').any(|n| n.starts_with('.')) {
+                self.files.push(RemoteFile { path: f.path, size: f.size, mtime: f.mtime });
+            }
+        }
+    }
+
+    /// Takes over the text of sheets that did not change since an earlier look.
+    pub fn keep_sheets(&mut self, old: Card) {
+        let same: HashSet<&RemoteFile> = old.files.iter().filter(|f| f.mtime != 0).collect();
+        for f in self.files.iter().filter(|f| same.contains(f)) {
+            if let Some(text) = old.sheets.get(&f.path) {
+                self.sheets.entry(f.path.clone()).or_insert_with(|| text.clone());
+            }
+        }
     }
 
     /// Files in a system's folder and in the folders inside it, as ("Game/", "Game.cue"). An error if some
@@ -311,7 +356,7 @@ fn plain(file_name: &str) -> String {
 }
 
 /// What was on the console's card at the last look.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Card {
     files: Vec<RemoteFile>,
     /// What could not be read.
@@ -331,7 +376,7 @@ pub async fn look(s: &hare::Session, lib: Library, card: Option<Card>, seen: imp
     };
     let all = card.files.clone();
     let (files, lib) = tauri::async_runtime::spawn_blocking(move || (without_known(all, &lib), lib)).await.map_err(|e| e.to_string())?;
-    let to_read: Vec<&RemoteFile> = files.iter().filter(|f| matches!(ext(&f.path).as_str(), "cue" | "gdi" | "m3u") && f.size <= SHEET_MAX && !card.sheets.contains_key(&f.path)).collect();
+    let to_read = card.not_read(&files);
     for (done, f) in to_read.iter().enumerate() {
         let folder = f.path.split('/').next().unwrap_or_default().to_string();
         seen(LookedAt { step: Step::Sheets, done, total: to_read.len(), folder, files: files.len() });
@@ -340,7 +385,21 @@ pub async fn look(s: &hare::Session, lib: Library, card: Option<Card>, seen: imp
         }
     }
     let sheets = card.sheets.clone();
-    let mut found = tauri::async_runtime::spawn_blocking(move || games_of(&files, &sheets)).await.map_err(|e| e.to_string())??;
+    let found = tauri::async_runtime::spawn_blocking(move || compare(&files, &sheets, &lib)).await.map_err(|e| e.to_string())??;
+    Ok((found, card))
+}
+
+/// The same from an earlier look alone, without asking the console. None if it would have to be asked for a sheet.
+pub fn look_back(lib: &Library, card: &Card) -> Res<Option<Vec<Found>>> {
+    let files = without_known(card.files.clone(), lib);
+    if !card.not_read(&files).is_empty() {
+        return Ok(None);
+    }
+    compare(&files, &card.sheets, lib).map(Some)
+}
+
+fn compare(files: &[RemoteFile], sheets: &HashMap<String, Vec<u8>>, lib: &Library) -> Res<Vec<Found>> {
+    let mut found = games_of(files, sheets)?;
     let mut here: HashMap<(&str, String), &str> = HashMap::new();
     for g in lib.games.iter().filter(|g| lib.on_pc(g)) {
         here.insert((g.system.as_deref().unwrap_or(""), plain(&g.file_name)), &g.file_name);
@@ -352,7 +411,7 @@ pub async fn look(s: &hare::Session, lib: Library, card: Option<Card>, seen: imp
     let mut seen = HashSet::new();
     found.sort_by_key(|f| (f.system.clone(), f.title.to_lowercase(), f.lacks.is_some(), f.path.clone()));
     found.retain(|f| seen.insert((f.system.clone(), f.file_name.to_lowercase())));
-    Ok((found, card))
+    Ok(found)
 }
 
 /// The covers on the console. A folder is listed only once, so that no picture is asked for that is not there:

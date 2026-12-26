@@ -3,7 +3,7 @@ import { call, consoleCalls, invoke, on } from "./api";
 import { $, el, onBusyClick, onEnter } from "./dom";
 import { Eta } from "./eta";
 import { notAGame } from "./emulators";
-import { countOnlyThere, openOnlyThere, showOnlyThere } from "./pull";
+import { countOnlyThere, endSaved, hasSaved, loadSaved, openOnlyThere, showOnlyThere } from "./pull";
 import { reload, render } from "./render";
 import { backupSaves } from "./saves";
 import { devById, state, sysByFolder } from "./state";
@@ -14,6 +14,7 @@ const input = (id: string) => $<HTMLInputElement>(id);
 
 export function setConsole(info: ConsoleInfo | null): void {
   state.console = info;
+  endSaved(null);
   showOnlyThere(null);
   const pill = $("#btn-console");
   pill.className = "console-pill " + (info ? "on" : "off");
@@ -169,13 +170,15 @@ const eta = new Eta();
 
 /** Shows the progress line while `fn` looks at the console's card. A second look would only slow down the first. */
 async function look(fn: () => Promise<void>): Promise<void> {
-  const show = () => {
-    $("#c-progress").hidden = !looks;
-    for (const b of ["#c-refresh", "#c-only"]) $<HTMLButtonElement>(b).disabled = looks > 0;
-  };
   if (!looks++) { eta.reset(); drawProgress(null); }
-  show();
-  try { await fn(); } finally { looks--; show(); }
+  showLooks();
+  try { await fn(); } finally { looks--; showLooks(); }
+}
+
+function showLooks(): void {
+  $("#c-progress").hidden = !looks;
+  $<HTMLButtonElement>("#c-refresh").disabled = looks > 0;
+  $<HTMLButtonElement>("#c-only").disabled = looks > 0 && !hasSaved();
 }
 
 function drawProgress(p: ConsoleProgress | null): void {
@@ -188,11 +191,18 @@ function drawProgress(p: ConsoleProgress | null): void {
 }
 
 async function refreshGames(quiet = false): Promise<void> {
-  const r = await call("console_refresh");
-  await reload();
-  // The marks are right already; the discs of the other games take longer.
-  let only: string | undefined;
-  try { only = await countOnlyThere(); } catch (e) { if (!quiet) throw e; }
+  const con = state.console;
+  let r: OnConsole, only: string | undefined;
+  void loadSaved().then(showLooks);
+  try {
+    r = await call("console_refresh");
+    await reload();
+    // The marks are right already; the discs of the other games take longer.
+    try { only = await countOnlyThere(); } catch (e) { if (!quiet) throw e; }
+  } finally {
+    // Nothing to do if the new list is there. A console connected since has its own.
+    if (state.console === con) endSaved(null);
+  }
   toast(describe(r, only));
 }
 
@@ -209,7 +219,7 @@ export function initConsole(): void {
   on("console-progress", drawProgress);
   // call() has shown the error already.
   $("#c-refresh").addEventListener("click", () => void look(refreshGames).catch(() => undefined));
-  $("#c-only").addEventListener("click", () => void look(openOnlyThere).catch(() => undefined));
+  $("#c-only").addEventListener("click", () => void (hasSaved() ? openOnlyThere() : look(openOnlyThere)).catch(() => undefined));
   onBusyClick("#c-apps", "Asking the handheld…", openApps);
   onBusyClick("#apps-import", "Importing…", importApps);
   onBusyClick("#c-stats", "Downloading library.db…", importStats);

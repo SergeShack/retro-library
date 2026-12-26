@@ -3,7 +3,7 @@ import { call, invoke, on } from "./api";
 import { consoleTrouble } from "./console";
 import { open } from "@tauri-apps/plugin-dialog";
 import { $, el } from "./dom";
-import { fmtSize } from "./format";
+import { fmtDate, fmtSize } from "./format";
 import { addRoot } from "./games";
 import { hud } from "./hud";
 import { reload } from "./render";
@@ -25,13 +25,44 @@ export function showOnlyThere(n: number | null): void {
   $("#c-only .lbl").textContent = `Games only on this console${n === null ? "" : ` (${n})`}…`;
 }
 
+const wholeGames = (r: OnlyThere) => r.games.filter((g) => !g.lacks);
+
+// ---------- the list of the last connection, until the console has been looked at ----------
+let saved: OnlyThere | null = null;
+/** Goes up when a look ends: an old list that comes after that is of no use. */
+let ended = 0;
+/** The list that is open, if it is an old one: ends it with the new one, or with why there is none. */
+let renew: ((r: OnlyThere | null) => void) | null = null;
+
+/** Is there a list to open while the console is being looked at? */
+export const hasSaved = (): boolean => !!saved;
+
+/** Gets the list of the last connection. It takes no question to the console. */
+export async function loadSaved(): Promise<void> {
+  const con = state.console, n = ended;
+  const r = await invoke("console_only_saved").catch(() => null);
+  if (!r || state.console !== con || ended !== n) return;
+  saved = r;
+  showOnlyThere(wholeGames(r).length);
+}
+
+/** The look is over. Without `r` it did not work. */
+export function endSaved(r: OnlyThere | null): void {
+  saved = null;
+  ended++;
+  const f = renew;
+  renew = null;
+  f?.(r);
+}
+
 /** What to say about them after connecting. Empty if there are none. */
 export async function countOnlyThere(): Promise<string> {
   const con = state.console;
-  const { games } = await invoke("console_only");
+  const r = await invoke("console_only");
   if (state.console !== con) return "";
-  const whole = games.filter((g) => !g.lacks);
+  const whole = wholeGames(r);
   showOnlyThere(whole.length);
+  endSaved(r);
   return whole.length ? `${plural(whole.length)} only on this console. To download: Console sync → Games only on this console.` : "";
 }
 
@@ -40,9 +71,10 @@ export async function openOnlyThere(): Promise<void> {
   const con = state.console;
   if (!con) return;
   if (!state.roots.length && !(await addRoot())) return;
-  const r = await call("console_only");
+  const r = saved ?? (await call("console_only"));
   if (state.console !== con) return;
-  showOnlyThere(r.games.filter((g) => !g.lacks).length);
+  showOnlyThere(wholeGames(r).length);
+  if (!r.games.length && r.since) { toast(`There were none on ${fmtDate(r.since)}. "${con.device.name}" is still being checked.`); return; }
   if (!r.games.length) {
     toast([`Every game on "${con.device.name}" is in the library.`, ...r.problems].join("\n"), !!r.problems.length);
     return;
@@ -51,11 +83,12 @@ export async function openOnlyThere(): Promise<void> {
   choose(r, con.device.name);
 }
 
-function choose(r: OnlyThere, name: string): void {
+/** `before` is what was chosen in an older list of this console. */
+function choose(r: OnlyThere, name: string, before?: { seen: Set<string>; chosen: Set<string>; root: string; saves: boolean }): void {
   const list = $("#only-list"), root = $<HTMLSelectElement>("#only-root"), go = $<HTMLButtonElement>("#only-go");
   const saves = $<HTMLInputElement>("#only-saves");
   // What the library seems to have already is up to the user.
-  const chosen = new Set(r.games.filter((g) => !g.lacks && !g.like).map((g) => g.path));
+  const chosen = new Set(r.games.filter((g) => !g.lacks && (before?.seen.has(g.path) ? before.chosen.has(g.path) : !g.like)).map((g) => g.path));
   const systems = [...new Set(r.games.map((g) => g.system))];
   const roots = [...r.roots];
   const free = (sys: string) => (r.places[sys] ?? roots.find((x) => x.path === root.value))?.free ?? null;
@@ -84,7 +117,7 @@ function choose(r: OnlyThere, name: string): void {
     // Folders can be on different drives, so the tightest one is what counts.
     const spaces = [...new Set(games.map((g) => free(g.system)))].filter((n) => n !== null);
     const least = spaces.length ? Math.min(...spaces) : null;
-    go.disabled = !games.length;
+    go.disabled = !games.length || !!r.since;
     $("#only-total").textContent = `${plural(games.length)}, ${games.length ? fmtSize(need) : "0 KB"}.` + (least === null ? "" : ` Free on the disk: ${fmtSize(least)}.`);
     $("#only-total").classList.toggle("short", least !== null && need > least);
   };
@@ -113,14 +146,26 @@ function choose(r: OnlyThere, name: string): void {
     list.querySelectorAll<HTMLInputElement>(".only-head input").forEach((all, i) => { all.checked = isWhole(systems[i]!); });
     total();
   };
-  saves.checked = false;
+  saves.checked = before?.saves ?? false;
+  if (before && roots.some((x) => x.path === before.root)) { root.value = before.root; $("#only-root-new").hidden = !root.value || inLibrary(root.value); }
+  const since = $("#only-since"), dlg = $<HTMLDialogElement>("#only-dlg");
+  since.hidden = !r.since;
+  since.textContent = r.since ? `This is the list of ${fmtDate(r.since)}. The console is being checked now. You can choose games already, and download them when that is done.` : "";
+  renew = !r.since ? null : (now) => {
+    if (!dlg.open) return;
+    if (!now) { since.textContent = `This is the list of ${fmtDate(r.since)}. The console could not be checked, so nothing can be downloaded.`; return; }
+    if (!now.games.length) { dlg.close(); toast(`Every game on "${name}" is in the library.`); return; }
+    // A folder chosen in the meantime is not in the new list yet.
+    const more = roots.filter((x) => !now.roots.some((y) => y.path === x.path));
+    choose({ ...now, roots: [...now.roots, ...more] }, name, { seen: new Set(r.games.filter((g) => !g.lacks).map((g) => g.path)), chosen, root: root.value, saves: saves.checked });
+  };
   $("#only-problems").textContent = r.problems.length ? `Could not look at:\n${r.problems.join("\n")}` : "";
   go.onclick = () => {
     $<HTMLDialogElement>("#only-dlg").close();
     return download(r.games.filter((g) => chosen.has(g.path)).map((g) => g.path), root.value, saves.checked);
   };
   draw();
-  $<HTMLDialogElement>("#only-dlg").showModal();
+  if (!dlg.open) dlg.showModal();
 }
 
 function row(g: OnlyThereGame, checked: boolean): HTMLElement {

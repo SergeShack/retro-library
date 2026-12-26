@@ -54,6 +54,8 @@ export interface Commands {
   /** Games there that this PC does not have. */
   /** From the last look at the console, unless something changed there. */
   console_only: [void, OnlyThere];
+  /** The same from the last connection, while a new look runs. Null if there is none. */
+  console_only_saved: [void, OnlyThere | null];
   folder_info: [{ path: string }, Folder];
   /** `paths` as console_only gave them; `root` is for systems that have no folder yet. It joins the library folders. */
   download_from_console: [{ paths: string[]; root: string }, DownloadResult];

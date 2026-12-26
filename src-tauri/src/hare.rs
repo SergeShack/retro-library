@@ -41,6 +41,28 @@ pub struct Entry {
     pub mtime: u64,
 }
 
+/// Every file of one system on the handheld.
+#[derive(Debug, Deserialize)]
+pub struct Tree {
+    pub files: Vec<TreeFile>,
+    pub unread: Vec<Unread>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TreeFile {
+    /// "SNES/Game/Game.sfc"
+    pub path: String,
+    pub size: u64,
+    pub mtime: u64,
+}
+
+/// A folder that is there but did not open.
+#[derive(Debug, Deserialize)]
+pub struct Unread {
+    pub path: String,
+    pub why: String,
+}
+
 #[derive(Debug, Deserialize)]
 struct Listing {
     #[serde(default)]
@@ -228,6 +250,12 @@ impl Session {
         }
         let l: Listing = resp.json().await.map_err(|e| e.to_string())?;
         Ok(l.entries)
+    }
+
+    /// All files of a system at once. None if this console cannot do that: TortOS, and the companion before 0.5.11.
+    pub async fn tree(&self, system: &str) -> Option<Tree> {
+        let b = self.get_api("tree", &format!("roms/{system}")).await.ok()??;
+        serde_json::from_slice(&b).ok()
     }
 
     /// Creates a folder; "already exists" errors are ignored.

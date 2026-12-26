@@ -368,7 +368,7 @@ describe("games only on the console", () => {
     ({ path: `${system}/${title}.rom`, title, file_name: `${title}.rom`, system, discs: 0, size: 1 << 21, like: null, lacks: null, ...more });
   const found = (more: Partial<OnlyThere> = {}): OnlyThere => ({
     games: [there("Fusion", "Game Boy Advance"), there("Zelda (EU)", "SNES", { like: "Zelda.sfc" }), there("F-Zero", "SNES"), there("Half", "SNES", { lacks: "SNES/Half.bin" })],
-    places: { SNES: { path: "C:\\games\\snes", free: 5 * (1 << 30) } }, roots: [{ path: "C:\\games", free: 5 * (1 << 30) }, { path: "D:\\more", free: 1 << 20 }], problems: [], ...more,
+    places: { SNES: { path: "C:\\games\\snes", free: 5 * (1 << 30) } }, roots: [{ path: "C:\\games", free: 5 * (1 << 30) }, { path: "D:\\more", free: 1 << 20 }], problems: [], since: null, ...more,
   });
   const boxes = () => [...document.querySelectorAll<HTMLInputElement>("#only-list .app-row:not(.only-head) input")];
   const tick = async (b: HTMLInputElement, on: boolean) => { b.checked = on; b.dispatchEvent(new Event("change", { bubbles: true })); await settle(); };
@@ -449,6 +449,38 @@ describe("games only on the console", () => {
     await settle();
     expect(app.sent("backup_saves")).toEqual([{ ids: [7, 8] }]);
     expect($("#toasts").textContent).toContain("Fusion: not enough space");
+  });
+
+  it("shows the list of the last connection while the console is being looked at", async () => {
+    let finish = () => {}, fail = () => {};
+    const app = await startApp(library(), {
+      console_refresh: () => new Promise((r, no) => { finish = () => r({ found: 1, incomplete: [], loose: [], unknown: [] }); fail = () => no("gone"); }),
+      console_only_saved: () => found({ since: 1_700_000_000 }),
+      backup_saves: () => ({ saved: 1, unchanged: 0, unchanged_since: null, empty: 0, files: 1, bytes: 1, other_files: 0, notes: [] }),
+      console_only: () => found({ games: [there("Fusion", "Game Boy Advance"), there("New", "SNES"), there("F-Zero", "SNES")] }),
+      download_from_console: ({ paths }) => ({ ids: [2], downloaded: paths.length, bytes: 1, errors: [], stopped: false }),
+    });
+    await connect();
+    const go = () => $<HTMLButtonElement>("#only-go").disabled;
+    expect([$("#c-only").textContent, $<HTMLButtonElement>("#c-only").disabled, $<HTMLButtonElement>("#c-refresh").disabled]).toEqual(["Games only on this console (3)…", false, true]);
+    await click("#c-only");
+    expect(app.sent("console_only").length).toBe(0);
+    expect([boxes().length, go(), $("#only-since").hidden]).toEqual([4, true, false]);
+    expect($("#only-since").textContent).toContain("being checked now");
+    // What is chosen in the old list stays chosen in the new one.
+    await tick(boxes()[2]!, false);
+    $<HTMLInputElement>("#only-saves").checked = true;
+    finish(); await settle();
+    expect($<HTMLDialogElement>("#only-dlg").open).toBe(true);
+    expect(boxes().map((b) => [b.value, b.checked])).toEqual([["Game Boy Advance/Fusion.rom", true], ["SNES/New.rom", true], ["SNES/F-Zero.rom", false]]);
+    expect([go(), $("#only-since").hidden, $<HTMLInputElement>("#only-saves").checked]).toEqual([false, true, true]);
+    await click("#only-go");
+    expect(app.sent("download_from_console")[0]!.paths).toEqual(["Game Boy Advance/Fusion.rom", "SNES/New.rom"]);
+    // The next look does not work.
+    await click("#c-refresh");
+    await click("#c-only");
+    fail(); await settle();
+    expect([go(), $("#only-since").textContent!.includes("could not be checked")]).toEqual([true, true]);
   });
 
   it("says when there are none", async () => {

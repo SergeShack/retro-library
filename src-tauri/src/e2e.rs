@@ -1047,7 +1047,9 @@ async fn downloads_games_that_are_only_on_the_console() {
             let steps: Vec<_> = steps.iter().filter(|s| s["step"] == step && s["total"] != 0).collect();
             let at = |k: &str| steps.iter().map(|s| s[k].as_u64().unwrap()).collect::<Vec<_>>();
             let (done, total) = (at("done"), at("total"));
-            assert!(done.contains(&0) && done.iter().zip(&total).all(|(d, t)| d < t), "{steps:?}");
+            // The companion shows with its first system that it tells all of one at once: counting starts after that.
+            let first = u64::from(kind == Kind::Companion && step == "folders");
+            assert!(done.contains(&first) && done.iter().zip(&total).all(|(d, t)| d < t), "{steps:?}");
             assert_eq!(done.last().unwrap() + 1, *total.last().unwrap(), "{steps:?}");
         }
         assert_eq!(steps[0]["total"], 0, "how much there is to do is not known yet");
@@ -1160,6 +1162,65 @@ async fn the_list_opens_without_a_new_look_at_the_console() {
     let root = lib.path().to_string_lossy().to_string();
     assert_eq!(download_from_console(t.handle(), t.state(), vec!["SNES/Mario.sfc".into()], root).await.unwrap().errors.len(), 1);
     assert_eq!(open().await.unwrap().games.len(), 4);
+}
+
+/// The new companion tells all files of a system at once; TortOS and older companions are asked folder by folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_whole_system_is_asked_for_at_once_where_it_can_be() {
+    let mut seen = Vec::new();
+    for (kind, requests) in [(Kind::Companion, 3), (Kind::OldCompanion, 8), (Kind::TortOs, 8)] {
+        let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(kind));
+        lib.put("snes/Zelda.sfc", "rom");
+        scan(&t, &lib).await;
+        for f in ["SNES/Zelda.sfc", "SNES/F-Zero.sfc", "SNES/a/b/c/Deep.sfc", "SNES/a/b/c/d/Too deep.sfc", "Saturn/Doom/Doom.bin"] {
+            c.put(&format!("roms/{f}"), "rom");
+        }
+        c.put("roms/Saturn/Doom/Doom.cue", "FILE \"Doom.bin\" BINARY\n");
+        connect(&t, &c, "Brick").await;
+        let before = c.log.lock().unwrap().len();
+        assert_eq!(console_refresh(t.handle(), t.state()).await.unwrap().found, 1);
+        let asked = c.log.lock().unwrap()[before..].to_vec();
+        assert_eq!(asked.len(), requests, "{asked:?}");
+        let r = console_only(t.handle(), t.state()).await.unwrap();
+        seen.push(r.games.iter().map(|g| (g.path.clone(), g.size)).collect::<Vec<_>>());
+    }
+    assert_eq!(seen[0].iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["SNES/a/b/c/Deep.sfc", "SNES/F-Zero.sfc", "Saturn/Doom/Doom.cue"]);
+    assert_eq!((&seen[0], &seen[0]), (&seen[1], &seen[2]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_last_list_is_there_at_the_next_connection() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::Companion));
+    lib.put("snes/Zelda.sfc", "rom");
+    scan(&t, &lib).await;
+    c.put("roms/SNES/F-Zero.sfc", "rom");
+    c.put("roms/Saturn/Doom.cue", "FILE \"Doom.bin\" BINARY\n");
+    c.put("roms/Saturn/Doom.bin", "1");
+    connect(&t, &c, "Brick").await;
+    let names = |r: &OnlyThere| r.games.iter().map(|g| g.file_name.clone()).collect::<Vec<_>>();
+    assert!(console_only_saved(t.state()).await.unwrap().is_none());
+    console_refresh(t.handle(), t.state()).await.unwrap();
+    assert!(console_only_saved(t.state()).await.unwrap().is_none(), "the text of Doom.cue is not known yet");
+    assert_eq!(names(&console_only(t.handle(), t.state()).await.unwrap()), ["F-Zero.sfc", "Doom.cue"]);
+
+    // Connected again, and something is new there. The old list comes without a question to the console.
+    connect(&t, &c, "Brick").await;
+    c.put("roms/SNES/Aladdin.sfc", "rom");
+    let n = c.log.lock().unwrap().len();
+    let old = console_only_saved(t.state()).await.unwrap().unwrap();
+    assert!(old.since.is_some());
+    assert_eq!((names(&old), c.log.lock().unwrap().len()), (vec!["F-Zero.sfc".to_string(), "Doom.cue".to_string()], n));
+    // The new look reads only sheets that changed.
+    console_refresh(t.handle(), t.state()).await.unwrap();
+    let now = console_only(t.handle(), t.state()).await.unwrap();
+    assert_eq!((names(&now).len(), now.since), (3, None));
+    assert!(!c.log.lock().unwrap()[n..].iter().any(|l| l.contains("Doom.cue")));
+
+    // A deleted console leaves nothing for the next one with its number.
+    let id = db::list_devices(&t.state().db.lock().unwrap()).unwrap().into_iter().find(|d| d.name == "Brick").unwrap().id;
+    assert!(card_file(&t.state(), id).is_file());
+    delete_device(t.state(), id).await.unwrap();
+    assert!(!card_file(&t.state(), id).exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]

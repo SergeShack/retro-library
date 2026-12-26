@@ -41,6 +41,31 @@ class SdCardTest {
         assertEquals(File(sd, "ROMs/snes/Zelda.sfc"), f.real("roms/SNES/Zelda.sfc", forWrite = true))
     }
 
+    @Test fun aWholeSystemAtOnce() {
+        put(internal, "ROMs/psx/Epic/Epic.cue", "sheet"); put(internal, "ROMs/psx/Epic/discs/one/Epic 1.bin"); put(internal, "ROMs/psx/Epic/discs/one/deeper/no.bin")
+        put(internal, "ROMs/psx/Both.chd", "internal"); put(internal, "ROMs/psx/.media/Both.png"); put(internal, "ROMs/psx/New.chd.part")
+        put(sd, "Roms/PSX/Both.chd", "card"); put(sd, "Roms/PSX/Card.chd"); put(sd, "Roms/PSX/Epic/other.cue")
+        val f = fs()
+        val t = f.tree("roms/PlayStation")!!
+        assertEquals(listOf("PlayStation/Both.chd" to 8L, "PlayStation/Card.chd" to 1L, "PlayStation/Epic/Epic.cue" to 5L, "PlayStation/Epic/discs/one/Epic 1.bin" to 1L),
+            t.files.map { it.path to it.size }.sortedBy { it.first })
+        assertTrue(t.files.all { it.mtime > 0 } && t.unread.isEmpty())
+        // The same files as folder by folder.
+        fun walk(p: String, depth: Int): List<String> = f.list(p)!!.filter { !it.name.startsWith(".") }.flatMap { if (!it.dir) listOf(it.path) else if (depth < 3) walk(it.path, depth + 1) else emptyList() }
+        assertEquals(walk("roms/PlayStation", 0).sorted(), t.files.map { "roms/${it.path}" }.sorted())
+        assertTrue(f.tree("roms/SNES")!!.files.isEmpty())
+        for (p in listOf("roms", "roms/Nonsense", "saves/PlayStation", "roms/PlayStation/Epic")) assertNull(p, f.tree(p))
+    }
+
+    @Test fun aSystemsFolderIsFoundAgainAfterAnUpload() {
+        put(internal, "ROMs/snes/Chrono.sfc")
+        val f = fs()
+        assertEquals(listOf("SNES"), f.list("roms")!!.map { it.name })
+        f.real("roms/Genesis/Sonic.md", forWrite = true)!!.apply { parentFile!!.mkdirs(); writeText("x") }
+        assertEquals(listOf("SNES", "Genesis").sorted(), f.list("roms")!!.map { it.name }.sorted())
+        assertEquals(listOf("Genesis/Sonic.md"), f.tree("roms/Genesis")!!.files.map { it.path })
+    }
+
     @Test fun gamesOnBoth() {
         put(internal, "ROMs/snes/Chrono.sfc"); put(internal, "ROMs/gba/Quest.gba")
         put(sd, "Roms/SNES/Mario.sfc"); put(sd, "Roms/SNES/Chrono.sfc", "the card's copy"); put(sd, "Roms/psx/Epic/Epic.cue"); put(sd, "Roms/psx/Epic/Epic.bin")

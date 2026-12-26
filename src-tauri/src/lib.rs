@@ -214,7 +214,10 @@ async fn delete_device(state: State<'_, AppState>, id: i64) -> Res<()> {
     if c.as_ref().map(|(d, _)| *d == id).unwrap_or(false) {
         *c = None;
     }
-    db::delete_device(&state.db.lock().unwrap(), id).map_err(err)
+    db::delete_device(&state.db.lock().unwrap(), id).map_err(err)?;
+    // The next device can get the same number.
+    let _ = std::fs::remove_file(card_file(&state, id));
+    Ok(())
 }
 
 #[tauri::command]
@@ -417,10 +420,15 @@ async fn console_refresh<R: Runtime>(app: AppHandle<R>, state: State<'_, AppStat
     let mut r = OnConsole::default();
     let mut there: Vec<i64> = Vec::new();
     let changes = forget_card(&state);
-    let card = pull::Card::look(&s, |at| {
+    let started = std::time::Instant::now();
+    let mut card = pull::Card::look(&s, |at| {
         let _ = app.emit("console-progress", at);
     })
     .await?;
+    log!("looked at the console's card in {:.1} s", started.elapsed().as_secs_f32());
+    if let Some(old) = saved_card(&state, device) {
+        card.keep_sheets(old.card);
+    }
     for (folder, games) in &games {
         let mut files = card.games_in(folder)?;
         // Playlists first: the discs they list are not games of their own.
@@ -768,6 +776,8 @@ struct OnlyThere {
     roots: Vec<Folder>,
     /// Folders and files on the console that could not be looked at.
     problems: Vec<String>,
+    /// When the console was looked at, if this is only what was there then.
+    since: Option<i64>,
 }
 
 /// What was on the card of a console at the last look, so that opening the list does not take a new look.
@@ -794,6 +804,33 @@ impl Drop for CardChanges<'_> {
     }
 }
 
+/// What was on a console, kept for the next connection.
+#[derive(Serialize, serde::Deserialize)]
+struct SavedCard {
+    at: i64,
+    card: pull::Card,
+}
+
+fn card_file(state: &AppState, device: i64) -> PathBuf {
+    state.data_dir.join("console-cards").join(format!("{device}.json"))
+}
+
+fn saved_card(state: &AppState, device: i64) -> Option<SavedCard> {
+    serde_json::from_slice(&std::fs::read(card_file(state, device)).ok()?).ok()
+}
+
+/// Without it the next connection only shows its list later.
+fn save_card(state: &AppState, device: i64, card: &pull::Card) {
+    let file = card_file(state, device);
+    let write = || -> Res<()> {
+        std::fs::create_dir_all(state.data_dir.join("console-cards")).map_err(err)?;
+        std::fs::write(&file, serde_json::to_vec(&SavedCard { at: db::now(), card: card.clone() }).map_err(err)?).map_err(err)
+    };
+    if let Err(e) = write() {
+        log!("{} NOT written: {e}", file.display());
+    }
+}
+
 fn forget_card(state: &AppState) -> u64 {
     let mut last = state.last_look.lock().unwrap();
     last.card = None;
@@ -805,6 +842,7 @@ fn forget_card(state: &AppState) -> u64 {
 fn keep_card(state: &AppState, changes: u64, device: i64, card: pull::Card) {
     let mut last = state.last_look.lock().unwrap();
     if last.changes == changes {
+        save_card(state, device, &card);
         last.card = Some((device, card));
     }
 }
@@ -837,12 +875,26 @@ async fn console_only<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>)
     let problems = card.problems.clone();
     keep_card(&state, changes, device, card);
     log!("only on the console: {} games; not looked at: {problems:?}", games.len());
-    let lib = library(&state)?;
+    *state.only_there.lock().unwrap() = (device, games.clone());
+    Ok(only_there(&library(&state)?, games, problems, None))
+}
+
+fn only_there(lib: &pull::Library, games: Vec<pull::Found>, problems: Vec<String>, since: Option<i64>) -> OnlyThere {
     let systems: std::collections::HashSet<&String> = games.iter().map(|g| &g.system).collect();
     let places = systems.into_iter().filter_map(|s| Some((s.clone(), folder(&lib.system_dir(s)?)))).collect();
     let roots = lib.roots.iter().filter(|r| r.is_dir()).map(|r| folder(r)).collect();
-    *state.only_there.lock().unwrap() = (device, games.clone());
-    Ok(OnlyThere { games, places, roots, problems })
+    OnlyThere { games, places, roots, problems, since }
+}
+
+/// The same from the last look at this console, to have something to show while a new one runs. Does not ask the
+/// console, and nothing can be downloaded by it. None if there was no look, or it does not say enough.
+#[tauri::command]
+async fn console_only_saved(state: State<'_, AppState>) -> Res<Option<OnlyThere>> {
+    let (device, _) = session(&state).await?;
+    let Some(SavedCard { at, card }) = saved_card(&state, device) else { return Ok(None) };
+    let lib = library(&state)?;
+    let look = move || Ok(pull::look_back(&lib, &card)?.map(|games| only_there(&lib, games, card.problems.clone(), Some(at))));
+    tauri::async_runtime::spawn_blocking(look).await.map_err(err)?
 }
 
 #[derive(Serialize, Default, Debug)]
@@ -2443,6 +2495,7 @@ pub fn run() {
             import_console_apps,
             send_to_console,
             console_only,
+            console_only_saved,
             folder_info,
             download_from_console,
             cancel_download,
