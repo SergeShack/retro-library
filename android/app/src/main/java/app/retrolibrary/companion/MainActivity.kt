@@ -158,6 +158,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         ServerService.listener = { runOnUiThread { refresh() } }
+        Updated.clear(this)
         // Start right away once files are reachable: that is what the app is for.
         if (ServerService.server == null) { if (Access.canStart(this)) startServer() }
         else if (Access.granted(this) && !ServerService.hadAccess) {

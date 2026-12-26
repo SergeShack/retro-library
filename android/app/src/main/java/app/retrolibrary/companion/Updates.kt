@@ -1,5 +1,8 @@
 package app.retrolibrary.companion
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -114,6 +117,33 @@ object Updates {
     }
 
     fun say(s: String) = ServerService.addLog(s)
+}
+
+/**
+ * A new version is installed. Android closed the app for that and does not let it open itself again,
+ * so this offers to: the server is off until then.
+ */
+class Updated : BroadcastReceiver() {
+    companion object {
+        private const val CHANNEL = "updates"
+        private const val NOTE_ID = 2
+
+        fun clear(c: Context) = c.getSystemService(NotificationManager::class.java).cancel(NOTE_ID)
+    }
+
+    override fun onReceive(c: Context, i: Intent) {
+        if (i.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        val nm = c.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Updates", NotificationManager.IMPORTANCE_DEFAULT))
+        val open = PendingIntent.getActivity(c, 2, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+        nm.notify(NOTE_ID, Notification.Builder(c, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Updated to ${HareServer.VERSION}")
+            .setContentText("Tap to open Retro Library Companion")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build())
+    }
 }
 
 /** The installer asks the user first, then says how it went. After a success this app is closed. */
