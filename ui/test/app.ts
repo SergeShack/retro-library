@@ -60,6 +60,7 @@ export async function startApp(games: Game[], answers: Backend = {}, answerDialo
     console_disconnect: () => null,
     get_settings: () => ({}),
     set_setting: () => null,
+    check_update: () => null,
     list_games: () => structuredClone(games),
     list_tags: () => [...new Set(games.flatMap((g) => g.tags))].map((t) => [t, games.filter((g) => g.tags.includes(t)).length]),
     list_devices: () => [BRICK, DUO],

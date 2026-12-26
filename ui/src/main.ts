@@ -13,6 +13,7 @@ import { reload, render } from "./render";
 import { initSaves } from "./saves";
 import { initSettings } from "./settings";
 import { state } from "./state";
+import { initUpdates, lookForUpdate } from "./updates";
 
 function initTopBar(): void {
   $("#btn-folder-empty").addEventListener("click", addRootAndScan);
@@ -42,6 +43,7 @@ async function start(): Promise<void> {
   if (sort && isSortKey(sort)) { state.sort = sort; $<HTMLSelectElement>("#sort").value = sort; }
   try { await reload(); }
   finally { await openBootDoors(); }
+  void lookForUpdate();
 }
 
 initIcons();
@@ -53,4 +55,5 @@ initCatalog();
 initSaves();
 initMenu();
 initDiscs();
+initUpdates();
 void start();

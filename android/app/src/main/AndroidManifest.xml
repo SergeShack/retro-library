@@ -16,6 +16,9 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
 
+    <!-- To install a new version of this app, after the user agrees. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- To list installed games for Retro Library. -->
     <queries>
         <intent>
@@ -47,5 +50,9 @@
             android:name=".ServerService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".UpdateResult"
+            android:exported="false" />
     </application>
 </manifest>

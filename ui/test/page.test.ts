@@ -830,3 +830,57 @@ describe("open console", () => {
     expect(opened(app)).toEqual([]);
   });
 });
+
+describe("updates", () => {
+  const newer = { version: "1.3.0", size: 5 << 20, page: "https://example.test/v1.3.0" };
+
+  it("shows nothing when this is the newest version", async () => {
+    const app = await startApp(library());
+    expect(app.sent("check_update")).toHaveLength(1);
+    expect($("#btn-update").hidden).toBe(true);
+    await click("#btn-settings");
+    await click("#s-check");
+    expect($("#s-update").textContent).toBe("This is the newest version.");
+    expect($<HTMLDialogElement>("#update-dlg").open).toBe(false);
+  });
+
+  it("does not ask GitHub at the start when that is switched off, or complain without internet", async () => {
+    const off = await startApp(library(), { get_settings: () => ({ check_updates: "0" }) });
+    expect(off.sent("check_update")).toEqual([]);
+    await click("#btn-settings");
+    expect($<HTMLInputElement>("#s-updates").checked).toBe(false);
+    await click("#s-updates");
+    expect(off.sent("set_setting")).toEqual([{ key: "check_updates", value: "1" }]);
+    const offline = await startApp(library(), { check_update: () => { throw new Error("no internet"); } });
+    expect(offline.sent("log_shown")).toEqual([]);
+    expect($("#btn-update").hidden).toBe(true);
+  });
+
+  it("installs only after a click, and stays open while it does", async () => {
+    let fail = (_: Error): void => undefined;
+    const app = await startApp(library(), { check_update: () => newer, install_update: () => new Promise((_, no) => { fail = no; }) });
+    await click("#btn-update");
+    expect([$("#btn-update").textContent, $("#up-title").textContent]).toEqual(["Update to 1.3.0", "Retro Library 1.3.0"]);
+    expect($("#up-text").textContent).toContain("5.0 MB");
+    expect(app.sent("install_update")).toEqual([]);
+
+    $("#progress").hidden = false;
+    await click("#up-go");
+    expect(app.sent("install_update")).toEqual([]);
+    expect($("#update-dlg .msg").textContent).toContain("Wait until the running task is done");
+    $("#progress").hidden = true;
+
+    await click("#up-go");
+    await emit("update-progress", { done: 1, total: 4 });
+    await settle();
+    expect($("#up-bar .fill").style.width).toBe("25%");
+    const escape = new Event("cancel", { cancelable: true });
+    $("#update-dlg").dispatchEvent(escape);
+    expect([escape.defaultPrevented, $<HTMLButtonElement>("#up-later").disabled]).toEqual([true, true]);
+
+    fail(new Error("The download is damaged. Try again."));
+    await settle();
+    expect($("#update-dlg .msg").textContent).toContain("damaged");
+    expect([$("#up-bar").hidden, $<HTMLButtonElement>("#up-go").disabled]).toEqual([true, false]);
+  });
+});

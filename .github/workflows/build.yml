@@ -1,14 +1,13 @@
 # Tests and builds the app for Windows (a .zip) and for the Mac (one .dmg for Apple silicon and Intel),
 # and the companion for Android handhelds (an .apk).
-# Started by hand, it keeps the files with the run. For a v* tag it adds them to a draft release:
-# nothing is public until the draft is published.
+# The files are kept with the run. A push to the branch `release` also signs them for the update inside the apps
+# and puts them into a draft release: nothing is public until the draft is published, and publishing builds nothing again.
 name: Build
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, windows, macos, android] # main builds all; the others are to try changes of one system first
-    tags: ["v*"]
+    branches: [main, release, windows, macos, android] # the last three are to try changes of one system first
 
 permissions:
   contents: read
@@ -106,11 +105,13 @@ jobs:
           screencapture -x "$RUNNER_TEMP/screen.png" || true
           mkdir "$RUNNER_TEMP/out"
           cp dmg/*.dmg "$RUNNER_TEMP/out/RetroLibrary-macos-universal.dmg"
+          # For the update inside the app.
+          COPYFILE_DISABLE=1 tar -C macos -czf "$RUNNER_TEMP/out/RetroLibrary-macos.app.tar.gz" "Retro Library.app"
 
       - uses: actions/upload-artifact@v7
         with:
           name: RetroLibrary-macos
-          path: ${{ runner.temp }}/out/*.dmg
+          path: ${{ runner.temp }}/out/*
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: always()
@@ -148,7 +149,7 @@ jobs:
             echo "SIGNED=1" >> "$GITHUB_ENV"
             # Otherwise the Android plugin looks in XDG_CONFIG_HOME, which the runner sets.
             echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
-          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+          elif [ "$GITHUB_REF_NAME" = release ]; then
             echo "::error::The secret ANDROID_KEYSTORE is missing: the .apk would not install over the released one"
             exit 1
           else
@@ -170,23 +171,40 @@ jobs:
           path: out/RetroLibraryCompanion.apk
           if-no-files-found: error
 
-  # Apart from the build, so that only this short job may write to the repository.
+  # Apart from the build, so that only this short job may write to the repository and sees the update key.
   draft:
-    if: github.ref_type == 'tag'
+    if: github.ref == 'refs/heads/release'
     needs: [windows, macos, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           pattern: RetroLibrary*
           merge-multiple: true
+          path: files
+      # The installed apps trust an update only with this signature.
+      - name: Sign
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+        run: |
+          if [ -z "$UPDATE_KEY" ]; then echo "::error::The secret UPDATE_KEY is missing"; exit 1; fi
+          (umask 077 && printf '%s\n' "$UPDATE_KEY" > "$RUNNER_TEMP/key.pem")
+          python3 tools/latest.py files --key "$RUNNER_TEMP/key.pem"
+          rm "$RUNNER_TEMP/key.pem"
       - name: Add to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Retro Library ${TAG#v}" --notes "Draft"
-          gh release upload "$TAG" *.dmg *.zip *.apk --clobber
+          tag="v$(jq -r .version package.json)"
+          draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [ "$draft" = false ]; then echo "::error::$tag is published already: raise the version"; exit 1; fi
+          if [ -z "$draft" ]; then
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Retro Library ${tag#v}" --notes "Draft"
+          else
+            gh release edit "$tag" --draft --target "$GITHUB_SHA"
+          fi
+          gh release upload "$tag" files/* --clobber

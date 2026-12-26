@@ -10,6 +10,7 @@ import { renderGrid } from "./grid";
 import { reload } from "./render";
 import { devColor, state } from "./state";
 import { toast } from "./toast";
+import { checksAtStart } from "./updates";
 import type { Device, DeviceKind, ScreenScraperView } from "./types";
 
 /** Folders were added or removed: scan when the dialog closes. */
@@ -72,6 +73,8 @@ async function saveScreenScraper(): Promise<void> {
 
 export function openSettings(): void {
   $<HTMLInputElement>("#s-enhance").checked = enhanceOn();
+  $<HTMLInputElement>("#s-updates").checked = checksAtStart();
+  $("#s-update").textContent = "";
   void call("get_screenscraper").then(showScreenScraper);
   rootsChanged = false;
   renderSettings();

@@ -27,6 +27,16 @@ export interface Settings {
   enhance_covers?: string;
   /** OldTracks: the last choice in the dialog that joins disc tracks. */
   join_old?: string;
+  /** "0": do not ask GitHub for a new version at the start. */
+  check_updates?: string;
+}
+
+/** updates.rs: UpdateView */
+export interface Update {
+  version: string;
+  size: number;
+  /** The release with its notes. */
+  page: string;
 }
 
 export type SortKey = "title" | "rating" | "played" | "recent" | "added";

@@ -20,6 +20,7 @@ mod recycle;
 mod report;
 mod systems;
 mod titles;
+mod updates;
 #[cfg(test)]
 mod e2e;
 #[cfg(test)]
@@ -45,12 +46,14 @@ pub struct AppState {
     last_look: Mutex<LastLook>,
     /// Set to stop the running download of games.
     stop_download: AtomicBool,
+    /// What `check_update` found last.
+    update: Mutex<Option<updates::Update>>,
 }
 
 impl AppState {
     fn open(data_dir: PathBuf) -> rusqlite::Result<Self> {
         let db = Mutex::new(db::open(&data_dir.join("library.db"))?);
-        Ok(AppState { db, data_dir, console: tokio::sync::Mutex::new(None), stop_join: Default::default(), only_there: Default::default(), last_look: Default::default(), stop_download: Default::default() })
+        Ok(AppState { db, data_dir, console: tokio::sync::Mutex::new(None), stop_join: Default::default(), only_there: Default::default(), last_look: Default::default(), stop_download: Default::default(), update: Default::default() })
     }
 }
 
@@ -86,6 +89,41 @@ fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
         systems: systems::SYSTEMS.to_vec(),
         statuses: db::STATUSES.to_vec(),
     }
+}
+
+/// The newest version on GitHub when it is newer than this one.
+#[tauri::command]
+async fn check_update(app: AppHandle, state: State<'_, AppState>) -> Res<Option<updates::UpdateView>> {
+    let Some(source) = updates::Source::new()? else { return Ok(None) };
+    let found = source.check(&app.package_info().version).await?;
+    let view = found.as_ref().map(updates::Update::view);
+    *state.update.lock().unwrap() = found;
+    Ok(view)
+}
+
+#[derive(Serialize, Clone)]
+struct UpdateProgress {
+    done: u64,
+    total: u64,
+}
+
+/// Installs what `check_update` found, starts it and closes this one.
+#[tauri::command]
+async fn install_update(app: AppHandle, state: State<'_, AppState>) -> Res<()> {
+    let update = state.update.lock().unwrap().clone().ok_or("There is no new version")?;
+    let source = updates::Source::new()?.ok_or("There is no new version")?;
+    let place = updates::this_app()?;
+    log!("updating {} to {}", place.display(), update.version);
+    source
+        .install(&update, &place, |done, total| {
+            let _ = app.emit("update-progress", UpdateProgress { done, total });
+        })
+        .await
+        .inspect_err(|e| log!("update failed: {e}"))?;
+    log!("updated to {}, starting it", update.version);
+    updates::start(&place)?;
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -2337,7 +2375,8 @@ pub fn run() {
         })
         .setup(|app| {
             let data_dir = pick_data_dir(app.handle())?;
-            match instance::claim(&data_dir) {
+            let updated = std::env::args().any(|a| a == updates::UPDATED_ARG);
+            match instance::claim_after(&data_dir, std::time::Duration::from_secs(if updated { 20 } else { 0 })) {
                 Ok(claim) => app.manage(claim),
                 Err(pid) => {
                     instance::show_window_of(pid);
@@ -2366,6 +2405,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_info,
             show_main,
+            check_update,
+            install_update,
             get_settings,
             set_setting,
             scan_library,

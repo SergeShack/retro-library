@@ -160,8 +160,19 @@ npm run typecheck  # check the interface code without building
 Only one window opens per library: a second start shows the one that is already running.
 `RETROLIBRARY_DATA_DIR` (a full path) makes the app use another data folder.
 
-The releases are built on GitHub (`.github/workflows/build.yml`): a `v*` tag makes a draft release with the `.zip`, the `.dmg`
-and the companion's `.apk`. A push to `main` and a run started by hand build all three too and keep them with the run. On a Mac: `npx tauri build --bundles dmg`.
+The releases are built on GitHub (`.github/workflows/build.yml`): a push to the branch `release` makes a draft release with the `.zip`,
+the `.dmg`, the companion's `.apk` and the files for the update inside the apps. Publishing the draft makes the tag. A push to `main`
+and a run started by hand build all three too and keep them with the run. On a Mac: `npx tauri build --bundles dmg`.
+
+## Updates
+
+The app asks `releases/latest` on GitHub for `latest.json` (written by `tools/latest.py`) at every start, unless that is switched off
+in Setup. A newer version is installed only after a click, and only if `latest.json` is signed with the key that belongs to
+`src-tauri/update-key.pub` (Ed25519, the private half is the repository secret `UPDATE_KEY`). On Windows the version before stays
+next to the new one as `RetroLibrary.old.exe`. The companion looks there too, when it is opened; Android checks its signature.
+
+To try an update, put a folder `latest/download/` with a signed `latest.json` and a folder `download/v<version>/` with the files behind
+any web server and start the app with `RETROLIBRARY_UPDATE_URL` set to its address.
 
 ## Tests
 

@@ -52,6 +52,17 @@ pub fn claim(dir: &Path) -> Result<Claim, u32> {
     }
 }
 
+/// The same for a new version that the old one started: waits until that one has closed.
+pub fn claim_after(dir: &Path, wait: std::time::Duration) -> Result<Claim, u32> {
+    let end = std::time::Instant::now() + wait;
+    loop {
+        match claim(dir) {
+            Err(_) if std::time::Instant::now() < end => std::thread::sleep(std::time::Duration::from_millis(100)),
+            done => return done,
+        }
+    }
+}
+
 /// Brings the other app's window to the front. One that is still starting shows itself.
 #[cfg(windows)]
 pub fn show_window_of(pid: u32) {
@@ -104,7 +115,11 @@ mod tests {
         let first = claim(a.path()).ok().expect("free library");
         assert_eq!(claim(a.path()).err(), Some(std::process::id()));
         assert!(claim(b.path()).is_ok(), "another library can be open at the same time");
+        let dir = a.path().to_path_buf();
+        let next = std::thread::spawn(move || claim_after(&dir, std::time::Duration::from_secs(10)).is_ok());
+        std::thread::sleep(std::time::Duration::from_millis(200));
         drop(first);
+        assert!(next.join().unwrap(), "an update waits for the old version");
         assert!(claim(a.path()).is_ok(), "free again once the app is closed");
     }
 

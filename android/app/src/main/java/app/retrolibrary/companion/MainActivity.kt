@@ -34,6 +34,7 @@ class MainActivity : Activity() {
     private lateinit var toggle: Button
     private lateinit var access: Button
     private lateinit var warning: TextView
+    private lateinit var update: Button
     private lateinit var logView: TextView
     private val fields = LinkedHashMap<String, EditText>()
     private val fieldLabels = HashMap<String, Pair<TextView, String>>()
@@ -62,6 +63,8 @@ class MainActivity : Activity() {
         warning = text("", 14f, Ui.ERR)
         link.addView(warning, gap(12))
         link.addView(buttonRow(toggle, access), gap(12))
+        update = KeyButton(this, "", true) { Updates.install(this) }
+        link.addView(update, gap(12))
 
         val folders = panel()
         folders.addView(title("Folders", 17f, Ui.ACCENT))
@@ -131,6 +134,8 @@ class MainActivity : Activity() {
         if (savedInstanceState == null) root.addView(BootDoors(this).apply { open() })
         setContentView(root)
         toggle.requestFocus()
+
+        if (savedInstanceState == null) Updates.look(this)
 
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         if (Build.VERSION.SDK_INT < 30) requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE,
@@ -293,6 +298,9 @@ class MainActivity : Activity() {
         addr.text = if (s == null) "Server is off" else ServerService.address() ?: "No Wi-Fi"
         pin.text = s?.pin ?: "----"
         toggle.text = if (s == null) "Start" else "Stop"
+        update.text = Updates.label()
+        update.visibility = if (update.text.isEmpty()) View.GONE else View.VISIBLE
+        update.isEnabled = !Updates.busy
         val granted = Access.granted(this)
         val hidden = granted && s != null && ServerService.looksHidden
         warning.text = if (!granted) "Android hides the games until file access is on. Tap Allow file access and switch it on for this app."

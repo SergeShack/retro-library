@@ -6,7 +6,7 @@ import type {
   ConsoleProgress, Folder,
   AppInfo, BackupResult, CatalogHit, ConsoleApp, ConsoleInfo, Device, Game, GamePatch, RemoveResult, SaveBackup,
   Health, JoinPlan, JoinProgress, JoinResult, ManualProgress, ManualResult, Nearby, OldTracks, ScreenScraperView, OnConsole, OnlyThere, CoverProgress, DownloadResult, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
-  TransferPlan, UploadProgress,
+  TransferPlan, Update, UploadProgress,
 } from "./types";
 
 /** Command name -> [arguments, result]. Tauri turns camelCase arguments into snake_case. */
@@ -15,6 +15,10 @@ export interface Commands {
   show_main: [void, null];
   get_settings: [void, Settings];
   set_setting: [{ key: keyof Settings; value: string }, null];
+  /** Null when this is the newest version. */
+  check_update: [void, Update | null];
+  /** Installs what check_update found. The app closes and the new version opens. */
+  install_update: [void, null];
 
   scan_library: [void, ScanResult];
   /** `ids` in the order of the discs. The first one becomes the whole game. */
@@ -99,6 +103,7 @@ interface Events {
   "save-progress": SaveProgress;
   "join-progress": JoinProgress;
   "manual-progress": ManualProgress;
+  "update-progress": { done: number; total: number };
 }
 
 type Command = keyof Commands;
