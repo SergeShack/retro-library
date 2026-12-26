@@ -82,6 +82,8 @@ export interface Game {
   combined: boolean;
   /** Discs in the playlist, 0 for a game without one. */
   discs: number;
+  /** There is a backup of its saves on the PC. */
+  has_saves: boolean;
 }
 
 /** db.rs: GamePatch */
@@ -247,6 +249,13 @@ export interface ScanProgress {
   total: number;
   label: string;
   found: number;
+}
+
+/** lib.rs: CoverProgress */
+export interface CoverProgress {
+  done: number;
+  total: number;
+  title: string;
 }
 
 /** lib.rs: ScrapeProgress */

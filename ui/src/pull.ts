@@ -153,6 +153,8 @@ async function download(paths: string[], root: string, withSaves: boolean): Prom
   if (withSaves && ids.length && state.console) await backupSaves(ids);
 }
 
+on("cover-progress", (p) => hud.set({ done: p.done, total: p.total, text: p.title, sub: "Getting the covers from the console" }));
+
 on("download-progress", (p) => {
   const pct = p.total ? Math.round((p.sent / p.total) * 100) : 100;
   hud.set({ done: pct, total: 100, exact: [p.sent, p.total], text: `${p.count > 1 ? `[${p.index + 1}/${p.count}] ` : ""}${p.title}`, sub: `${p.file} — ${fmtSize(p.sent)} of ${fmtSize(p.total)}` });

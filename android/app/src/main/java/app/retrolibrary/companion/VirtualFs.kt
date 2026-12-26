@@ -76,6 +76,8 @@ class VirtualFs(private val cfg: Config) {
         private val TITLE = Regex("0004[0-9A-Fa-f]{12}")
         private val CST = Regex("0004[0-9A-Fa-f]{12}\\.\\d\\d\\.cst")
         private val ID = Regex("[0-9A-Fa-f]{32}")
+        /** What RetroArch's cores call battery saves, clocks and memory cards; anything else next to a ROM is no save. */
+        private val SAVE_TYPES = setOf("sav", "srm", "rtc", "eep", "sra", "fla", "mpk", "bkr", "bcr", "smpc", "mcr")
 
         private fun isMemstick(d: File) = File(d, "SAVEDATA").isDirectory || File(d, "PPSSPP_STATE").isDirectory
 
@@ -227,6 +229,13 @@ class VirtualFs(private val cfg: Config) {
         return out
     }
 
+    /** "Game (USA)" of "Game (USA).state.auto.png" and of "Game (USA).srm". */
+    private fun gameOf(kind: String, sys: String, file: String): String {
+        val marker = if (kind == "states") ".state" else "."
+        val stems = romStems(sys)
+        return generateSequence(file.lastIndexOf(marker)) { file.lastIndexOf(marker, it - 1) }.takeWhile { it > 0 }.map { file.substring(0, it) }.firstOrNull { it in stems } ?: stem(file)
+    }
+
     private fun owns(kind: String, file: String, stems: Set<String>, ds: Boolean = false): Boolean {
         if (file.endsWith(".part")) return false
         // DraStic: backup/<stem>.dsv, savestates/<stem>_<n>.dss
@@ -330,9 +339,29 @@ class VirtualFs(private val cfg: Config) {
         if (usesDrastic(system)) File(cfg.drasticDir, if (kind == "saves") "backup" else "savestates")
         else if (kind == "saves") cfg.savesDir else cfg.statesDir
 
-    /** Saves emulators keep next to the ROM (GBA DS, melonDS): <stem>.sav. */
-    private fun sideSaves(sys: String, stems: Set<String>): List<File> =
-        romDirs(sys).flatMap { d -> d.listFiles()?.filter { it.isFile && it.name.endsWith(".sav", true) && owns("saves", it.name, stems) } ?: emptyList() }
+    /**
+     * Saves and states kept next to the ROM: by GBA DS and melonDS, and by RetroArch when it is set to
+     * write them to the content directory. The game can be in a folder of its own.
+     */
+    private fun sideFiles(kind: String, sys: String): List<File> {
+        if (sys in BY_ID || (kind == "states" && usesDrastic(sys))) return emptyList()
+        val stems = romStems(sys)
+        return romDirs(sys).flatMap { raFiles(it) }.filter {
+            !it.name.startsWith(".") && !it.parentFile!!.name.startsWith(".") && owns(kind, it.name, stems) &&
+                (kind == "states" || it.extension.lowercase() in SAVE_TYPES)
+        }
+    }
+
+    /** The folder of the game's ROM if RetroArch last wrote a file of this kind for this system next to a ROM. */
+    private fun besideRom(kind: String, sys: String, stem: String): File? {
+        if (usesDrastic(sys)) return null
+        val side = sideFiles(kind, sys).filter { kind == "states" || it.extension.equals("srm", true) }.maxOfOrNull { it.lastModified() } ?: return null
+        val stems = romStems(sys)
+        val own = withoutOthers(kind, sys, raFiles(raRoot(kind)).filter { owns(kind, it.name, stems) }).maxOfOrNull { it.lastModified() } ?: 0
+        if (own > side) return null
+        return romDirs(sys).flatMap { listOf(it) + (it.listFiles()?.filter { d -> d.isDirectory && !d.name.startsWith(".") } ?: emptyList()) }
+            .firstOrNull { d -> d.listFiles()?.any { it.isFile && stem(it.name) == stem } == true }
+    }
 
     /**
      * Folder RetroArch uses for a system. It usually sorts saves by core ("saves/VBA Next/"), and a file
@@ -354,7 +383,8 @@ class VirtualFs(private val cfg: Config) {
 
     private fun existing(kind: String, sys: String?, name: String): File? {
         val same = raFiles(raRoot(kind, sys)).filter { it.name == name }
-        return (if (sys == null) same else withoutOthers(kind, sys, same)).maxByOrNull { it.lastModified() }
+        if (sys == null) return same.maxByOrNull { it.lastModified() }
+        return (withoutOthers(kind, sys, same) + sideFiles(kind, sys).filter { it.name == name }).maxByOrNull { it.lastModified() }
     }
 
     /** Where a save (or state) of this game has to go to be picked up, and why a place is missing. */
@@ -375,7 +405,7 @@ class VirtualFs(private val cfg: Config) {
         var note: String? = null
         val drastic = usesDrastic(sys)
         val name = if (kind == "states") "$stem.state" else if (drastic) "$stem.dsv" else "$stem.srm"
-        val f = existing(kind, sys, name) ?: coreDir(kind, sys)?.let { File(it, name) }
+        val f = existing(kind, sys, name) ?: (besideRom(kind, sys, stem) ?: coreDir(kind, sys))?.let { File(it, name) }
         if (f != null) out += Place(name, if (drastic) "DraStic" else "RetroArch", f)
         else note = "RetroArch keeps saves in a folder per core and has none for this system yet. " +
             "Start any game of this system in RetroArch once, quit it, and try again."
@@ -417,7 +447,7 @@ class VirtualFs(private val cfg: Config) {
                         existing(s[0], sys, name)
                             ?: if (sys != null && s[0] == "saves" && name.endsWith(".sav", true) && romDir(sys) != null)
                                 File(romDirs(sys).firstOrNull { d -> d.list()?.any { stem(it) == stem(name) } == true } ?: romDir(sys), name)
-                            else File((if (sys != null && forWrite) coreDir(s[0], sys) else null) ?: root, name)
+                            else File((if (sys != null && forWrite) besideRom(s[0], sys, gameOf(s[0], sys, name)) ?: coreDir(s[0], sys) else null) ?: root, name)
                     }
                 }
             }
@@ -439,8 +469,8 @@ class VirtualFs(private val cfg: Config) {
                 val sys = systemOf(s[1]) ?: return null
                 val stems = romStems(sys)
                 val ds = usesDrastic(sys)
-                val side = if (kind == "saves") sideSaves(sys, stems) else emptyList()
-                return (withoutOthers(kind, sys, raFiles(raRoot(kind, sys)).filter { owns(kind, it.name, stems, ds) }).sortedByDescending { it.lastModified() } + side)
+                return (withoutOthers(kind, sys, raFiles(raRoot(kind, sys)).filter { owns(kind, it.name, stems, ds) }) + sideFiles(kind, sys))
+                    .sortedByDescending { it.lastModified() }
                     .distinctBy { it.name }
                     .map { Entry(it.name, "$kind/$sys/${it.name}", false, it.length(), it.lastModified() / 1000) }
                     .sortedBy { it.name.lowercase() }

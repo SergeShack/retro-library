@@ -53,6 +53,27 @@ class SavePlacesTest {
         assertEquals("new", f.real(l[0].path)!!.readText())
     }
 
+    @Test fun statesNextToTheRoms() {
+        put("Games/gba/Rebelstar (USA).gba"); put("Games/gba/Zelda.gba"); put("Games/gba/Metroid/Metroid.gba")
+        put("Games/gba/Rebelstar (USA).state1", "one"); put("Games/gba/Rebelstar (USA).state.auto"); put("Games/gba/Metroid/Metroid.state2.png")
+        put("Games/gba/Metroid/Metroid.srm", "card"); put("Games/gba/.media/Zelda.state1"); put("Games/gba/Other.txt")
+        put("RA/states/mGBA/Zelda.state", "old", 500_000)
+        val f = fs()
+        assertEquals(listOf("Metroid.state2.png", "Rebelstar (USA).state.auto", "Rebelstar (USA).state1", "Zelda.state"), f.list("states/Game Boy Advance")!!.map { it.name })
+        assertEquals(listOf("Metroid.srm"), f.list("saves/Game Boy Advance")!!.map { it.name })
+        assertEquals("one", f.real("states/Game Boy Advance/Rebelstar (USA).state1")!!.readText())
+        // What goes back lands where RetroArch looks.
+        assertEquals("Games/gba/Metroid/Metroid.state3", rel(f.real("states/Game Boy Advance/Metroid.state3", true)!!))
+        assertEquals("Games/gba/Metroid/Metroid.state.auto.png", rel(f.real("states/Game Boy Advance/Metroid.state.auto.png", true)!!))
+        assertEquals("Games/gba/Metroid/Metroid.state", rel(f.places("states", "Game Boy Advance", "Metroid").first[0].file))
+        assertEquals("Games/gba/Zelda.srm", rel(f.places("saves", "Game Boy Advance", "Zelda").first[0].file))
+    }
+
+    @Test fun retroArchsOwnFolderWhenItWasUsedLast() {
+        put("Games/gba/Zelda.gba"); put("Games/gba/Zelda.state1"); put("RA/states/mGBA/Zelda.state2", "new", 2_000_000)
+        assertEquals("RA/states/mGBA/Zelda.state3", rel(fs().real("states/Game Boy Advance/Zelda.state3", true)!!))
+    }
+
     @Test fun newestCopyWins() {
         put("Games/gba/Metroid.gba")
         put("RA/saves/mGBA/Metroid.srm", "new", 3_000_000); put("RA/saves/VBA Next/Metroid.srm", "old", 2_000_000)

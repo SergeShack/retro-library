@@ -52,6 +52,26 @@ describe("grid", () => {
     expect(document.querySelector("#boot")).toBeNull();
   });
 
+  it("tells games of one name apart", async () => {
+    await startApp([
+      game(1, "Final Fantasy V", { file_name: "Final Fantasy V (J) [T-Rus10].smc" }),
+      game(2, "Final Fantasy V", { file_name: "Final Fantasy V (J) [T-Eng].smc" }),
+      game(3, "Road Rash", { file_name: "Road Rash (USA).cue", path: "E:\\Redump\\Road Rash (USA).cue" }),
+      game(4, "Road Rash", { file_name: "Road Rash (USA).cue", path: "E:\\Copied\\Road Rash (USA).cue" }),
+      game(5, "Road Rash", { file_name: "Road Rash (USA).gba", system: "Game Boy Advance" }),
+      game(6, "Metroid", { file_name: "Metroid (USA).smc" }),
+    ]);
+    expect(texts("#grid .g").sort()).toEqual(["(J) [T-Eng] · SNES", "(J) [T-Rus10] · SNES", "(USA) · Copied · SNES", "(USA) · Redump · SNES", "Game Boy Advance", "SNES"]);
+  });
+
+  it("shows the games with saves", async () => {
+    await startApp(library().map((g) => ({ ...g, has_saves: g.id === 3 })));
+    expect(texts("#nav-main a")).toEqual(["All games4", "With saves1"]);
+    await click($("#nav-main a:nth-child(2)"));
+    await settle();
+    expect(titles()).toEqual(["Metroid"]);
+  });
+
   it("invites to add a folder when empty", async () => {
     await startApp([]);
     expect([$("#empty").hidden, $("#grid").hidden]).toEqual([false, true]);

@@ -164,17 +164,46 @@ fn match_keys(s: &str) -> [String; 4] {
         }
         out
     };
+    let no_brackets = without_version(&no_brackets);
     let k2 = norm(&no_brackets);
-    let k3: String = k2.chars().filter(|c| *c != ' ').collect();
+    let k3 = compact(&k2);
     let head = no_brackets.split(" - ").next().unwrap_or(&no_brackets);
-    let k4: String = norm(head).chars().filter(|c| *c != ' ').collect();
+    let k4 = compact(&norm(head));
     [k1, k2, k3, k4]
+}
+
+/// Without spaces, and with "Five-0" the same as "Five-O".
+fn compact(s: &str) -> String {
+    s.chars().filter(|c| *c != ' ').map(|c| if c == '0' { 'o' } else { c }).collect()
+}
+
+/// "Soul Calibur v1.000 (1999)" without the "v1.000", which TOSEC puts outside the tags.
+fn without_version(s: &str) -> String {
+    let is_version = |w: &str| {
+        let n = w.strip_prefix(['v', 'V']).unwrap_or(w);
+        n.starts_with(|c: char| c.is_ascii_digit()) && n.contains('.') && n.chars().all(|c| c.is_ascii_digit() || c == '.')
+    };
+    s.split(' ').filter(|w| !is_version(w)).collect::<Vec<_>>().join(" ")
 }
 
 /// Exact name wins; otherwise the best-scoring candidate whose title matches
 /// under the strictest key that finds anything.
 pub fn best_match<'a, I: IntoIterator<Item = &'a String>>(base: &str, names: I) -> Option<&'a String> {
     match_up_to(4, base, names)
+}
+
+/// Is there a name that says the same as the file name, without the loosest key?
+pub fn by_name<'a, I: IntoIterator<Item = &'a String>>(base: &str, names: I) -> Option<&'a String> {
+    match_up_to(3, base, names)
+}
+
+/// The picked name and, after it, other releases of the same game, best first. libretro renames its
+/// files now and then, so the first one may be gone.
+pub fn with_others<'a>(name: &'a String, names: &'a [String]) -> Vec<&'a String> {
+    let title = norm(name);
+    let mut others: Vec<&String> = names.iter().filter(|n| *n != name && norm(n) == title).collect();
+    others.sort_by_key(|n| std::cmp::Reverse(tag_score(name, n)));
+    std::iter::once(name).chain(others).take(4).collect()
 }
 
 /// `known`: what the database calls the game with this serial. Other regions of the same title are
@@ -459,11 +488,21 @@ pub async fn cover_index(c: &reqwest::Client, cache: &Path, remote: &str) -> Res
     Ok(names)
 }
 
+/// The same, asked again whatever the cache has.
+pub async fn fresh_cover_index(c: &reqwest::Client, cache: &Path, remote: &str) -> Result<Vec<String>, String> {
+    let _ = std::fs::remove_file(cache_path(cache, remote, "covers"));
+    cover_index(c, cache, remote).await
+}
+
 /// Names by serial, for the systems whose files tell their serial.
 pub async fn serial_index(c: &reqwest::Client, cache: &Path, remote: &str) -> Result<HashMap<String, Vec<String>>, String> {
     let dats: &[&str] = match remote {
         "Sony - PlayStation Portable" => &["redump/Sony - PlayStation Portable", "no-intro/Sony - PlayStation Portable", "no-intro/Sony - PlayStation Portable (PSN)"],
         "Nintendo - Nintendo 3DS" => &["no-intro/Nintendo - Nintendo 3DS", "no-intro/Nintendo - Nintendo 3DS (Digital)"],
+        "Sony - PlayStation" => &["redump/Sony - PlayStation"],
+        "Nintendo - Nintendo 64" => &["no-intro/Nintendo - Nintendo 64"],
+        "Nintendo - Nintendo DS" => &["no-intro/Nintendo - Nintendo DS"],
+        "Nintendo - Game Boy Advance" => &["no-intro/Nintendo - Game Boy Advance"],
         _ => return Ok(HashMap::new()),
     };
     let cp = cache_path(cache, remote, "serials");
@@ -621,6 +660,25 @@ mod tests {
         assert_eq!(m("Sim City 2000 (1995)(Sega)(EU)"), Some("SimCity 2000 (Europe)"));
         assert_eq!(m("Vampire Savior - The Lord of Vampire (Japan)"), Some("Vampire Savior (Japan)"));
         assert_eq!(m("Policenauts_SegaSat_D1"), None);
+    }
+
+    #[test]
+    fn versions_and_zeros() {
+        let names: Vec<String> = ["Soulcalibur (Japan)", "Soulcalibur (USA)", "Mortal Kombat Gold (USA)", "Ninja Five-O (USA)", "F-1 World Grand Prix (USA)", "Ultima VII (USA)"]
+            .map(String::from).to_vec();
+        let m = |b: &str| by_name(b, &names).map(|s| s.as_str());
+        assert_eq!(m("Soul Calibur v1.000 (1999)(Namco)(US)[!][4S]"), Some("Soulcalibur (USA)"));
+        assert_eq!(m("Mortal Kombat Gold v1.006 (1999)(Midway)(US)[!][6S]"), Some("Mortal Kombat Gold (USA)"));
+        assert_eq!(m("Ninja Five-0 (USA)"), Some("Ninja Five-O (USA)"));
+        assert_eq!(m("Ultima (USA)"), None);
+        assert_eq!(without_version("Fifa 98 v2 1.5 V-Rally"), "Fifa 98 v2 V-Rally");
+    }
+
+    #[test]
+    fn other_releases_when_a_file_is_gone() {
+        let names: Vec<String> = ["Metroid - Zero Mission (Japan)", "Metroid - Zero Mission (USA, Australia)", "Metroid - Zero Mission (USA)", "Metroid Fusion (USA)"]
+            .map(String::from).to_vec();
+        assert_eq!(with_others(&names[2], &names), ["Metroid - Zero Mission (USA)", "Metroid - Zero Mission (USA, Australia)", "Metroid - Zero Mission (Japan)"]);
     }
 
     #[test]

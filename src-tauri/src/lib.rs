@@ -12,6 +12,7 @@ mod pull;
 mod saves;
 mod scan;
 mod scrape;
+mod serials;
 mod stats;
 mod transfer;
 mod psp;
@@ -808,6 +809,13 @@ struct DownloadResult {
     stopped: bool,
 }
 
+#[derive(Serialize, Clone)]
+struct CoverProgress {
+    done: usize,
+    total: usize,
+    title: String,
+}
+
 /// Downloads games `console_only` has found into the library and scans it. `root` is the folder for systems
 /// that have none yet. It becomes a library folder if games were put into it and it is not inside one. Never writes over a file, never changes anything on the console.
 #[tauri::command]
@@ -876,7 +884,10 @@ async fn download_from_console<R: Runtime>(app: AppHandle<R>, state: State<'_, A
     }
     scan_library(app.clone(), state.clone()).await?;
     let all = library(&state)?.games;
-    for (f, to) in done {
+    let mut pictures = pull::Pictures::default();
+    let count = done.len();
+    for (n, (f, to)) in done.into_iter().enumerate() {
+        let _ = app.emit("cover-progress", CoverProgress { done: n, total: count, title: f.title.clone() });
         // A playlist the scan made has no file among the downloaded ones, but its discs are.
         let at = |g: &&db::Game| {
             let p = Path::new(&g.path);
@@ -886,8 +897,9 @@ async fn download_from_console<R: Runtime>(app: AppHandle<R>, state: State<'_, A
             res.errors.push(format!("{}: downloaded, but the scan did not take it for a game: {}", f.title, to.last().map(|p| p.display().to_string()).unwrap_or_default()));
             continue;
         };
-        if g.cover.is_none() {
-            if let Err(e) = fetch_cover(&state, &s, f, g.id).await {
+        // Stop leaves out the rest of the covers; the games are here already.
+        if g.cover.is_none() && !state.stop_download.load(Ordering::Relaxed) {
+            if let Err(e) = fetch_cover(&state, &s, &pictures.of(&s, f).await, g.id).await {
                 log!("cover of \"{}\" NOT received: {e}", g.title);
             }
         }
@@ -978,8 +990,8 @@ async fn download_files(
     Ok(())
 }
 
-async fn fetch_cover(state: &State<'_, AppState>, s: &hare::Session, f: &pull::Found, id: i64) -> Res<()> {
-    for place in pull::cover_places(f) {
+async fn fetch_cover(state: &State<'_, AppState>, s: &hare::Session, places: &[String], id: i64) -> Res<()> {
+    for place in places {
         let Ok(Some(data)) = s.download(&format!("roms/{place}")).await else { continue };
         if image::guess_format(&data).is_err() {
             continue;
@@ -1135,6 +1147,10 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     std::fs::create_dir_all(&covers_dir).map_err(err)?;
     let client = scrape::client();
     let mut res = ScrapeResult { total: games.len(), ..Default::default() };
+    // What libretro does not have, if the user gave their ScreenScraper login for the manuals.
+    let mut screenscraper = manuals::Creds::load(&state.data_dir);
+    let ss_client = manuals::client();
+    let mut fresh: std::collections::HashSet<&'static str> = Default::default();
     let mut indexes: HashMap<&'static str, Vec<String>> = HashMap::new();
     let mut metas: HashMap<&'static str, HashMap<String, scrape::Meta>> = HashMap::new();
     let mut serials: HashMap<&'static str, HashMap<String, Vec<String>>> = HashMap::new();
@@ -1147,15 +1163,36 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
         let serial = match g.system.as_deref() {
             Some(saves::PSP) => g.title_id.clone(),
             Some(saves::N3DS) => titles::read(Path::new(&g.path)).and_then(|t| t.product),
-            _ => None,
+            Some(s) => {
+                let (s, rom) = (s.to_string(), PathBuf::from(&g.path));
+                tokio::task::spawn_blocking(move || serials::read(&s, &rom)).await.ok().flatten()
+            }
+            None => None,
         }
         .map(|s| scrape::serial_key(&s));
+        // Hacks keep the code of the game they were made from, so on these systems a good file name comes first.
+        let name_first = !matches!(g.system.as_deref(), Some(saves::PSP | saves::N3DS));
         let want_cover = force || g.cover.is_none();
         let mut cover: Option<String> = None;
         let mut meta = scrape::Meta::default();
+        let mut failed = None;
         for remote in remotes {
+            if want_cover && cover.is_none() && !indexes.contains_key(remote) {
+                let names = scrape::cover_index(&client, &cache, remote).await;
+                indexes.insert(remote, names.unwrap_or_else(|e| {
+                    res.errors.push(e);
+                    Vec::new()
+                }));
+            }
+            if meta.is_empty() && !metas.contains_key(remote) {
+                metas.insert(remote, scrape::meta_index(&client, &cache, remote).await);
+            }
+            let need_cover = want_cover && cover.is_none();
+            let named = name_first
+                && (!need_cover || scrape::by_name(&base, &indexes[remote]).is_some())
+                && (!meta.is_empty() || metas[remote].is_empty() || scrape::by_name(&base, metas[remote].keys()).is_some());
             let mut known: &[String] = &[];
-            if let Some(s) = &serial {
+            if let Some(s) = serial.as_ref().filter(|_| !named) {
                 if !serials.contains_key(remote) {
                     let m = scrape::serial_index(&client, &cache, remote).await;
                     serials.insert(remote, m.unwrap_or_else(|e| {
@@ -1165,39 +1202,36 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
                 }
                 known = serials[remote].get(s).map_or(&[], |v| v);
             }
-            if want_cover && cover.is_none() {
-                if !indexes.contains_key(remote) {
-                    match scrape::cover_index(&client, &cache, remote).await {
-                        Ok(v) => {
-                            indexes.insert(remote, v);
-                        }
-                        Err(e) => {
-                            res.errors.push(e);
-                            indexes.insert(remote, Vec::new());
-                        }
-                    }
-                }
-                if let Some(name) = scrape::find(known, &base, &indexes[remote]) {
-                    match scrape::download_cover(&client, remote, name).await {
-                        Ok(png) => {
-                            let dst = covers_dir.join(format!("{}-{}.png", g.id, db::now()));
-                            std::fs::write(&dst, png).map_err(err)?;
-                            cover = Some(dst.to_string_lossy().to_string());
-                        }
-                        Err(e) => res.errors.push(format!("{}: {e}", g.title)),
-                    }
+            if need_cover {
+                match libretro_cover(&client, &cache, remote, known, &base, name_first, &mut indexes, &mut fresh).await {
+                    Ok(Some(png)) => cover = Some(keep_cover(&covers_dir, g.id, &png)?),
+                    Ok(None) => {}
+                    Err(e) => failed = Some(e),
                 }
             }
             if meta.is_empty() {
-                if !metas.contains_key(remote) {
-                    let m = scrape::meta_index(&client, &cache, remote).await;
-                    metas.insert(remote, m);
-                }
                 let m = &metas[remote];
-                if let Some(k) = scrape::find(known, &base, m.keys()) {
+                if let Some(k) = pick_name(known, &base, name_first, m.keys()) {
                     meta = m[k].clone();
                 }
             }
+        }
+        if want_cover && cover.is_none() && screenscraper.ready() {
+            let l = rom_lookup(g).await;
+            match manuals::fetch_cover(&ss_client, manuals::BASE, &screenscraper, &l.as_lookup()).await {
+                Ok(Some(data)) => cover = Some(keep_cover(&covers_dir, g.id, &data)?),
+                Ok(None) => {}
+                Err(manuals::Miss::Fatal(e)) => {
+                    log!("covers: ScreenScraper stopped: {e}");
+                    res.errors.push(e);
+                    // No use asking for the other games.
+                    screenscraper = Default::default();
+                }
+                Err(e) => log!("cover: {}: {e:?}", g.title),
+            }
+        }
+        if let Some(e) = failed.filter(|_| want_cover && cover.is_none()) {
+            res.errors.push(format!("{}: {e}", g.title));
         }
         if cover.is_some() {
             res.covers += 1;
@@ -1225,6 +1259,71 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     }
     res.errors.dedup();
     Ok(res)
+}
+
+fn pick_name<'a, I: IntoIterator<Item = &'a String> + Clone>(known: &[String], base: &str, name_first: bool, names: I) -> Option<&'a String> {
+    let named = if name_first { scrape::by_name(base, names.clone()) } else { None };
+    named.or_else(|| scrape::find(known, base, names))
+}
+
+/// The cover from one catalog; an error if it has one that did not come. A list of names kept from
+/// earlier can have old ones, so then it is asked for again, once per run.
+#[allow(clippy::too_many_arguments)]
+async fn libretro_cover(
+    client: &reqwest::Client, cache: &Path, remote: &'static str, known: &[String], base: &str, name_first: bool,
+    indexes: &mut HashMap<&'static str, Vec<String>>, fresh: &mut std::collections::HashSet<&'static str>,
+) -> Res<Option<Vec<u8>>> {
+    let Some(name) = pick_name(known, base, name_first, &indexes[remote]) else { return Ok(None) };
+    let first = scrape::download_cover(client, remote, name).await;
+    if let Ok(png) = first {
+        return Ok(Some(png));
+    }
+    if fresh.insert(remote) {
+        if let Ok(names) = scrape::fresh_cover_index(client, cache, remote).await {
+            indexes.insert(remote, names);
+        }
+    }
+    let names = &indexes[remote];
+    let Some(name) = pick_name(known, base, name_first, names) else { return first.map(Some) };
+    for other in scrape::with_others(name, names) {
+        if let Ok(png) = scrape::download_cover(client, remote, other).await {
+            return Ok(Some(png));
+        }
+    }
+    first.map(Some)
+}
+
+fn keep_cover(dir: &Path, id: i64, data: &[u8]) -> Res<String> {
+    let file = dir.join(format!("{id}-{}.png", db::now()));
+    std::fs::write(&file, data).map_err(err)?;
+    Ok(file.to_string_lossy().to_string())
+}
+
+/// What ScreenScraper is told about a game file.
+struct RomLookup {
+    file_name: String,
+    size: u64,
+    crc: Option<String>,
+    system: Option<u32>,
+}
+
+impl RomLookup {
+    fn as_lookup(&self) -> manuals::Lookup<'_> {
+        manuals::Lookup { file_name: &self.file_name, size: self.size, crc: self.crc.clone(), system: self.system }
+    }
+}
+
+async fn rom_lookup(g: &db::Game) -> RomLookup {
+    let rom = Path::new(&g.path);
+    // ScreenScraper knows discs, not playlists.
+    let disc = playlists::discs_of(rom).into_iter().find(|d| d.is_file());
+    let looked = disc.as_deref().unwrap_or(rom).to_path_buf();
+    RomLookup {
+        file_name: looked.file_name().map_or(g.file_name.clone(), |n| n.to_string_lossy().to_string()),
+        size: disc.as_ref().and_then(|d| d.metadata().ok()).map_or(g.size.max(0) as u64, |m| m.len()),
+        crc: tokio::task::spawn_blocking(move || manuals::crc32(&looked)).await.ok().flatten(),
+        system: g.system.as_deref().and_then(manuals::system_id),
+    }
 }
 
 // ---------- manuals ----------
@@ -1296,18 +1395,9 @@ async fn download_manuals<R: Runtime>(app: AppHandle<R>, state: State<'_, AppSta
             res.errors.push(format!("{}: the game file is not found", g.title));
         } else {
             let rom = Path::new(&g.path);
-            // ScreenScraper knows discs, not playlists.
-            let disc = playlists::discs_of(rom).into_iter().find(|d| d.is_file());
-            let looked = disc.as_deref().unwrap_or(rom);
-            let looked_name = looked.file_name().map_or(g.file_name.clone(), |n| n.to_string_lossy().to_string());
-            let size = disc.as_ref().and_then(|d| d.metadata().ok()).map_or(g.size.max(0) as u64, |m| m.len());
             let system = g.system.clone().unwrap_or_default();
-            let crc = {
-                let rom = looked.to_path_buf();
-                tokio::task::spawn_blocking(move || manuals::crc32(&rom)).await.ok().flatten()
-            };
-            let lookup = manuals::Lookup { file_name: &looked_name, size, crc, system: manuals::system_id(&system) };
-            match manuals::fetch(&client, manuals::BASE, &creds, &lookup).await {
+            let lookup = rom_lookup(g).await;
+            match manuals::fetch(&client, manuals::BASE, &creds, &lookup.as_lookup()).await {
                 Ok(pdf) => match manuals::store(&pdf, &manuals::target(rom, &state.data_dir, &system)) {
                     Ok(path) => {
                         let path = path.to_string_lossy().to_string();
@@ -1771,6 +1861,10 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
             res.other_files = data.len();
         }
     }
+    log!(
+        "backup of saves from {}: {} of {total} games saved ({} files, {} bytes), {} unchanged, {} without saves; {} other files",
+        s.base, res.saved, res.files, res.bytes, res.unchanged, res.empty, res.other_files
+    );
     Ok(res)
 }
 

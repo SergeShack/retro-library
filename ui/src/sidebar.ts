@@ -7,10 +7,11 @@ import { openSettings } from "./settings";
 import { devColor, state, type Filter } from "./state";
 import type { Game } from "./types";
 
-function navItem(label: string, n: number, filter: Filter, dotColor?: string): HTMLElement {
+function navItem(label: string, n: number, filter: Filter, dotColor?: string, title = ""): HTMLElement {
   const active = state.filter.kind === filter.kind && state.filter.value === filter.value;
   return el("a", {
     class: active ? "active" : "",
+    title,
     onclick: () => {
       if (active) return;
       state.filter = filter;
@@ -25,6 +26,8 @@ export function renderSidebar(): void {
   const present = state.games.filter((g) => !g.missing);
   const count = (fn: (g: Game) => boolean) => present.filter(fn).length;
   const main = [navItem("All games", present.length, { kind: "all", value: null })];
+  const saves = count((g) => g.has_saves);
+  if (saves || state.filter.kind === "saves") main.push(navItem("With saves", saves, { kind: "saves", value: null }, undefined, "Games whose saves are backed up on this PC"));
   const missing = state.games.filter((g) => g.missing).length;
   if (missing) main.push(navItem("Missing from disk", missing, { kind: "missing", value: null }));
   $("#nav-main").replaceChildren(...main);

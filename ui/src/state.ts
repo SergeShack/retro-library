@@ -2,7 +2,7 @@ import type { AppInfo, ConsoleInfo, Device, Game, Settings, SortKey, Status, Sys
 
 /** What the sidebar is set to. */
 export type Filter =
-  | { kind: "all" | "nowhere" | "missing"; value: null }
+  | { kind: "all" | "nowhere" | "missing" | "saves"; value: null }
   | { kind: "device"; value: number }
   | { kind: "status"; value: Status }
   | { kind: "system" | "tag"; value: string };

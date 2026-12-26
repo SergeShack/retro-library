@@ -189,6 +189,7 @@ async fn backs_up_saves_from_tortos() {
     assert_eq!((r.saved, r.empty, r.files, r.other_files), (2, 0, 5, 1));
     let chrono = t.game("Chrono.sfc").id;
     let b = list_save_backups(t.state(), chrono).unwrap();
+    assert!(db::get_game(&t.state().db.lock().unwrap(), chrono).unwrap().has_saves);
     let mut files = b[0].files.clone();
     files.sort();
     assert_eq!(files, ["saves/Chrono.srm", "states/SNES/Chrono.sfc.1.bmp", "states/SNES/Chrono.sfc.1.state", "states/SNES/other core/Chrono.sfc.auto.state"]);
@@ -1062,8 +1063,13 @@ async fn downloads_games_that_are_only_on_the_console() {
 
         let root = lib.path().to_string_lossy().to_string();
         let want: Vec<String> = ["Epic.m3u", "F-Zero.sfc", "Zero.m3u"].iter().map(|n| by(n).path.clone()).collect();
+        let covers = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let heard = covers.clone();
+        t.handle().listen_any("cover-progress", move |e| heard.lock().unwrap().push(serde_json::from_str::<serde_json::Value>(e.payload()).unwrap()));
         let d = download_from_console(t.handle(), t.state(), want.clone(), root.clone()).await.unwrap();
         assert_eq!((d.downloaded, d.errors.len(), d.ids.len(), d.stopped), (3, 0, 3, false), "{d:?}");
+        let covers: Vec<_> = covers.lock().unwrap().iter().map(|c| (c["done"].as_u64().unwrap(), c["total"].as_u64().unwrap())).collect();
+        assert_eq!(covers, [(0, 3), (1, 3), (2, 3)]);
         let mut now = lib.files();
         now.retain(|f| !before.contains(f));
         assert_eq!(now, ["Saturn/Zero (Disc 1).chd", "Saturn/Zero (Disc 2).chd", "Saturn/Zero.m3u", "roms/psx/Epic/Epic.m3u",

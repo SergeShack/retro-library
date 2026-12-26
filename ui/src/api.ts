@@ -5,7 +5,7 @@ import { toast } from "./toast";
 import type {
   ConsoleProgress, Folder,
   AppInfo, BackupResult, CatalogHit, ConsoleApp, ConsoleInfo, Device, Game, GamePatch, RemoveResult, SaveBackup,
-  Health, JoinPlan, JoinProgress, JoinResult, ManualProgress, ManualResult, Nearby, OldTracks, ScreenScraperView, OnConsole, OnlyThere, DownloadResult, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
+  Health, JoinPlan, JoinProgress, JoinResult, ManualProgress, ManualResult, Nearby, OldTracks, ScreenScraperView, OnConsole, OnlyThere, CoverProgress, DownloadResult, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
   TransferPlan, UploadProgress,
 } from "./types";
 
@@ -89,6 +89,7 @@ export interface Commands {
 
 interface Events {
   "scan-progress": ScanProgress;
+  "cover-progress": CoverProgress;
   "scrape-progress": ScrapeProgress;
   "upload-progress": UploadProgress;
   /** Bytes of all the games together. */

@@ -13,6 +13,7 @@ function matchesFilter(g: Game): boolean {
     case "device": if (!g.devices.includes(f.value)) return false; break;
     case "nowhere": if (g.devices.length) return false; break;
     case "missing": if (!g.missing) return false; break;
+    case "saves": if (!g.has_saves) return false; break;
     case "status": if (g.status !== f.value) return false; break;
     case "system": if ((g.system || "") !== f.value) return false; break;
     case "tag": if (!g.tags.includes(f.value)) return false; break;
@@ -36,13 +37,31 @@ export const isSortKey = (s: string): s is SortKey => Object.hasOwn(SORTS, s);
 /** The games the filter and the search let through, sorted. */
 export const visibleGames = (): Game[] => state.games.filter(matchesFilter).sort(SORTS[state.sort]);
 
-function card(g: Game, games: Game[]): HTMLElement {
+const sameName = (g: Game): string => `${g.system}/${g.title.toLowerCase()}`;
+
+/** What tells games of one name apart: the region, version or translation in the file name, or else the folder. */
+export function variants(games: Game[]): Map<number, string> {
+  const groups = new Map<string, Game[]>(), out = new Map<number, string>();
+  for (const g of games) groups.set(sameName(g), [...(groups.get(sameName(g)) ?? []), g]);
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const tags = group.map((g) => (g.file_name.match(/\([^()]*\)|\[[^[\]]*\]/g) ?? []).join(" "));
+    group.forEach((g, i) => {
+      const own = tags[i]!;
+      const folder = g.path.split(/[\\/]/).at(-2) ?? "";
+      out.set(g.id, own && tags.indexOf(own) === tags.lastIndexOf(own) ? own : [own, folder].filter(Boolean).join(" · "));
+    });
+  }
+  return out;
+}
+
+function card(g: Game, games: Game[], variant = ""): HTMLElement {
   const sys = sysByFolder(g.system);
   return el("div", {
     class: "card" + (state.selected.has(g.id) ? " sel" : "") + (g.missing ? " missing" : ""),
     onclick: (e) => onCardClick(e, g, games),
     oncontextmenu: (e) => openGameMenu(e, g),
-    title: `${g.title}\n${g.file_name}`,
+    title: `${g.title}\n${variant ? g.path : g.file_name}`,
   },
     el("div", { class: "art" },
       coverNode(g, "cover"),
@@ -53,7 +72,7 @@ function card(g: Game, games: Game[]): HTMLElement {
     el("div", { class: "meta" },
       el("div", { class: "t", text: g.title }),
       el("div", { class: "s" },
-        el("span", { class: "g", text: [sys ? sys.name : "?", g.year].filter(Boolean).join(" · ") }),
+        el("span", { class: "g", text: [variant, sys ? sys.name : "?", g.year].filter(Boolean).join(" · ") }),
         g.rating ? el("span", { class: "stars", text: "★".repeat(g.rating) }) : null)));
 }
 
@@ -65,7 +84,8 @@ export function renderGrid(): void {
   const nsel = state.selected.size;
   $("#sel-info").textContent = nsel > 1 ? `${nsel} selected` : "";
   $("#btn-send-selected").hidden = nsel < 2;
-  $("#grid").replaceChildren(...games.map((g) => card(g, games)));
+  const names = variants(games);
+  $("#grid").replaceChildren(...games.map((g) => card(g, games, names.get(g.id))));
 }
 
 /** Brings the card of a game into view, if the filter shows it. */

@@ -8,6 +8,7 @@ import { $, el } from "./dom";
 import { fmtDate, fmtSize } from "./format";
 import { hud } from "./hud";
 import { ibtn } from "./icons";
+import { reload } from "./render";
 import { state } from "./state";
 import { toast } from "./toast";
 import { putSaves } from "./transfer";
@@ -129,6 +130,7 @@ export async function backupSaves(ids: number[]): Promise<void> {
     if (ids.length && r.empty) msg += `\nNo saves on the console: ${r.empty}.`;
     if (r.other_files) msg += `\nSaves of games not in the library: ${r.other_files} (kept in save-backups/_other).`;
     toast([msg, ...r.notes].join("\n"), r.notes.length > 0);
+    await reload();
   } finally {
     hud.hide();
     renderDetails();

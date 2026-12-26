@@ -336,13 +336,17 @@ pub struct Game {
     pub combined: bool,
     /// Discs in the playlist, 0 for a game without one.
     pub discs: i64,
+    /// Its saves are backed up on the PC, also if that was for another file of the same game.
+    pub has_saves: bool,
 }
 
 const GAME_SELECT: &str = "SELECT g.id, g.path, g.file_name, g.title, g.system, g.size, g.rating, g.status, g.notes,
     g.cover, g.missing, g.on_console, g.last_sent_at, g.added_at,
     COALESCE(s.secs, 0), COALESCE(s.cnt, 0), s.last,
     g.genre, g.developer, g.publisher, g.year, g.players, g.description, g.scraped_at, g.title_id, g.encrypted, g.manual,
-    EXISTS(SELECT 1 FROM playlists p WHERE p.path = g.path AND p.by_hand), g.discs
+    EXISTS(SELECT 1 FROM playlists p WHERE p.path = g.path AND p.by_hand), g.discs,
+    EXISTS(SELECT 1 FROM save_backups b JOIN games t ON t.id = b.game_id
+           WHERE t.id = g.id OR (t.system = g.system AND (t.file_name = g.file_name OR t.title_id = g.title_id)))
   FROM games g
   LEFT JOIN (SELECT game_id, SUM(seconds) AS secs, COUNT(*) AS cnt, MAX(started_at) AS last
              FROM play_sessions WHERE game_id IS NOT NULL GROUP BY game_id) s ON s.game_id = g.id";
@@ -379,6 +383,7 @@ fn row_to_game(r: &rusqlite::Row) -> rusqlite::Result<Game> {
         manual: r.get(26)?,
         combined: r.get(27)?,
         discs: r.get(28)?,
+        has_saves: r.get(29)?,
     })
 }
 

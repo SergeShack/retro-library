@@ -198,8 +198,9 @@ body:has(#progress:not([hidden])) .grid { padding-bottom: 150px; }
 .chip { background: linear-gradient(#4b5159, #363a40); border: 1px solid #000; border-radius: 3px; padding: 1px 8px; display: inline-flex; gap: 6px; align-items: center; color: var(--accent2); }
 .chip b { cursor: pointer; color: #aab1ba; font-weight: 400; }
 .chips input { border: none; box-shadow: none; flex: 1; min-width: 80px; padding: 2px; background: transparent; }
-.toolbar-row { display: flex; gap: 6px; margin: 12px 0 4px; }
-.toolbar-row button { padding: 6px 10px; }
+.toolbar-row { display: flex; flex-wrap: wrap; gap: 4px; margin: 12px 0 4px; }
+.toolbar-row button { padding: 6px 10px; white-space: nowrap; }
+.toolbar-row button.icon-only { padding: 6px; }
 .toolbar-row .grow { flex: 1; }
 .manual-row { margin-top: 0; }
 .ss-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 6px 0; }

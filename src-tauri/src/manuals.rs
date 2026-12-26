@@ -262,10 +262,13 @@ pub fn query(creds: &Creds, l: &Lookup) -> Vec<(&'static str, String)> {
     q
 }
 
-/// Finds and downloads the manual of one game. Returns the PDF.
-pub async fn fetch(c: &reqwest::Client, base: &str, creds: &Creds, l: &Lookup<'_>) -> Result<Vec<u8>, Miss> {
-    // `without_url`: the URL carries the passwords.
-    let net = |e: reqwest::Error| Miss::Error(format!("Network error: {}", e.without_url()));
+/// `without_url`: the URL carries the passwords.
+fn net(e: reqwest::Error) -> Miss {
+    Miss::Error(format!("Network error: {}", e.without_url()))
+}
+
+/// Everything ScreenScraper has for one game.
+async fn medias(c: &reqwest::Client, base: &str, creds: &Creds, l: &Lookup<'_>) -> Result<Vec<Media>, Miss> {
     let r = c.get(format!("{base}/jeuInfos.php")).query(&query(creds, l)).send().await.map_err(net)?;
     let code = r.status().as_u16();
     let body = r.text().await.map_err(net)?;
@@ -276,7 +279,40 @@ pub async fn fetch(c: &reqwest::Client, base: &str, creds: &Creds, l: &Lookup<'_
         // Some refusals come as plain text with 200.
         return Err(if body.contains("non trouv") { Miss::NoGame } else { Miss::Error(format!("ScreenScraper: {}", short(&body))) });
     }
-    let (_, medias) = parse_game(&body).map_err(Miss::Error)?;
+    parse_game(&body).map(|(_, m)| m).map_err(Miss::Error)
+}
+
+/// The front of the box, or else the title screen: many homebrew games never had a box.
+pub fn pick_cover<'a>(medias: &'a [Media], file_name: &str) -> Option<&'a Media> {
+    ["box-2D", "sstitle", "ss"].iter().find_map(|kind| {
+        let all: Vec<&Media> = medias.iter().filter(|m| m.kind == *kind && !m.url.is_empty()).collect();
+        let best = regions(file_name).into_iter().find_map(|r| all.iter().find(|m| m.region.as_deref() == Some(r)));
+        best.or(all.first()).copied()
+    })
+}
+
+/// Finds and downloads the cover of one game. None if there is no picture of it.
+pub async fn fetch_cover(c: &reqwest::Client, base: &str, creds: &Creds, l: &Lookup<'_>) -> Result<Option<Vec<u8>>, Miss> {
+    let medias = match medias(c, base, creds, l).await {
+        Err(Miss::NoGame) => return Ok(None),
+        m => m?,
+    };
+    let Some(m) = pick_cover(&medias, l.file_name) else { return Ok(None) };
+    let r = c.get(&m.url).send().await.map_err(net)?;
+    if !r.status().is_success() {
+        let code = r.status().as_u16();
+        return match status_miss(code, &r.text().await.unwrap_or_default()) {
+            Miss::NoGame => Ok(None),
+            m => Err(m),
+        };
+    }
+    let data = r.bytes().await.map_err(net)?.to_vec();
+    Ok(image::guess_format(&data).is_ok().then_some(data))
+}
+
+/// Finds and downloads the manual of one game. Returns the PDF.
+pub async fn fetch(c: &reqwest::Client, base: &str, creds: &Creds, l: &Lookup<'_>) -> Result<Vec<u8>, Miss> {
+    let medias = medias(c, base, creds, l).await?;
     let Some(m) = pick_manual(&medias, l.file_name) else {
         return Err(Miss::NoManual(String::new()));
     };
@@ -350,6 +386,16 @@ mod tests {
         assert_eq!(pick_manual(&m, "Sonic.md").unwrap().url, "https://x/manuel-us");
         assert_eq!(pick_manual(&m[..2], "Sonic (USA).md").unwrap().url, "https://x/manuel-jp");
         assert!(pick_manual(&m[..1], "Sonic.md").is_none());
+    }
+
+    #[test]
+    fn the_box_or_else_the_title_screen() {
+        let m = [media("ss", "us"), media("sstitle", "wor"), media("box-2D", "jp"), media("box-2D", "eu")];
+        let pick = |m: &[Media], f: &str| pick_cover(m, f).map(|m| m.url.clone());
+        assert_eq!(pick(&m, "Sonic (Japan).md").unwrap(), "https://x/box-2D-jp");
+        assert_eq!(pick(&m, "Sonic (USA).md").unwrap(), "https://x/box-2D-eu");
+        assert_eq!(pick(&m[..2], "Homebrew.gb").unwrap(), "https://x/sstitle-wor");
+        assert_eq!(pick(&[media("manuel", "us")], "Sonic.md"), None);
     }
 
     #[test]

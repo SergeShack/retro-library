@@ -355,8 +355,36 @@ pub async fn look(s: &hare::Session, lib: Library, card: Option<Card>, seen: imp
     Ok((found, card))
 }
 
+/// The covers on the console. A folder is listed only once, so that no picture is asked for that is not there:
+/// for hundreds of games that would be minutes.
+#[derive(Default)]
+pub struct Pictures(HashMap<String, Option<HashSet<String>>>);
+
+impl Pictures {
+    /// Where the cover of this game is, best first.
+    pub async fn of(&mut self, s: &hare::Session, f: &Found) -> Vec<String> {
+        let mut out = Vec::new();
+        for place in cover_places(f) {
+            let (dir, name) = place.rsplit_once('/').unwrap_or(("", &place));
+            if !self.0.contains_key(dir) {
+                let there = match s.list(&format!("roms/{dir}")).await {
+                    Ok(l) => Some(l.into_iter().map(|e| e.name.to_lowercase()).collect()),
+                    Err(e) if e.contains("not found") => Some(HashSet::new()),
+                    // Too many files to list, say.
+                    Err(_) => None,
+                };
+                self.0.insert(dir.to_string(), there);
+            }
+            if self.0[dir].as_ref().is_none_or(|l| l.contains(&name.to_lowercase())) {
+                out.push(place);
+            }
+        }
+        out
+    }
+}
+
 /// Pictures a cover can be in on the console, best first.
-pub fn cover_places(f: &Found) -> Vec<String> {
+fn cover_places(f: &Found) -> Vec<String> {
     let (dir, file) = f.path.rsplit_once('/').unwrap_or(("", &f.path));
     let system = f.path.split('/').take(f.depth).collect::<Vec<_>>().join("/");
     let stem = saves::stem(file);
