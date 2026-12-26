@@ -230,7 +230,9 @@ fn answer(method: &str, api: &str, p: &str, body: Vec<u8>, kind: Kind, card: &Te
                 .iter()
                 .map(|e| {
                     let (name, m) = (e.file_name().to_string_lossy().to_string(), e.metadata().unwrap());
-                    serde_json::json!({"name": name, "path": format!("{p}/{name}"), "dir": m.is_dir(), "size": m.len()})
+                    // TortOS tells no times.
+                    let mtime = m.modified().ok().filter(|_| companion).and_then(|t| Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs()));
+                    serde_json::json!({"name": name, "path": format!("{p}/{name}"), "dir": m.is_dir(), "size": m.len(), "mtime": mtime.unwrap_or(0)})
                 })
                 .collect();
             json(serde_json::json!({"path": p, "entries": entries}))

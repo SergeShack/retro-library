@@ -87,6 +87,9 @@ class VirtualFs(private val cfg: Config) {
         private const val TREE_DEPTH = 3
         /** How long what was found on the card counts, in nanoseconds. Someone can copy games there at any time. */
         private const val KEEP = 5_000_000_000
+        /** The names of the games count for longer: a backup asks for those of every system, and reading them all takes a while. */
+        private const val KEEP_STEMS = 30_000_000_000
+        private const val KEEP_LISTED = 300_000_000_000
 
         private fun isMemstick(d: File) = File(d, "SAVEDATA").isDirectory || File(d, "PPSSPP_STATE").isDirectory
 
@@ -179,7 +182,12 @@ class VirtualFs(private val cfg: Config) {
     }
 
     /** Something here is about to change, or has. */
-    private fun forget() { stemCache.clear(); romDirCache.clear() }
+    private fun forget() { stemCache.clear(); romDirCache.clear(); listed.clear() }
+
+    /** Which file each name in the last lists of saves and states was. Finding one again looks through all folders, and a backup asks for each. */
+    private val listed = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, File>>()
+
+    private fun wasListed(path: String): File? = listed[path]?.takeIf { System.nanoTime() - it.first < KEEP_LISTED }?.second?.takeIf { it.isFile }
 
     private fun findRomDir(root: File, system: String): File? {
         // PPSSPP's own PSP folder can lie right in the ROMs folder; it holds no games.
@@ -224,10 +232,10 @@ class VirtualFs(private val cfg: Config) {
 
     private val stemCache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Set<String>>>()
 
-    /** Stems of every ROM of one system. Kept for a few seconds: one backup asks for them for every file. */
+    /** Stems of every ROM of one system. Kept for a while: one backup asks for them for every file. */
     private fun romStems(system: String): Set<String> {
         val now = System.nanoTime()
-        stemCache[system]?.let { (at, stems) -> if (now - at < KEEP) return stems }
+        stemCache[system]?.let { (at, stems) -> if (now - at < KEEP_STEMS) return stems }
         return readStems(system).also { stemCache[system] = now to it }
     }
 
@@ -443,7 +451,8 @@ class VirtualFs(private val cfg: Config) {
     fun real(path: String, forWrite: Boolean = false): File? {
         val s = segments(path)
         if (s.isEmpty()) return null
-        if (forWrite && s[0] == "roms") forget()
+        if (forWrite) { if (s[0] == "roms") forget() else listed.clear() }
+        else wasListed(s.joinToString("/"))?.let { return it }
         return when (s[0]) {
             "roms" -> when {
                 s.size == 1 -> cfg.romsRoot
@@ -494,6 +503,7 @@ class VirtualFs(private val cfg: Config) {
                 return (withoutOthers(kind, sys, raFiles(raRoot(kind, sys)).filter { owns(kind, it.name, stems, ds) }) + sideFiles(kind, sys))
                     .sortedByDescending { it.lastModified() }
                     .distinctBy { it.name }
+                    .onEach { listed["$kind/$sys/${it.name}"] = System.nanoTime() to it }
                     .map { Entry(it.name, "$kind/$sys/${it.name}", false, it.length(), it.lastModified() / 1000) }
                     .sortedBy { it.name.lowercase() }
             }

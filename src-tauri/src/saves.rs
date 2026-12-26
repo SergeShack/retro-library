@@ -234,14 +234,47 @@ pub fn walk(dir: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
-pub async fn download_all(s: &Session, files: &[Remote]) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// The newest snapshot from a console, to take from it what did not change there since.
+pub struct Before {
+    pub dir: PathBuf,
+    /// When it was made, in Unix seconds.
+    pub at: i64,
+    /// Console path -> hash of the copy. None for saves of games that are not in the library: those have none.
+    pub hashes: Option<HashMap<String, String>>,
+}
+
+impl Before {
+    /// The copy of this file, if the console's file still has its size and time. TortOS tells no times.
+    fn unchanged(&self, f: &Remote) -> Option<Vec<u8>> {
+        // Written while that backup ran, it can have changed again within the same second (two on some SD cards).
+        if f.mtime == 0 || self.at.abs_diff(f.mtime as i64) < 60 {
+            return None;
+        }
+        let p = local_path(&self.dir, &f.path);
+        let m = p.metadata().ok()?;
+        let time = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        if m.len() != f.size || time != f.mtime {
+            return None;
+        }
+        let data = std::fs::read(p).ok()?;
+        // A copy that someone changed is not what is on the console.
+        self.hashes.as_ref().is_none_or(|h| h.get(&f.path).is_some_and(|h| *h == hash(&data))).then_some(data)
+    }
+}
+
+/// All these files, and how many of them had to be downloaded.
+pub async fn fetch(s: &Session, files: &[Remote], before: Option<&Before>) -> Result<(Vec<(String, Vec<u8>)>, usize), String> {
     let mut out = Vec::new();
+    let mut downloaded = 0;
     for f in files {
-        if let Some(b) = s.download(&f.path).await? {
+        if let Some(b) = before.and_then(|b| b.unchanged(f)) {
             out.push((f.path.clone(), b));
+        } else if let Some(b) = s.download(&f.path).await? {
+            out.push((f.path.clone(), b));
+            downloaded += 1;
         }
     }
-    Ok(out)
+    Ok((out, downloaded))
 }
 
 /// Files that are the same in the snapshot `before` become hard links to it, so they take no more space.

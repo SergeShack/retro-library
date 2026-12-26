@@ -57,6 +57,21 @@ class SdCardTest {
         for (p in listOf("roms", "roms/Nonsense", "saves/PlayStation", "roms/PlayStation/Epic")) assertNull(p, f.tree(p))
     }
 
+    @Test fun aListedSaveIsTheFileThatWasListed() {
+        put(internal, "ROMs/snes/Chrono.sfc")
+        val old = put(internal, "RetroArch/saves/Snes9x/Chrono.srm", "old").apply { setLastModified(1_000_000_000_000) }
+        val new = put(internal, "RetroArch/saves/bsnes/Chrono.srm", "newer").apply { setLastModified(1_600_000_000_000) }
+        val f = fs()
+        assertEquals(new, f.real("saves/SNES/Chrono.srm"))
+        assertEquals(listOf(5L), f.list("saves/SNES")!!.map { it.size })
+        assertEquals(new, f.real("saves/SNES/Chrono.srm"))
+        // Gone since: the other one counts, as without a list.
+        assertEquals(VirtualFs.Del.OK, f.delete("saves/SNES/Chrono.srm"))
+        assertTrue(!new.exists() && old.exists())
+        assertEquals(old, f.real("saves/SNES/Chrono.srm"))
+        assertEquals(old, f.real("saves/SNES/Chrono.srm", forWrite = true))
+    }
+
     @Test fun aSystemsFolderIsFoundAgainAfterAnUpload() {
         put(internal, "ROMs/snes/Chrono.sfc")
         val f = fs()

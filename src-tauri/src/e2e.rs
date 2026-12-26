@@ -238,6 +238,67 @@ async fn backs_up_retroarch_and_drastic_names() {
     assert_eq!((files("Quest.gba"), files("Pocket.nds")), (6, 2));
 }
 
+/// Only what changed is downloaded, and the backup is whole all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_downloads_only_what_changed() {
+    let (t, lib) = (TestApp::new(), TempDir::new());
+    lib.put("gba/Quest.gba", "rom");
+    scan(&t, &lib).await;
+    let c = Console::start(Kind::Companion);
+    connect(&t, &c, "Duo").await;
+    let put = |rel: &str, data: &str, age: u64| {
+        c.put(rel, data);
+        let f = std::fs::OpenOptions::new().write(true).open(c.card.path().join(rel)).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age)).unwrap();
+    };
+    let (save, state, other) = (format!("saves/{GBA}/Quest.srm"), format!("states/{GBA}/Quest.state1"), format!("saves/{GBA}/Else.srm"));
+    put(&save, "old", 9000);
+    put(&state, "state", 9000);
+    put(&other, "other", 9000);
+    let asked = |n: usize| c.log.lock().unwrap()[n..].iter().filter_map(|l| l.strip_prefix("GET file ").map(String::from)).collect::<Vec<_>>();
+    let now = || c.log.lock().unwrap().len();
+    let backup = || backup_saves(t.handle(), t.state(), vec![]);
+    backup().await.unwrap();
+    assert_eq!(asked(0).len(), 3);
+
+    let n = now();
+    let r = backup().await.unwrap();
+    assert_eq!((r.saved, r.unchanged, r.other_files, asked(n)), (0, 1, 0, vec![]));
+
+    // The same size at another time.
+    put(&save, "new", 5000);
+    let n = now();
+    let r = backup().await.unwrap();
+    assert_eq!((r.saved, r.files, asked(n)), (1, 2, vec![save.clone()]));
+    let id = t.game("Quest.gba").id;
+    let newest = || PathBuf::from(save_backup_dir(t.state(), list_save_backups(t.state(), id).unwrap()[0].id).unwrap());
+    assert_eq!((std::fs::read(newest().join(&save)).unwrap(), std::fs::read(newest().join(&state)).unwrap()), (b"new".to_vec(), b"state".to_vec()));
+
+    // A copy that was changed on the PC does not count, even with the right size and time.
+    let copy = newest().join(&save);
+    let time = copy.metadata().unwrap().modified().unwrap();
+    std::fs::write(&copy, "bad").unwrap();
+    std::fs::OpenOptions::new().write(true).open(&copy).unwrap().set_modified(time).unwrap();
+    let n = now();
+    assert_eq!((backup().await.unwrap().saved, asked(n)), (1, vec![save.clone()]));
+    assert_eq!(std::fs::read(newest().join(&save)).unwrap(), b"new");
+
+    // What was written just now is not trusted yet: it can change again within the same second.
+    put(&state, "fresh", 0);
+    backup().await.unwrap();
+    let n = now();
+    assert_eq!((backup().await.unwrap().unchanged, asked(n)), (1, vec![state.clone()]));
+
+    // Another handheld has its own copies.
+    let d = Console::start(Kind::Companion);
+    d.put(&other, "third");
+    connect(&t, &d, "Other").await;
+    assert_eq!(backup().await.unwrap().other_files, 1);
+    connect(&t, &c, "Duo").await;
+    let n = now();
+    assert_eq!((backup().await.unwrap().other_files, asked(n)), (0, vec![state]));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn restores_to_the_same_console_after_a_safety_copy() {
     let (t, _lib, id) = gba_app().await;

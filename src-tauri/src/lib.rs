@@ -1833,12 +1833,25 @@ fn latest_backups(conn: &rusqlite::Connection, game_id: i64, device: i64) -> Vec
         .collect()
 }
 
+/// The newest backup of a game from this console.
+fn backup_before(conn: &rusqlite::Connection, game_id: i64, device: i64) -> Option<saves::Before> {
+    let sql = format!("SELECT created_at, dir, files, hashes FROM save_backups WHERE game_id IN ({TWINS}) AND device_id=?2 ORDER BY created_at DESC, id DESC LIMIT 1");
+    conn.query_row(&sql, [game_id, device], |r| {
+        let (files, hashes): (String, String) = (r.get(2)?, r.get(3)?);
+        let hashes = files.lines().map(String::from).zip(hashes.lines().map(String::from)).collect();
+        Ok(saves::Before { at: r.get(0)?, dir: PathBuf::from(r.get::<_, String>(1)?), hashes: Some(hashes) })
+    })
+    .ok()
+}
+
 /// Pull one game's saves into a new snapshot (unless nothing changed).
-async fn backup_game(state: &State<'_, AppState>, s: &hare::Session, device: i64, g: &db::Game, files: &[saves::Remote], note: &str) -> Res<Kept> {
+async fn backup_game(state: &State<'_, AppState>, s: &hare::Session, device: i64, g: &db::Game, files: &[saves::Remote], note: &str, downloaded: &mut usize) -> Res<Kept> {
     if files.is_empty() {
         return Ok(Kept::Nothing);
     }
-    let data = saves::download_all(s, files).await?;
+    let before = backup_before(&state.db.lock().unwrap(), g.id, device);
+    let (data, n) = saves::fetch(s, files, before.as_ref()).await?;
+    *downloaded += n;
     if data.is_empty() {
         return Ok(Kept::Nothing);
     }
@@ -1887,6 +1900,8 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     for g in &games {
         by_system.entry(g.system.clone().unwrap()).or_default().push(g);
     }
+    let started = std::time::Instant::now();
+    let mut downloaded = 0;
     let mut res = BackupResult::default();
     let mut other: Vec<saves::Remote> = Vec::new();
     let total = games.len();
@@ -1931,7 +1946,7 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
             let _ = app.emit("save-progress", SaveProgress { done, total, title: g.title.clone() });
             done += 1;
             let files = by_rom.get(g.file_name.as_str()).cloned().unwrap_or_default();
-            match backup_game(&state, &s, device, g, &files, "").await? {
+            match backup_game(&state, &s, device, g, &files, "", &mut downloaded).await? {
                 Kept::Nothing => res.empty += 1,
                 Kept::Same(when) => {
                     res.unchanged += 1;
@@ -1951,17 +1966,26 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     other.retain(|r| !r.path.ends_with(".cfg") && !r.path.ends_with(".part"));
     if !other.is_empty() {
         // Saves of games that are not in the library: keep them too, in one snapshot (if anything changed).
-        let data = saves::download_all(&s, &other).await?;
+        // Each console has its own: "20261226-194500 device 4". Those without a device are from before 1.2.1.
         let root = state.data_dir.join("save-backups").join("_other");
-        let latest = std::fs::read_dir(&root).ok().and_then(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).max());
-        if !latest.as_deref().map_or(false, |d| saves::same_as(d, &data)) {
-            res.bytes += saves::write_snapshot(&root.join(saves::chrono_like_stamp(db::now())), &data)?;
+        let own = format!(" device {device}");
+        let latest = std::fs::read_dir(&root).ok().and_then(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir() && p.to_string_lossy().ends_with(&own)).max());
+        let before = latest.and_then(|dir| {
+            let at = dir.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+            Some(saves::Before { dir, at, hashes: None })
+        });
+        let (data, n) = saves::fetch(&s, &other, before.as_ref()).await?;
+        downloaded += n;
+        if !before.is_some_and(|b| saves::same_as(&b.dir, &data)) {
+            let dir = root.join(format!("{}{own}", saves::chrono_like_stamp(db::now())));
+            res.bytes += saves::write_snapshot(&dir, &data)?;
+            saves::set_times(&dir, &other);
             res.other_files = data.len();
         }
     }
     log!(
-        "backup of saves from {}: {} of {total} games saved ({} files, {} bytes), {} unchanged, {} without saves; {} other files",
-        s.base, res.saved, res.files, res.bytes, res.unchanged, res.empty, res.other_files
+        "backup of saves from {}: {} of {total} games saved ({} files, {} bytes), {} unchanged, {} without saves; {} other files; {downloaded} files downloaded, {:.1} s",
+        s.base, res.saved, res.files, res.bytes, res.unchanged, res.empty, res.other_files, started.elapsed().as_secs_f32()
     );
     Ok(res)
 }
@@ -2159,7 +2183,7 @@ async fn apply_transfer(state: State<'_, AppState>, backup_id: i64, with_states:
     if t.plan.writes.iter().map(|w| &w.shown).ne(writes.iter()) || t.plan.remove != remove {
         return Err("The saves on the console have changed since the list was shown. Try again.".into());
     }
-    let kept = backup_game(&state, &s, device, &t.game, &t.current, "before restore").await?;
+    let kept = backup_game(&state, &s, device, &t.game, &t.current, "before restore", &mut 0).await?;
     if matches!(kept, Kept::Nothing) && !t.current.is_empty() {
         return Err("Could not back up what is on the console now, so nothing was changed.".into());
     }
