@@ -15,6 +15,9 @@ function coverUrl(g: Game): string | null {
 const coverFilters = new Map<string, string>();
 export const enhanceOn = (): boolean => state.settings.enhance_covers !== "0";
 
+/** How far the levels go towards full black and white: all the way makes colours glaring. */
+const STRENGTH = 0.6;
+
 // Luminance histogram -> CSS filter. brightness(b) contrast(c) with these values is exactly
 // (v - lo) / (hi - lo).
 export function levelsFilter(hist: number[]): string {
@@ -28,7 +31,7 @@ export function levelsFilter(hist: number[]): string {
   let lo = at(0.005), hi = at(0.995);
   if (lo <= 16 && hi >= 235) return "";
   // Caps: bright or dark artwork is often meant to be that way.
-  lo = Math.min(lo, 70); hi = Math.max(hi, 225);
+  lo = Math.min(lo, 50) * STRENGTH; hi = 255 - (255 - Math.max(hi, 225)) * STRENGTH;
   return `brightness(${(255 / (hi + lo)).toFixed(3)}) contrast(${(1 + 2 * lo / (hi - lo)).toFixed(3)})`;
 }
 

@@ -71,14 +71,15 @@ describe("faded covers", () => {
     expect(levelsFilter(hist(10, 240))).toBe("");
     expect(levelsFilter(new Array<number>(256).fill(0))).toBe("");
   });
-  it("stretches grey to black and white", () => {
+  it("takes grey most of the way to black and white", () => {
     const f = levelsFilter(hist(50, 230));
-    expect(Math.abs(apply(f, 50))).toBeLessThan(2);
-    expect(Math.abs(apply(f, 230) - 255)).toBeLessThan(2);
+    expect(Math.abs(apply(f, 30))).toBeLessThan(2);
+    expect(Math.abs(apply(f, 240) - 255)).toBeLessThan(2);
+    expect(apply(f, 50)).toBeGreaterThan(15);
   });
   it("is careful with artwork that is meant to be bright or dark", () => {
-    expect(levelsFilter(hist(150, 255))).toBe(levelsFilter(hist(70, 255)));
-    expect(Math.abs(apply(levelsFilter(hist(0, 60)), 225) - 255)).toBeLessThan(2);
+    expect(Math.abs(apply(levelsFilter(hist(150, 255)), 30))).toBeLessThan(2);
+    expect(Math.abs(apply(levelsFilter(hist(0, 60)), 237) - 255)).toBeLessThan(2);
   });
 });
 
