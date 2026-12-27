@@ -470,6 +470,25 @@ async fn never_deletes_outside_the_data_folder() {
     assert_eq!(outside.files(), ["saves/x.srm"]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_walkthrough_stays_with_its_game() {
+    let (t, lib, id) = gba_app().await;
+    let guide = lib.put("in/my guide.txt", "go left");
+    let g = attach_walkthrough(t.state(), id, guide.to_string_lossy().to_string()).unwrap();
+    let copy = lib.path().join("gba/walkthroughs/Quest (USA).txt");
+    assert_eq!(g.walkthrough.as_deref().map(Path::new), Some(copy.as_path()));
+    // The scan finds it for a library that is new, and does not take it for a game.
+    t.state().db.lock().unwrap().execute("UPDATE games SET walkthrough=NULL", []).unwrap();
+    assert_eq!(scan(&t, &lib).await.found, 1);
+    assert_eq!(t.game("Quest (USA).gba").walkthrough, g.walkthrough);
+
+    assert!(remove_walkthrough(t.state(), id).unwrap().walkthrough.is_none());
+    assert!(!copy.exists() && guide.exists(), "only the copy goes");
+    scan(&t, &lib).await;
+    assert!(t.game("Quest (USA).gba").walkthrough.is_none());
+    assert!(attach_walkthrough(t.state(), id, lib.put("in/a.exe", "MZ").to_string_lossy().to_string()).is_err());
+}
+
 #[test]
 fn covers_are_copied_into_the_library() {
     let t = TestApp::new();

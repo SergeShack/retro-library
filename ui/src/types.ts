@@ -90,6 +90,8 @@ export interface Game {
   encrypted: boolean;
   /** Path of the manual (PDF). */
   manual: string | null;
+  /** Path of the user's own walkthrough (PDF or text). */
+  walkthrough: string | null;
   /** Discs the user put together, which can be taken apart again. */
   combined: boolean;
   /** Discs in the playlist, 0 for a game without one. */
@@ -172,6 +174,13 @@ export interface ScreenScraperView {
   has_dev_password: boolean;
   user: string;
   has_password: boolean;
+}
+
+/** walkthroughs.rs: Page */
+export interface WalkthroughPage {
+  url: string;
+  /** False when no page has this title: the address is then a search on the wiki. */
+  found: boolean;
 }
 
 /** lib.rs: ManualResult */

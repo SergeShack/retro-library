@@ -21,7 +21,7 @@ pub struct ScanResult {
 }
 
 /// Folders that hold artwork / metadata rather than games.
-const SKIP_DIRS: &[&str] = &["imgs", "images", "media", "boxart", "covers", "snaps", "screenshots", "manuals", "saves", "states", "bios"];
+const SKIP_DIRS: &[&str] = &["imgs", "images", "media", "boxart", "covers", "snaps", "screenshots", "manuals", "walkthroughs", "saves", "states", "bios"];
 const COVER_DIRS: &[&str] = &[".media", "Imgs", "imgs", "images", "boxart", "covers", "media"];
 const COVER_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp"];
 
@@ -311,10 +311,11 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
     let mut renamed: HashSet<i64> = HashSet::new();
     {
         let mut ins = tx.prepare(
-            "INSERT INTO games(path, file_name, title, system, size, cover, added_at, title_id, encrypted, manual, discs)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            "INSERT INTO games(path, file_name, title, system, size, cover, added_at, title_id, encrypted, manual, discs, walkthrough)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(path) DO UPDATE SET size=excluded.size, missing=0, title_id=excluded.title_id, encrypted=excluded.encrypted, discs=excluded.discs,
-               cover=COALESCE(games.cover, excluded.cover), manual=COALESCE(excluded.manual, games.manual)",
+               cover=COALESCE(games.cover, excluded.cover), manual=COALESCE(excluded.manual, games.manual),
+               walkthrough=COALESCE(excluded.walkthrough, games.walkthrough)",
         )?;
         // A root that isn't there (unplugged drive) is skipped, and its games are left alone.
         let online: Vec<&PathBuf> = roots.iter().filter(|r| r.is_dir()).collect();
@@ -429,8 +430,9 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
                     renamed.insert(id);
                     is_new = false;
                 }
-                let manual = crate::manuals::find_existing(path).or_else(|| discs.iter().find_map(|d| crate::manuals::find_existing(d))).map(|m| m.to_string_lossy().to_string());
-                ins.execute(params![p, file_name, clean_title(&stem), c.sys.folder, c.size, cover, now, title_id, encrypted, manual, discs.len() as i64])?;
+                let beside = |find: fn(&Path) -> Option<PathBuf>| find(path).or_else(|| discs.iter().find_map(|d| find(d))).map(|f| f.to_string_lossy().to_string());
+                let (manual, walkthrough) = (beside(crate::manuals::find_existing), beside(crate::walkthroughs::find_existing));
+                ins.execute(params![p, file_name, clean_title(&stem), c.sys.folder, c.size, cover, now, title_id, encrypted, manual, discs.len() as i64, walkthrough])?;
                 if is_new {
                     res.added += 1;
                 }

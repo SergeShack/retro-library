@@ -6,7 +6,7 @@ import type {
   ConsoleProgress, Folder,
   AppInfo, BackupResult, CatalogHit, ConsoleApp, ConsoleInfo, Device, Game, GamePatch, RemoveResult, SaveBackup,
   Health, JoinPlan, JoinProgress, JoinResult, ManualProgress, ManualResult, Nearby, OldTracks, ScreenScraperView, OnConsole, OnlyThere, CoverProgress, DownloadResult, SaveProgress, ScanProgress, ScanResult, ScrapeProgress, ScrapeResult, SendResult, Settings, StatsResult, TagCount,
-  TransferPlan, Update, UploadProgress,
+  TransferPlan, Update, UploadProgress, WalkthroughPage,
 } from "./types";
 
 /** Command name -> [arguments, result]. Tauri turns camelCase arguments into snake_case. */
@@ -73,6 +73,15 @@ export interface Commands {
   download_manuals: [{ ids: number[] }, ManualResult];
   /** Opens the PDF in the system viewer. */
   open_manual: [{ id: number }, null];
+
+  /** The game's page on StrategyWiki. */
+  find_walkthrough: [{ id: number }, WalkthroughPage];
+  /** Copies a PDF or text file to the game. */
+  attach_walkthrough: [{ id: number; src: string }, Game];
+  /** Opens the attached file in the system viewer. */
+  open_walkthrough: [{ id: number }, null];
+  /** Moves the attached copy to the Recycle Bin. */
+  remove_walkthrough: [{ id: number }, Game];
 
   backup_saves: [{ ids: number[] }, BackupResult];
   list_save_backups: [{ gameId: number }, SaveBackup[]];

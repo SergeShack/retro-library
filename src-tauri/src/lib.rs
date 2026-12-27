@@ -21,6 +21,7 @@ mod report;
 mod systems;
 mod titles;
 mod updates;
+mod walkthroughs;
 #[cfg(test)]
 mod e2e;
 #[cfg(test)]
@@ -1539,6 +1540,53 @@ fn open_manual(app: AppHandle, state: State<AppState>, id: i64) -> Res<()> {
     app.opener().open_path(path, None::<&str>).map_err(err)
 }
 
+// ---------- walkthroughs ----------
+
+/// The game's page on StrategyWiki, or a search there.
+#[tauri::command]
+async fn find_walkthrough(state: State<'_, AppState>, id: i64) -> Res<walkthroughs::Page> {
+    let title = db::get_game(&state.db.lock().unwrap(), id).map_err(err)?.title;
+    walkthroughs::find_page(&manuals::client(), walkthroughs::WIKI, &title).await.inspect_err(|e| log!("walkthrough: {title}: {e}"))
+}
+
+/// Keeps a copy of the user's own file with the game.
+#[tauri::command(async)]
+fn attach_walkthrough(state: State<AppState>, id: i64, src: String) -> Res<db::Game> {
+    let g = db::get_game(&state.db.lock().unwrap(), id).map_err(err)?;
+    if g.system.as_deref() == Some("Android") {
+        return Err("Android games have no file on this PC to keep a walkthrough with.".into());
+    }
+    let path = walkthroughs::attach(Path::new(&src), Path::new(&g.path), &state.data_dir, g.system.as_deref().unwrap_or(""))?;
+    let conn = state.db.lock().unwrap();
+    conn.execute("UPDATE games SET walkthrough=?2 WHERE id=?1", rusqlite::params![id, path.to_string_lossy()]).map_err(err)?;
+    db::get_game(&conn, id).map_err(err)
+}
+
+/// Opens the file in the system's viewer. A file that is gone is forgotten.
+#[tauri::command]
+fn open_walkthrough(app: AppHandle, state: State<AppState>, id: i64) -> Res<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let conn = state.db.lock().unwrap();
+    let Some(path) = db::get_game(&conn, id).map_err(err)?.walkthrough.filter(|w| Path::new(w).is_file()) else {
+        conn.execute("UPDATE games SET walkthrough=NULL WHERE id=?1", [id]).map_err(err)?;
+        return Err("The walkthrough file is gone. Attach it again.".into());
+    };
+    drop(conn);
+    app.opener().open_path(path, None::<&str>).map_err(err)
+}
+
+/// The copy goes to the Recycle Bin: left in its folder, the next scan would find it again.
+#[tauri::command(async)]
+fn remove_walkthrough(state: State<AppState>, id: i64) -> Res<db::Game> {
+    let path = db::get_game(&state.db.lock().unwrap(), id).map_err(err)?.walkthrough.map(PathBuf::from);
+    if let Some(p) = path.filter(|p| p.is_file()) {
+        recycle::recycle(&[p])?;
+    }
+    let conn = state.db.lock().unwrap();
+    conn.execute("UPDATE games SET walkthrough=NULL WHERE id=?1", [id]).map_err(err)?;
+    db::get_game(&conn, id).map_err(err)
+}
+
 // ---------- log ----------
 
 /// An error that the page showed to the user.
@@ -2529,6 +2577,10 @@ pub fn run() {
             set_screenscraper,
             download_manuals,
             open_manual,
+            find_walkthrough,
+            attach_walkthrough,
+            open_walkthrough,
+            remove_walkthrough,
             catalog_search,
             apply_catalog_cover,
             backup_saves,

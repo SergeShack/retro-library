@@ -105,6 +105,12 @@ titles and folder names stay, so look through it first.
   This needs a ScreenScraper developer id and password (⚙ Setup → Manuals); a personal ScreenScraper login is optional
   and raises the daily quota. They are kept in `RetroLibraryData/screenscraper.json`, never in the repository.
 
+- **Walkthroughs** (the route button in the game panel, or "Walkthrough" on the right-click menu): opens the game's page on
+  [StrategyWiki](https://strategywiki.org) in the browser, or a search there if no page has the game's title; GameFAQs and archive.org
+  are searched by title. Your own PDF or TXT file can be attached to a game to read offline: it is copied to
+  `walkthroughs/<file name>.pdf` or `.txt` next to the ROM (or to `RetroLibraryData/walkthroughs/<system>/`). Files put there by hand are
+  picked up by the scan. Removing one moves the copy to the Recycle Bin.
+
 - **Open console** (top bar) opens the page of the connected TortOS console, Over The Hare or Down To The Wire, in a window
   of the app without asking for the PIN again. With no console connected it looks for one on the USB cable, then at the saved
   addresses, and opens its page in the browser, which asks for the PIN; if several are found, it asks which. The page has to be
@@ -224,6 +230,7 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/stats.rs` — reads sessions from the TortOS `library.db`
 - `src-tauri/src/scrape.rs` — libretro scraping (a port of the TortOS `artscrape.c` rules)
 - `src-tauri/src/manuals.rs` — game manuals from ScreenScraper
+- `src-tauri/src/walkthroughs.rs` — the game's page on StrategyWiki and the user's own walkthrough files
 - `ui/index.html`, `ui/style.css`, `ui/fonts/` — page, styles, fonts
 - `ui/src/` — interface code in TypeScript, no framework. `api.ts` lists every Rust command and
   event with its types, `types.ts` mirrors the Rust structs, `state.ts` holds the app state,

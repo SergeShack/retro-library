@@ -171,6 +171,10 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         // One handheld can start TortOS or Android, each with games of its own at the same address.
         conn.execute_batch("ALTER TABLE devices ADD COLUMN os TEXT NOT NULL DEFAULT ''; PRAGMA user_version = 11;")?;
     }
+    if v < 12 {
+        // The user's own walkthrough of the game (a PDF or text file on disk).
+        conn.execute_batch("ALTER TABLE games ADD COLUMN walkthrough TEXT; PRAGMA user_version = 12;")?;
+    }
     Ok(())
 }
 
@@ -185,7 +189,7 @@ pub fn merge_games(conn: &Connection, id: i64, others: &[i64]) -> rusqlite::Resu
                rating=max(games.rating, o.rating),
                status=CASE WHEN games.status='not_played' THEN o.status ELSE games.status END,
                notes=CASE WHEN o.notes='' OR o.notes=games.notes THEN games.notes WHEN games.notes='' THEN o.notes ELSE games.notes || char(10) || o.notes END,
-               cover=COALESCE(games.cover, o.cover), manual=COALESCE(games.manual, o.manual),
+               cover=COALESCE(games.cover, o.cover), manual=COALESCE(games.manual, o.manual), walkthrough=COALESCE(games.walkthrough, o.walkthrough),
                genre=COALESCE(games.genre, o.genre), developer=COALESCE(games.developer, o.developer), publisher=COALESCE(games.publisher, o.publisher),
                year=COALESCE(games.year, o.year), players=COALESCE(games.players, o.players), description=COALESCE(games.description, o.description),
                scraped_at=COALESCE(games.scraped_at, o.scraped_at)
@@ -366,6 +370,8 @@ pub struct Game {
     pub encrypted: bool,
     /// Path of the game's manual (PDF).
     pub manual: Option<String>,
+    /// Path of the user's own walkthrough (PDF or text).
+    pub walkthrough: Option<String>,
     /// Discs the user put together, which can be taken apart again.
     pub combined: bool,
     /// Discs in the playlist, 0 for a game without one.
@@ -380,7 +386,7 @@ const GAME_SELECT: &str = "SELECT g.id, g.path, g.file_name, g.title, g.system, 
     g.genre, g.developer, g.publisher, g.year, g.players, g.description, g.scraped_at, g.title_id, g.encrypted, g.manual,
     EXISTS(SELECT 1 FROM playlists p WHERE p.path = g.path AND p.by_hand), g.discs,
     EXISTS(SELECT 1 FROM save_backups b JOIN games t ON t.id = b.game_id
-           WHERE t.id = g.id OR (t.system = g.system AND (t.file_name = g.file_name OR t.title_id = g.title_id)))
+           WHERE t.id = g.id OR (t.system = g.system AND (t.file_name = g.file_name OR t.title_id = g.title_id))), g.walkthrough
   FROM games g
   LEFT JOIN (SELECT game_id, SUM(seconds) AS secs, COUNT(*) AS cnt, MAX(started_at) AS last
              FROM play_sessions WHERE game_id IS NOT NULL GROUP BY game_id) s ON s.game_id = g.id";
@@ -418,6 +424,7 @@ fn row_to_game(r: &rusqlite::Row) -> rusqlite::Result<Game> {
         combined: r.get(27)?,
         discs: r.get(28)?,
         has_saves: r.get(29)?,
+        walkthrough: r.get(30)?,
     })
 }
 
@@ -600,7 +607,7 @@ mod tests {
         let c = open(&p).unwrap();
         c.execute("INSERT INTO games(path,file_name,title,system,added_at) VALUES('m','RR (USA)_mixed.cue','RR mixed','Saturn',0)", []).unwrap();
         // Back to what version 2 looked like.
-        c.execute_batch("ALTER TABLE games DROP COLUMN title_id; ALTER TABLE games DROP COLUMN encrypted; ALTER TABLE save_backups DROP COLUMN hashes; ALTER TABLE games DROP COLUMN manual; ALTER TABLE games DROP COLUMN discs; DROP TABLE playlists; ALTER TABLE devices DROP COLUMN usb_host; ALTER TABLE devices DROP COLUMN os; INSERT INTO devices(name, kind, host) VALUES('Cable', 'tortos', '10.42.0.1'); PRAGMA user_version = 2;").unwrap();
+        c.execute_batch("ALTER TABLE games DROP COLUMN title_id; ALTER TABLE games DROP COLUMN encrypted; ALTER TABLE save_backups DROP COLUMN hashes; ALTER TABLE games DROP COLUMN manual; ALTER TABLE games DROP COLUMN walkthrough; ALTER TABLE games DROP COLUMN discs; DROP TABLE playlists; ALTER TABLE devices DROP COLUMN usb_host; ALTER TABLE devices DROP COLUMN os; INSERT INTO devices(name, kind, host) VALUES('Cable', 'tortos', '10.42.0.1'); PRAGMA user_version = 2;").unwrap();
         drop(c);
         let c = open(&p).unwrap();
         assert_eq!(c.query_row("SELECT title FROM games WHERE path='m'", [], |r| r.get::<_, String>(0)).unwrap(), "RR");

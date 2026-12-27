@@ -237,6 +237,61 @@ describe("manuals", () => {
   });
 });
 
+describe("walkthroughs", () => {
+  const opened = (app: Awaited<ReturnType<typeof startApp>>) => app.calls.filter((c) => c.cmd === "plugin:opener|open_url").map((c) => String(c.args["url"]));
+  const button = () => $('#details button[title^="Walkthrough:"]');
+
+  it("opens the page of the game or a search", async () => {
+    const app = await startApp(library(), {
+      find_walkthrough: ({ id }) => ({ url: `https://strategywiki.org/${id}`, found: id === 1 }),
+    });
+    await click(cardOf("Zelda"));
+    await click(button());
+    await click(menuRow("StrategyWiki"));
+    expect($("#toasts").textContent).toBe("");
+    await click(button());
+    await click(menuRow("Search GameFAQs"));
+    await click(button());
+    await click(menuRow("Search archive.org"));
+    openMenu("Metroid");
+    await click(menuRow("StrategyWiki"));
+    expect($("#toasts").textContent).toContain('No StrategyWiki page was found for "Metroid"');
+    expect(opened(app)).toEqual(["https://strategywiki.org/1", "https://gamefaqs.gamespot.com/search?game=Zelda",
+      "https://archive.org/search?query=Zelda%20guide", "https://strategywiki.org/3"]);
+  });
+
+  it("keeps the user's own file", async () => {
+    const set = (id: number, walkthrough: string | null) => structuredClone(Object.assign(app.games[id - 1]!, { walkthrough }));
+    const app: Awaited<ReturnType<typeof startApp>> = await startApp(library(), {
+      attach_walkthrough: ({ id, src }) => set(id, src),
+      open_walkthrough: () => null,
+      remove_walkthrough: ({ id }) => set(id, null),
+    }, "Remove");
+    await click(cardOf("Zelda"));
+    expect(texts("#details button")).not.toContain("Open walkthrough");
+    await click(button());
+    await click(menuRow("Attach a PDF or TXT file…"));
+    expect(app.sent("attach_walkthrough")).toEqual([{ id: 1, src: "Remove" }]); // what the made-up dialog answers
+    await click($("#details .manual-row .grow"));
+    expect(app.sent("open_walkthrough")).toEqual([{ id: 1 }]);
+    await click(button());
+    expect(texts("#ctx .mi-l")).not.toContain("Attach a PDF or TXT file…");
+    await click($('#details button[title="Remove the walkthrough…"]'));
+    expect(app.sent("remove_walkthrough")).toEqual([{ id: 1 }]);
+    expect(document.querySelector("#details .manual-row")).toBeNull();
+  });
+
+  it("asks before it removes, and has only links for Android games", async () => {
+    const app = await startApp([game(1, "Zelda", { walkthrough: "C:\\w\\Zelda.txt" }), ...library().slice(3)]);
+    await click(cardOf("Zelda"));
+    await click($('#details button[title="Remove the walkthrough…"]'));
+    expect(app.sent("remove_walkthrough")).toEqual([]);
+    await click(cardOf("Pocket Game"));
+    await click(button());
+    expect(texts("#ctx .mi-l")).toEqual(["StrategyWiki", "Search GameFAQs", "Search archive.org"]);
+  });
+});
+
 describe("Nintendo 3DS", () => {
   it("warns about an encrypted file and counts a save folder as one save", async () => {
     const files = ["saves/3DS/00040000001BFB00/00000001.metadata", "saves/3DS/00040000001BFB00/00000001/a/b.sav", "states/3DS/00040000001BFB00.01.cst"];

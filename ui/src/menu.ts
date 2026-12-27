@@ -15,6 +15,7 @@ import { gameById, isApp, state } from "./state";
 import { toast } from "./toast";
 import { putLatestSaves } from "./transfer";
 import type { Game } from "./types";
+import { walkthroughRows } from "./walkthroughs";
 
 const ctx = el("div", { id: "ctx", class: "ctx", hidden: true });
 
@@ -110,6 +111,7 @@ export function openGameMenu(e: MouseEvent, g: Game): void {
       ? item(`Download manual${many ? "s" : ""}${n}`, { icon: "book", disabled: state.manuals, onclick: () => downloadManuals(ids) })
       : item("Open manual", { icon: "book", onclick: () => openManual(g) }),
     many || apps ? null : item("Search manual online", { icon: "search", onclick: () => searchManualOnline(g) }),
+    many ? null : item("Walkthrough", { icon: "route", sub: walkthroughRows(g) }),
     canCombine(games) ? item(`Combine into one game${n}…`, { icon: "disc", onclick: () => openCombine(games) }) : null,
     !many && g.combined ? item("Split into separate discs…", { icon: "disc", onclick: () => splitDiscs(g) }) : null,
     games.some((x) => /\.(cue|ccd|m3u)$/i.test(x.file_name)) ? item(`Convert disc to _mixed (.bin + .cue)${n}…`, { icon: "disk", disabled: state.joining, onclick: () => openJoin(ids) }) : null,

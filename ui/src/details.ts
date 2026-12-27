@@ -13,6 +13,7 @@ import { savesBlock } from "./saves";
 import { devColor, gameById, isApp, replaceGame, state } from "./state";
 import { toast } from "./toast";
 import type { Game, GamePatch, Status } from "./types";
+import { openWalkthrough, removeWalkthrough, walkthroughMenu } from "./walkthroughs";
 
 const field = (label: string, ...ctl: Child[]) => el("div", { class: "field" }, el("label", { text: label }), ...ctl);
 const stat = (k: string, v: string) => el("div", { class: "cell" }, el("span", { text: k }), el("b", { text: v }));
@@ -80,6 +81,7 @@ export function renderDetails(): void {
         rating)),
     toolbar(g, ids, multi),
     g.manual && !multi ? manualRow(g, g.manual) : null,
+    g.walkthrough && !multi ? walkthroughRow(g, g.walkthrough) : null,
     el("div", { class: "two" }, field("Status", status), field("System", system)),
     state.devices.length ? field("Installed on", deviceToggles(g, ids)) : null,
     field("Tags (Enter to add)", tagChips(g)),
@@ -105,10 +107,12 @@ function metaRows(g: Game): HTMLElement {
 }
 
 function toolbar(g: Game, ids: number[], multi: boolean): HTMLElement {
+  const walkthrough = multi ? null : ibtn("route", { title: "Walkthrough: StrategyWiki, GameFAQs, archive.org or your own file",
+    onclick: (e: MouseEvent) => walkthroughMenu(g, e.currentTarget as HTMLElement) });
   const removeCover = g.cover ? ibtn("imageoff", { title: "Remove cover", onclick: () => setCover(g, "") }) : null;
   if (isApp(g)) return el("div", { class: "toolbar-row" },
     ibtn("image", { class: "grow", title: "Use a cover image from disk…", onclick: () => pickCover(g) }, "Cover from disk"),
-    removeCover);
+    walkthrough, removeCover);
   const con = state.console?.device;
   return el("div", { class: "toolbar-row" },
     ibtn("upload", { class: "primary grow", disabled: state.sending || g.missing,
@@ -120,6 +124,7 @@ function toolbar(g: Game, ids: number[], multi: boolean): HTMLElement {
     ibtn("search", { title: "Find cover and info (libretro)", disabled: state.scraping, onclick: () => scrapeGames(ids, true) }),
     multi || !g.manual ? ibtn("book", { title: multi ? "Download the manuals (ScreenScraper)" : "Download the manual (ScreenScraper)",
       disabled: state.manuals, onclick: () => downloadManuals(ids) }) : null,
+    walkthrough,
     ibtn("catalog", { title: "Pick a cover from the libretro catalog…", disabled: !g.system, onclick: () => openCatalog(g, ids) }),
     ibtn("image", { title: "Use a cover image from disk…", onclick: () => pickCover(g) }),
     removeCover,
@@ -132,6 +137,14 @@ function manualRow(g: Game, path: string): HTMLElement {
     ibtn("book", { class: "grow", title: path, onclick: () => openManual(g) }, "Open manual"),
     ibtn("folder", { title: "Show the manual in its folder",
       onclick: () => revealItemInDir(path).catch((e: unknown) => toast(String(e), true)) }));
+}
+
+function walkthroughRow(g: Game, path: string): HTMLElement {
+  return el("div", { class: "toolbar-row manual-row" },
+    ibtn("route", { class: "grow", title: path, onclick: () => openWalkthrough(g) }, "Open walkthrough"),
+    ibtn("folder", { title: "Show the walkthrough in its folder",
+      onclick: () => revealItemInDir(path).catch((e: unknown) => toast(String(e), true)) }),
+    ibtn("trash", { class: "danger", title: "Remove the walkthrough…", onclick: () => removeWalkthrough(g) }));
 }
 
 function deviceToggles(g: Game, ids: number[]): HTMLElement {
