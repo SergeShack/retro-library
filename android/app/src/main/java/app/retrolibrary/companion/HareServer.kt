@@ -2,6 +2,7 @@ package app.retrolibrary.companion
 
 import java.io.BufferedInputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
@@ -41,7 +42,7 @@ class HareServer(
     @Volatile var port: Int = 0; private set
 
     companion object {
-        const val VERSION = "0.5.12"
+        const val VERSION = "0.5.13"
         fun newPin(): String = (SecureRandom().nextInt(9000) + 1000).toString()
     }
 
@@ -282,13 +283,27 @@ class HareServer(
         val tmp = File(f.parentFile, f.name + ".part")
         var left = r.length
         val buf = ByteArray(65536)
-        tmp.outputStream().use { o ->
+        // A file that cannot be written must not end the connection: the PC would only see it break.
+        var failed: IOException? = null
+        val o = try { tmp.outputStream() } catch (e: IOException) { failed = e; null }
+        try {
             while (left > 0) {
                 val n = r.body.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
                 if (n < 0) break
-                o.write(buf, 0, n)
+                if (failed == null) try { o?.write(buf, 0, n) } catch (e: IOException) { failed = e }
                 left -= n
             }
+        } finally {
+            try { o?.close() } catch (e: IOException) { failed = failed ?: e }
+        }
+        failed?.let { e ->
+            val free = f.parentFile?.usableSpace ?: 0
+            if (tmp.isFile) tmp.delete()
+            // The PC shows the first 200 characters: the reason must not be lost behind a long path.
+            val why = e.message.orEmpty().removePrefix(tmp.path).trim(' ', ':')
+            val full = "ENOSPC" in why || "No space left" in why
+            log("Cannot write ${f.path}: $why, ${free shr 20} MB free")
+            return text(out, if (full) 507 else 500, "cannot write: $why, ${free shr 20} MB free")
         }
         if (left > 0) { tmp.delete(); return false }
         if (f.exists() && !f.delete()) { tmp.delete(); return text(out, 409, "cannot replace") }

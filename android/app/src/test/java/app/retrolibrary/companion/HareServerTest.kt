@@ -65,6 +65,18 @@ class HareServerTest {
         assertTrue(ask("GET", "info").text.contains("\"kind\":\"retrolibrary-companion\""))
     }
 
+    @Test fun aFileThatCannotBeWrittenSaysWhy() {
+        login()
+        // Something is in the way of the .part file. Its content must survive.
+        val inTheWay = File(tmp.root, "ROMs/snes/b.sfc.part/keep").apply { parentFile!!.mkdirs(); writeText("x") }
+        val r = ask("PUT", "file", "roms/SNES/b.sfc", ByteArray(3_000_000))
+        assertEquals(500, r.code)
+        assertTrue(r.text, r.text.startsWith("cannot write: (Is a directory)") && r.text.contains("MB free"))
+        assertTrue(log.toString(), log.any { it.startsWith("Cannot write ") && "b.sfc" in it })
+        assertTrue(inTheWay.exists())
+        assertEquals(200, ask("PUT", "file", "roms/SNES/c.sfc", "ok".toByteArray()).code)
+    }
+
     @Test fun aCallThisAndroidDoesNotHaveLosesOnlyTheRequest() {
         server.stop()
         start(object : HareServer.AppSource {
