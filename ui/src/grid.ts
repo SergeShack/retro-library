@@ -81,11 +81,22 @@ export function renderGrid(): void {
   $("#empty").hidden = state.games.length > 0;
   $("#grid").hidden = state.games.length === 0;
   $("#count").textContent = state.games.length ? `${games.length} games` : "";
+  showCount();
+  const names = variants(games);
+  $("#grid").replaceChildren(...games.map((g) => card(g, games, names.get(g.id))));
+}
+
+function showCount(): void {
   const nsel = state.selected.size;
   $("#sel-info").textContent = nsel > 1 ? `${nsel} selected` : "";
   $("#btn-send-selected").hidden = nsel < 2;
-  const names = variants(games);
-  $("#grid").replaceChildren(...games.map((g) => card(g, games, names.get(g.id))));
+}
+
+/** Marks the selected cards without building the grid again: `list` is what it shows. */
+function showSelection(list: Game[]): void {
+  const cards = $("#grid").children;
+  list.forEach((g, i) => cards[i]?.classList.toggle("sel", state.selected.has(g.id)));
+  showCount();
 }
 
 /** Brings the card of a game into view, if the filter shows it. */
@@ -106,7 +117,7 @@ function onCardClick(e: MouseEvent, g: Game, list: Game[]): void {
   state.lastClicked = g.id;
   const opens = state.focus === null;
   state.focus = g.id;
-  renderGrid(); renderDetails();
+  showSelection(list); renderDetails();
   // The panel takes room from the grid, so the clicked card can end up rows away.
   if (opens) scrollToGame(g.id);
 }

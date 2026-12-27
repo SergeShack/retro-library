@@ -90,6 +90,16 @@ describe("grid", () => {
     expect(app.sent("set_setting")).toEqual([{ key: "sort", value: "rating" }]);
   });
 
+  it("marks a clicked card without building the others again", async () => {
+    await startApp(library());
+    const before = [...document.querySelectorAll(".card")];
+    await click(cardOf("Zelda"));
+    await click(cardOf("Metroid"));
+    expect([...document.querySelectorAll(".card")]).toEqual(before);
+    expect([...document.querySelectorAll(".card")].every((c, i) => c === before[i])).toBe(true);
+    expect([...document.querySelectorAll(".card.sel .t")].map((e) => e.textContent)).toEqual(["Metroid"]);
+  });
+
   it("selects with Ctrl and Shift", async () => {
     await startApp(library());
     await click(cardOf("Aladdin"));
@@ -97,6 +107,7 @@ describe("grid", () => {
     expect($("#sel-info").textContent).toBe("3 selected");
     await click(cardOf("Metroid"), { ctrlKey: true });
     expect($("#sel-info").textContent).toBe("2 selected");
+    expect([...document.querySelectorAll(".card.sel .t")].map((e) => e.textContent)).toEqual(["Aladdin", "Pocket Game"]);
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect([$("#sel-info").textContent, $("#details").hidden]).toEqual(["", true]);
   });
