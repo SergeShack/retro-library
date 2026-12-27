@@ -53,7 +53,7 @@ titles and folder names stay, so look through it first.
   is disconnected, its games stay in the library untouched.
 - **Scanning.** The system is detected from the folder name
   (`snes`, `Mega Drive`, `psx`, `gba`, `Game Boy Advance`…) or from a unique
-  extension. `.bin` alone can be Genesis or Atari 2600, so such games need a folder of their system. `.bin` files behind a `.cue`/`.gdi` are hidden, only the `.cue` stays in the library.
+  extension. `.bin` alone can be Genesis or Atari 2600, so such games need a folder of their system; it can also be above the folder you add (`Mega Drive/new`). `.bin` files behind a `.cue`/`.gdi` are hidden, only the `.cue` stays in the library.
   Games that disappear from the disk are marked, not deleted (ratings and tags are kept).
 - **Games on several discs.** Discs whose names differ only by "(Disc 1)", "(CD2)", "disc 1" and the like become one game:
   the scan writes an `.m3u` playlist next to them (or next to their folders, if every disc has its own). Rating, tags, notes,

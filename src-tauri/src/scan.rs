@@ -78,7 +78,8 @@ fn ext_of(p: &Path) -> Option<String> {
 }
 
 /// Decide which system a file belongs to: nearest ancestor folder whose name
-/// matches a system, otherwise a unique extension.
+/// matches a system, otherwise a unique extension. Last come the folders the library folder
+/// itself is in, so "SegaGenesis/new" can be added on its own.
 pub fn detect_system(root: &Path, file: &Path, ext: &str) -> Option<&'static System> {
     let mut dir = file.parent();
     while let Some(d) = dir {
@@ -93,7 +94,10 @@ pub fn detect_system(root: &Path, file: &Path, ext: &str) -> Option<&'static Sys
         }
         dir = d.parent();
     }
-    systems::by_ext(ext)
+    systems::by_ext(ext).or_else(|| {
+        let mut above = root.ancestors().skip(1).filter_map(|d| systems::by_dir_name(&d.file_name()?.to_string_lossy()));
+        above.next().filter(|s| s.exts.contains(&ext))
+    })
 }
 
 pub fn find_cover(file: &Path) -> Option<PathBuf> {
@@ -477,6 +481,23 @@ mod tests {
         assert_eq!(of("Atari - 2600/P/Pitfall! (USA).bin"), Some("Atari 2600"));
         assert_eq!(of("Mega Drive/Sonic (USA).bin"), Some("Genesis"));
         assert_eq!(of("misc/Pitfall! (USA).bin"), None);
+    }
+
+    #[test]
+    fn a_folder_inside_a_systems_folder_can_be_added_on_its_own() {
+        let of = |root: &str, p: &str| {
+            let file = Path::new(root).join(p);
+            detect_system(Path::new(root), &file, &ext_of(&file).unwrap()).map(|s| s.folder)
+        };
+        assert_eq!(of("/games/SegaGenesis/new2", "Mortal Kombat II (W) [!].bin"), Some("Genesis"));
+        assert_eq!(of("/games/SegaGenesis/new2", "Mortal Kombat II (E) (32X) [!].32x"), Some("Genesis"));
+        assert_eq!(of("/games/SegaGenesis/new2", "misc/Hellfire (U) [!].bin"), Some("Genesis"));
+        // What is inside the library folder, and an extension of one system, say more than the folders above.
+        assert_eq!(of("/games/SegaGenesis/new2", "atari2600/Pitfall! (USA).bin"), Some("Atari 2600"));
+        assert_eq!(of("/games/SegaGenesis/new2", "Metroid Fusion.gba"), Some("Game Boy Advance"));
+        // The system above does not take such files.
+        assert_eq!(of("/games/SegaGenesis/new2", "Game.iso"), None);
+        assert_eq!(of("/games/new2", "Hellfire (U) [!].bin"), None);
     }
 
     #[test]
