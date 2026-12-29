@@ -245,6 +245,51 @@ async fn sends_disc_images_that_come_in_several_files() {
     assert!(c.card.files().is_empty());
 }
 
+/// Hears an event with progress: what it has as done and as total, each time.
+fn hear(t: &TestApp, event: &str, done: &'static str) -> std::sync::Arc<Mutex<Vec<(u64, u64)>>> {
+    let all = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let heard = all.clone();
+    t.handle().listen_any(event, move |e| {
+        let v: serde_json::Value = serde_json::from_str(e.payload()).unwrap();
+        heard.lock().unwrap().push((v[done].as_u64().unwrap(), v["total"].as_u64().unwrap()));
+    });
+    all
+}
+
+/// One total for everything, up to which it only grows.
+fn assert_grows(seen: &[(u64, u64)], total: u64) {
+    assert!(seen.iter().all(|s| s.1 == total) && seen.windows(2).all(|w| w[0].0 <= w[1].0), "{seen:?}");
+    assert_eq!(seen.last(), Some(&(total, total)), "{seen:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn progress_is_of_all_files_together() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
+    let sheet = "FILE \"Epic 1.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\nFILE \"Epic 2.bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 01 00:00:00\n";
+    lib.put("roms/psx/Epic.cue", sheet);
+    lib.put("roms/psx/Epic 1.bin", vec![1; 2352 * 600]);
+    lib.put("roms/psx/Epic 2.bin", vec![2; 2352 * 300]);
+    lib.put("roms/snes/Chrono.sfc", vec![3; 700_000]);
+    lib.put("roms/snes/Gone.sfc", "gone");
+    lib.put("roms/snes/Mario.sfc", vec![4; 5]);
+    scan(&t, &lib).await;
+    connect(&t, &c, "Brick").await;
+    std::fs::remove_file(lib.path().join("roms/snes/Gone.sfc")).unwrap();
+
+    let sent = hear(&t, "upload-progress", "sent");
+    let ids = ["Epic.cue", "Gone.sfc", "Chrono.sfc", "Mario.sfc"].map(|n| t.game(n).id).to_vec();
+    let r = send_to_console(t.handle(), t.state(), ids).await.unwrap();
+    assert_eq!(r.iter().map(|r| r.ok).collect::<Vec<_>>(), [true, false, true, true]);
+    let tracks = 2352 * 900;
+    assert_grows(&sent.lock().unwrap(), tracks + sheet.len() as u64 + 700_005);
+
+    // Joining and the comparing after it are one as well.
+    let joined = hear(&t, "join-progress", "done");
+    let disc = JoinDisc { id: t.game("Epic.cue").id, path: lib.path().join("roms/psx/Epic.cue").to_string_lossy().to_string() };
+    join_tracks(t.handle(), t.state(), vec![disc], OldTracks::Delete).await.unwrap();
+    assert_grows(&joined.lock().unwrap(), 2 * tracks);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn connection_and_sending_errors() {
     let (t, lib, id) = gba_app().await;

@@ -494,6 +494,12 @@ describe("games only on the console", () => {
     expect(app.sent("download_from_console")).toEqual([{ paths: ["SNES/Zelda (EU).rom", "SNES/F-Zero.rom"], root: "D:\\more" }]);
     await emit("download-progress", { game_id: 0, title: "F-Zero", file: "F-Zero.rom", sent: 1 << 20, total: 1 << 22, index: 1, count: 2 });
     expect([$(".hud-count").textContent, $(".hud-text").textContent]).toEqual(["25%", "[2/2] F-Zero"]);
+    await emit("download-progress", { game_id: 0, title: "F-Zero", file: "F-Zero.rom", sent: (1 << 22) - 1, total: 1 << 22, index: 1, count: 2 });
+    expect($(".hud-count").textContent).toBe("99%");
+    // What follows does not fill the bar again.
+    await emit("scan-progress", { phase: "index", done: 1, total: 2, label: "F-Zero", found: 1 });
+    await emit("cover-progress", { done: 1, total: 2, title: "F-Zero" });
+    expect([$(".hud-count").textContent, $("#progress").classList.contains("sweep"), $(".hud-sub").textContent]).toEqual(["", true, "Getting the covers from the console, 2 of 2"]);
     await click(".hud-stop");
     expect(app.sent("cancel_download").length).toBe(1);
     finish(); await settle();

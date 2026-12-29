@@ -92,9 +92,7 @@ async function join(items: { id: number; path: string }[], oldTracks: OldTracks)
 }
 
 on("join-progress", (p) => {
-  const pct = p.total ? Math.round((p.done / p.total) * 100) : 100;
-  hud.set({ done: pct, total: 100, exact: [p.done, p.total], text: `${p.count > 1 ? `[${p.index + 1}/${p.count}] ` : ""}${p.file}`, sub: `${p.checking ? "Comparing before deleting — " : ""}${fmtSize(p.done)} of ${fmtSize(p.total)}` });
-  hud.count(pct + "%");
+  hud.bytes({ ...p, text: p.file, sub: p.checking ? "Comparing before deleting" : "Joining" });
 });
 
 export function initDiscs(): void {

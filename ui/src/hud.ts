@@ -1,6 +1,7 @@
 // The LED progress panel in the corner. What is under it gets no clicks and no hover.
 import { $, el } from "./dom";
 import { Eta } from "./eta";
+import { fmtSize } from "./format";
 
 const LEDS = 36;
 
@@ -14,11 +15,24 @@ interface HudUpdate {
   sub?: string;
 }
 
+/** Progress in bytes, of all the files together. */
+interface BytesUpdate {
+  done: number;
+  total: number;
+  /** Which game or disc of how many, counted from 0. */
+  index: number;
+  count: number;
+  text: string;
+  sub: string;
+}
+
 class Hud {
   private readonly box = $("#progress");
   private readonly leds = Array.from({ length: LEDS }, () => el("i"));
   private timer: number | undefined;
   private readonly eta = new Eta();
+  /** The bytes had the bar. It fills only once, so what comes after them sweeps. */
+  private filled = false;
 
   constructor() { this.part("leds").append(...this.leds); }
 
@@ -36,13 +50,24 @@ class Hud {
     stop.disabled = false;
     stop.onclick = () => { stop.disabled = true; return opts.cancel?.(); };
     this.eta.reset();
+    this.filled = false;
     this.set({ text: opts.text ?? "", sub: "", done: 0, total: 0 });
+  }
+
+  /** 100% only when everything is there. */
+  bytes({ done, total, index, count, text, sub }: BytesUpdate): void {
+    const pct = total ? Math.floor((done / total) * 100) : 100;
+    this.filled = false;
+    this.set({ done: pct, total: 100, exact: [done, total], text: `${count > 1 ? `[${index + 1}/${count}] ` : ""}${text}`, sub: `${sub} — ${fmtSize(done)} of ${fmtSize(total)}` });
+    this.count(pct + "%");
+    this.filled = true;
   }
 
   set({ done, total = 0, exact, text, sub }: HudUpdate): void {
     if (text !== undefined) this.part("hud-text").textContent = text;
     if (sub !== undefined) this.part("hud-sub").textContent = sub;
     if (done === undefined) return;
+    if (this.filled) done = total = 0;
     const pad = (n: number) => String(n).padStart(String(total || n).length, "0");
     const [d, t] = exact ?? [done, total];
     this.part("hud-eta").textContent = t ? this.eta.left(d, t) : "";

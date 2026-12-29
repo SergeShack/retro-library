@@ -5,7 +5,6 @@ import { call, coverSrc, on } from "./api";
 import { consoleTrouble, openConsole } from "./console";
 import { renderDetails } from "./details";
 import { $, present } from "./dom";
-import { fmtSize } from "./format";
 import { hud } from "./hud";
 import { setLabel } from "./icons";
 import { reload, render } from "./render";
@@ -193,10 +192,7 @@ export async function sendGames(selected: number[]): Promise<void> {
 }
 
 on("upload-progress", (p) => {
-  const pct = p.total ? Math.round((p.sent / p.total) * 100) : 100;
-  const prefix = p.count > 1 ? `[${p.index + 1}/${p.count}] ` : "";
-  hud.set({ done: pct, total: 100, exact: [p.sent, p.total], text: `${prefix}${p.title}`, sub: `${p.file} — ${fmtSize(p.sent)} of ${fmtSize(p.total)}` });
-  hud.count(pct + "%");
+  hud.bytes({ ...p, done: p.sent, text: p.title, sub: p.file });
 });
 
 export async function removeFromConsole(ids: number[]): Promise<void> {

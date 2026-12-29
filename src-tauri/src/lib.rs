@@ -32,7 +32,7 @@ use serde::Serialize;
 use applog::log;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
@@ -662,11 +662,13 @@ fn cover_png(path: &Path) -> Res<Vec<u8>> {
     Ok(buf.into_inner())
 }
 
+/// How far sending or downloading is.
 #[derive(Serialize, Clone)]
 struct Progress {
     game_id: i64,
     title: String,
     file: String,
+    /// Of all the games together, so it never goes back.
     sent: u64,
     total: u64,
     index: usize,
@@ -690,19 +692,31 @@ async fn send_to_console<R: Runtime>(app: AppHandle<R>, state: State<'_, AppStat
     let mut results = Vec::new();
     let mut gone = None;
     let count = ids.len();
-    for (index, id) in ids.into_iter().enumerate() {
-        let game = db::get_game(&state.db.lock().unwrap(), id).map_err(err)?;
-        let unread = {
-            let discs = join_discs_of(&state.db.lock().unwrap(), &game)?;
-            discs.iter().any(|d| systems::must_convert(game.system.as_deref().unwrap_or(""), d))
-        };
-        let r = match &gone {
-            Some(why) => Err(format!("Not sent: {why}")),
-            None if unread => {
-                results.push(SendResult { id, title: game.title, ok: false, error: Some(CONVERT_FIRST.into()), note: None });
+    // Everything is looked at first, to know how much there is to send in all.
+    let mut parcels = Vec::new();
+    for id in ids {
+        let conn = state.db.lock().unwrap();
+        let game = db::get_game(&conn, id).map_err(err)?;
+        let unread = join_discs_of(&conn, &game)?.iter().any(|d| systems::must_convert(game.system.as_deref().unwrap_or(""), d));
+        drop(conn);
+        let files = if unread { Err(CONVERT_FIRST.into()) } else { files_to_send(&game) };
+        parcels.push((game, files));
+    }
+    let bytes = |files: &Res<Vec<(PathBuf, u64)>>| files.iter().flatten().map(|(_, size)| size).sum::<u64>();
+    let total = parcels.iter().map(|(_, files)| bytes(files)).sum();
+    let mut before = 0;
+    for (index, (game, files)) in parcels.into_iter().enumerate() {
+        let (id, size) = (game.id, bytes(&files));
+        let at = Progress { game_id: id, title: game.title.clone(), file: String::new(), sent: before, total, index, count };
+        // Also if it fails: the next game begins where this one would have ended.
+        before += size;
+        let r = match (&gone, files) {
+            (Some(why), _) => Err(format!("Not sent: {why}")),
+            (None, Err(why)) => {
+                results.push(SendResult { id, title: game.title, ok: false, error: Some(why), note: None });
                 continue;
             }
-            None => send_one(&app, &s, &game, index, count).await,
+            (None, Ok(files)) => send_one(&app, &s, &game, &files, at).await,
         };
         if r.is_err() && gone.is_none() {
             // No use trying the other games on a console that is not there any more.
@@ -762,15 +776,16 @@ async fn place_for(s: &hare::Session, folder: &str, g: &db::Game, files: usize, 
     Ok(there.map_or(format!("{own}/"), |(dir, _)| dir))
 }
 
-/// Ok is a remark, if there is one.
-async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Game, index: usize, count: usize) -> Res<Option<String>> {
-    let folder = g.system.clone().ok_or("No system set: pick one in the game panel")?;
+/// The files of a game and their sizes, or why it cannot be sent.
+fn files_to_send(g: &db::Game) -> Res<Vec<(PathBuf, u64)>> {
+    if g.system.is_none() {
+        return Err("No system set: pick one in the game panel".into());
+    }
     let main = PathBuf::from(&g.path);
     if !main.exists() {
         return Err(format!("File not found: {}", main.display()));
     }
     let is_folder = main.is_dir();
-    let base_dir = main.parent().unwrap().to_path_buf();
     let mut files = needed_files(&main);
     if let Some(f) = files.iter().find(|f| !f.is_file()) {
         return Err(format!("Not sent, a file of this game is missing: {}", f.display()));
@@ -779,9 +794,18 @@ async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Gam
         return Err(format!("There are no files in {}", main.display()));
     }
     if !is_folder {
-        files.push(main.clone()); // the playlist/cue goes last so the shelf never sees it half-uploaded
+        files.push(main); // the playlist/cue goes last so the shelf never sees it half-uploaded
     }
-    let bytes: u64 = files.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+    Ok(files.into_iter().map(|f| { let size = f.metadata().map_or(0, |m| m.len()); (f, size) }).collect())
+}
+
+/// `overall` is where the whole upload is when this game begins. Ok is a remark, if there is one.
+async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Game, files: &[(PathBuf, u64)], mut overall: Progress) -> Res<Option<String>> {
+    let folder = g.system.clone().ok_or("No system set: pick one in the game panel")?;
+    let main = PathBuf::from(&g.path);
+    let is_folder = main.is_dir();
+    let base_dir = main.parent().unwrap().to_path_buf();
+    let bytes: u64 = files.iter().map(|(_, size)| size).sum();
     log!("sending \"{}\" to {}: {} files, {} MB, from {}", g.title, s.base, files.len(), bytes >> 20, main.display());
     s.mkdir(&format!("roms/{folder}")).await?;
     let top: Vec<String> = match s.list(&format!("roms/{folder}")).await {
@@ -797,7 +821,7 @@ async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Gam
         shelf_of(s, g).await?.unwrap_or_default()
     };
     let mut made = std::collections::HashSet::new();
-    for f in &files {
+    for (f, size) in files {
         let rel = f.strip_prefix(&base_dir).unwrap_or(f).to_string_lossy().replace('\\', "/");
         let rel = format!("{at}{rel}");
         for (i, _) in rel.match_indices('/') {
@@ -806,14 +830,14 @@ async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Gam
             }
         }
         let remote = format!("roms/{folder}/{rel}");
-        let (app2, gid, title, file) = (app.clone(), g.id, g.title.clone(), rel.clone());
-        s.put_file(&remote, f, move |sent, total| {
-            let _ = app2.emit(
-                "upload-progress",
-                Progress { game_id: gid, title: title.clone(), file: file.clone(), sent, total, index, count },
-            );
+        overall.file = rel;
+        let (app2, now, size) = (app.clone(), overall.clone(), *size);
+        s.put_file(&remote, f, move |sent, _| {
+            // The file may have grown since it was counted.
+            let _ = app2.emit("upload-progress", Progress { sent: now.sent + sent.min(size), ..now.clone() });
         })
         .await?;
+        overall.sent += size;
     }
     // The game is there and playable: without its cover it still counts as sent.
     let cover = send_cover(s, g, &folder, if is_folder { "" } else { at.trim_end_matches('/') }).await;
@@ -1013,9 +1037,12 @@ async fn download_from_console<R: Runtime>(app: AppHandle<R>, state: State<'_, A
     let mut done: Vec<(&pull::Found, Vec<PathBuf>)> = Vec::new();
     let (count, total) = (games.len(), games.iter().map(|g| g.size).sum());
     let mut before = 0;
+    // A file that is asked for again after a break begins anew, but what is shown does not go back.
+    let top = AtomicU64::new(0);
     for (index, g) in games.iter().enumerate() {
         let progress = |sent: u64, file: &str| {
-            let _ = app.emit("download-progress", Progress { game_id: 0, title: g.title.clone(), file: file.into(), sent: before + sent, total, index, count });
+            let sent = top.fetch_max(before + sent, Ordering::Relaxed).max(before + sent);
+            let _ = app.emit("download-progress", Progress { game_id: 0, title: g.title.clone(), file: file.into(), sent, total, index, count });
         };
         let r = match lib.places(g, &root) {
             Ok(to) => download_one(&s, g, &to, &state.stop_download, progress).await.map(|n| (n, to)),
@@ -1767,6 +1794,7 @@ struct JoinProgress {
     /// Comparing the tracks with the joined file before they are deleted.
     checking: bool,
     file: String,
+    /// Of all the discs together, with the comparing.
     done: u64,
     total: u64,
     index: usize,
@@ -1839,7 +1867,15 @@ async fn join_tracks<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, 
     let stop = state.stop_join.clone();
     stop.store(false, Ordering::Relaxed);
     let (mut res, count) = (JoinResult::default(), items.len());
-    for (index, JoinDisc { id, path }) in items.into_iter().enumerate() {
+    // How much there is to read of each disc: once to join it, and once more to compare before deleting.
+    let images: Vec<PathBuf> = items.iter().map(|i| PathBuf::from(&i.path)).collect();
+    let work = move |i: &PathBuf| discs::plan(i).map_or(0, |p| p.bytes + if old_tracks == OldTracks::Delete { p.old_files().1 } else { 0 });
+    let sizes: Vec<u64> = tauri::async_runtime::spawn_blocking(move || images.iter().map(work).collect()).await.map_err(err)?;
+    let total: u64 = sizes.iter().sum();
+    let mut before = 0;
+    for (index, (JoinDisc { id, path }, size)) in items.into_iter().zip(sizes).enumerate() {
+        let start = before;
+        before += size;
         let disc = PathBuf::from(path);
         let main = {
             let conn = state.db.lock().unwrap();
@@ -1859,14 +1895,15 @@ async fn join_tracks<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, 
                 Err(discs::Skip::Cannot(why)) => return Err(why),
             };
             let mut shown = std::time::Instant::now();
-            let mut tell = |checking: bool, total: u64, done: u64| {
-                if shown.elapsed().as_millis() >= 60 || done == total {
+            let mut tell = |checking: bool, done: u64| {
+                if shown.elapsed().as_millis() >= 60 || done == size {
                     shown = std::time::Instant::now();
+                    let done = start + done.min(size);
                     let _ = app.emit("join-progress", JoinProgress { checking, file: name.clone(), done, total, index, count });
                 }
                 !stop.load(Ordering::Relaxed)
             };
-            if !discs::run(&p, &mut |done| tell(false, p.bytes, done))? {
+            if !discs::run(&p, &mut |done| tell(false, done))? {
                 return Ok(None);
             }
             let mut j = Joined { cue: p.out_cue.clone(), note: None, deleted: (0, 0) };
@@ -1881,7 +1918,7 @@ async fn join_tracks<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, 
             }
             match old_tracks {
                 OldTracks::Move => j.note = discs::put_originals_away(&p).err(),
-                OldTracks::Delete => match discs::delete_old_files(&p, &recycle::recycle, &mut |done| tell(true, p.old_files().1, done)) {
+                OldTracks::Delete => match discs::delete_old_files(&p, &recycle::recycle, &mut |done| tell(true, p.bytes + done)) {
                     Ok(true) => j.deleted = p.old_files(),
                     Ok(false) => {}
                     Err(e) => j.note = Some(e),
