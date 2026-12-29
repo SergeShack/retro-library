@@ -148,8 +148,11 @@ titles and folder names stay, so look through it first.
 - **ScummVM:** a game is a folder here, not a file. Put the folders of the games into one called `ScummVM` (or `ScummVMgames`);
   each becomes one game in the library and is sent, downloaded and deleted as a whole. A folder with only an installer or a disc image
   is left out. "Scrape" also gives a game its full name if the title was not changed ("indy4cd" becomes "Indiana Jones and the Fate of Atlantis").
-  It needs an Android handheld with a companion app newer than 0.5.13. ScummVM keeps its list of games and its saves in its own memory:
-  add each new game there once (Add Game), and its saves are not backed up.
+  It needs an Android handheld with a companion app newer than 0.5.13. ScummVM keeps its list of games in its own memory:
+  add each new game there once (Add Game).
+  Its saves are in its own memory too, until you give it another place: make a folder `ScummVMsaves` next to the folder of the games and choose it
+  in ScummVM under Global Options, Paths, Save Path. From then on they are backed up and put back like all others (companion newer than 0.5.14).
+  Saves made before that do not move by themselves.
 
 ## Where the data lives
 

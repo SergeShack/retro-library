@@ -2,6 +2,7 @@
 //! and the path of the game in the library is that of the folder.
 
 use crate::{saves, systems};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub const FOLDER: &str = "ScummVM";
@@ -104,10 +105,41 @@ pub fn ids_of(game: &Path) -> Vec<String> {
     out
 }
 
+/// Which game each save is of, given as (file name of the game, its ids). ScummVM calls saves after the entry in its
+/// list: "tentacle.s01", or "tentacle-1.s01" for a second copy. The longest id wins; two copies of a game share theirs.
+pub fn group<'a>(all: &[saves::Remote], games: &[(&'a str, Vec<String>)]) -> (HashMap<&'a str, Vec<saves::Remote>>, Vec<saves::Remote>) {
+    let mut by: HashMap<&str, Vec<saves::Remote>> = HashMap::new();
+    let mut other = Vec::new();
+    for r in all {
+        let name = r.path.rsplit('/').next().unwrap_or("").to_lowercase();
+        let entry = saves::stem(&name);
+        let fits = |id: &str| !id.is_empty() && entry.strip_prefix(id).is_some_and(|rest| rest.is_empty() || rest.starts_with('-'));
+        let best = |ids: &[String]| ids.iter().map(|i| i.rsplit(':').next().unwrap_or(i)).filter(|i| fits(i)).map(str::len).max();
+        let longest = games.iter().filter_map(|g| best(&g.1)).max();
+        if longest.is_none() || !r.path.starts_with("saves/ScummVM/") {
+            other.push(r.clone());
+            continue;
+        }
+        for (game, _) in games.iter().filter(|g| best(&g.1) == longest) {
+            by.entry(game).or_default().push(r.clone());
+        }
+    }
+    (by, other)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::TempDir;
+
+    #[test]
+    fn whose_save_it_is() {
+        let r = |n: &str| saves::Remote { path: format!("saves/ScummVM/{n}"), size: 1, mtime: 0 };
+        let ids = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let games = [("DOTT", ids(&["scumm:tentacle", "tentacle", "dott"])), ("Sky", ids(&["sky"])), ("MI", ids(&["monkey"])), ("MI2", ids(&["monkey2"]))];
+        let (by, other) = group(&["tentacle.s00", "tentacle-1.s03", "SKY-VM.000", "monkey2.s01", "monkey-vga.s01", "tentacles.s01", "loom.s01"].map(r), &games);
+        assert_eq!((by["DOTT"].len(), by["Sky"].len(), by["MI"].len(), by["MI2"].len(), other.len()), (2, 1, 1, 1, 2));
+    }
 
     #[test]
     fn a_game_is_a_folder() {

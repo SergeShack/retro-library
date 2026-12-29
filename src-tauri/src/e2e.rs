@@ -151,6 +151,39 @@ async fn scummvm_games_are_folders() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn scummvm_saves_go_to_the_pc_and_back() {
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::Companion));
+    lib.put("ScummVM/DOTT/TENTACLE.000", "x");
+    lib.put("ScummVM/Loom/000.LFL", "x");
+    scan(&t, &lib).await;
+    let (dott, loom) = (t.game("DOTT").id, t.game("Loom").id);
+    connect(&t, &c, "Duo").await;
+    let r = backup_saves(t.handle(), t.state(), vec![dott]).await.unwrap();
+    assert_eq!((r.saved, &r.notes[..]), (0, &["Choose a Save Path in ScummVM".to_string()][..]));
+
+    for (f, data) in [("tentacle.s00", "auto"), ("tentacle.s01", "one"), ("loom.s01", "loom"), ("sky-vm.001", "nobody's")] {
+        c.put(&format!("saves/ScummVM/{f}"), data);
+    }
+    let r = backup_saves(t.handle(), t.state(), vec![dott]).await.unwrap();
+    assert_eq!((r.saved, r.files, r.notes.len(), r.other_files), (1, 2, 0, 0));
+    let r = backup_saves(t.handle(), t.state(), vec![]).await.unwrap();
+    assert_eq!((r.saved, r.unchanged, r.other_files), (1, 1, 1), "saves of games the library does not have are kept too");
+    assert_eq!(list_save_backups(t.state(), loom).unwrap().len(), 1);
+
+    // Later the game went on. Putting the backup back leaves the new slot alone, and first keeps what is there.
+    c.put("saves/ScummVM/tentacle.s01", "further");
+    c.put("saves/ScummVM/tentacle.s02", "two");
+    let backup = list_save_backups(t.state(), dott).unwrap()[0].id;
+    let plan = transfer(&t, backup, false).await;
+    assert_eq!(plan.plan.writes[1].shown, "/sd/Games/ScummVMsaves/tentacle.s01");
+    assert!(plan.plan.remove.is_empty() && plan.plan.writes.iter().all(|w| w.replaces));
+    assert_eq!((c.card.read("saves/ScummVM/tentacle.s01"), c.card.read("saves/ScummVM/tentacle.s02")), (b"one".to_vec(), b"two".to_vec()));
+    let backups = list_save_backups(t.state(), dott).unwrap();
+    assert_eq!((backups.len(), backups[0].files.len(), backups[0].note.as_str()), (2, 3, "before restore"));
+    assert_eq!(c.card.read("saves/ScummVM/loom.s01"), b"loom");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sends_every_track_of_unusual_sheets() {
     let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
     // Not UTF-8 (a Latin-1 comment), and a GDI with quoted names that have spaces.

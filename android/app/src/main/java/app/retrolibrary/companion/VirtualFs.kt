@@ -14,6 +14,8 @@ import java.io.File
  *   states/3DS/<title id>.<slot>.cst -> Azahar's states folder
  *   saves/PSP/<disc id><name>/... -> PPSSPP: PSP/SAVEDATA/..., states/PSP/<disc id>_... -> PSP/PPSSPP_STATE
  *
+ *   saves/ScummVM/<target>.s01 -> the folder ScummVMsaves next to the games, once ScummVM is told to save there
+ *
  * Pure JVM on purpose: it is unit-tested on a desktop JVM.
  */
 class VirtualFs(private val cfg: Config) {
@@ -74,7 +76,7 @@ class VirtualFs(private val cfg: Config) {
 
         private const val N3DS = "3DS"
         private const val PSP = "PSP"
-        /** Games here are folders. ScummVM keeps their saves in its own memory, where no other app gets. */
+        /** Games here are folders. ScummVM keeps their saves in its own memory, where no other app gets, unless it has another Save Path. */
         private const val SCUMMVM = "ScummVM"
         /** Their emulators keep saves by the game's id; RetroArch has nothing of theirs. */
         private val BY_ID = setOf(N3DS, PSP)
@@ -211,7 +213,7 @@ class VirtualFs(private val cfg: Config) {
             "No games by system in ${root.path}. " + (if (there.isEmpty()) "It looks empty."
                 else "There: ${there.take(8).joinToString()}${if (there.size > 8) "…" else ""}. Files visible: ${if (seesFiles(root)) "yes" else "no"}")
         }
-    }
+    } + listOfNotNull(scummvmSaves()?.let { "ScummVM saves in ${it.path}" })
 
     /** Folders without a single file in them: either there is nothing yet, or Android hides the files. */
     fun looksHidden(): Boolean = romRoots.any { dirs(it).isNotEmpty() } && romRoots.none { seesFiles(it) }
@@ -367,6 +369,17 @@ class VirtualFs(private val cfg: Config) {
         return entries((d.listFiles() ?: return emptyList()).filter { !it.name.endsWith(".part") })
     }
 
+    /**
+     * Where ScummVM was told to keep its saves: a folder ScummVMsaves among the ROMs or next to their folder.
+     * Its settings are out of reach, so the folder goes by its name.
+     */
+    private fun scummvmSaves(): File? = romRoots.flatMap { listOfNotNull(it, it.parentFile) }.distinctBy { it.absolutePath }
+        .flatMap { d -> d.listFiles()?.filter { it.isDirectory && it.name.lowercase().filter(Char::isLetterOrDigit) == "scummvmsaves" } ?: emptyList() }
+        .firstOrNull()
+
+    /** A save, not what ScummVM notes down for its cloud. */
+    private fun isScummvmSave(name: String) = !name.startsWith(".") && !name.endsWith(".part") && name != "timestamps"
+
     private fun usesDrastic(system: String?) = system == "NDS" && cfg.drasticDir?.isDirectory == true
 
     /** Where saves or states of a system live: DraStic for DS when it is installed, else RetroArch. */
@@ -436,6 +449,13 @@ class VirtualFs(private val cfg: Config) {
                 "in the companion app: it is the one you chose in Azahar, with an sdmc folder inside."
             return listOf(Place(stem, "Azahar", titleData(stem).takeIf { kind == "saves" } ?: File(root, "states/$stem"))) to null
         }
+        if (sys == SCUMMVM) {
+            val dir = scummvmSaves()
+            if (kind != "saves") return emptyList<Place>() to "ScummVM has no save states."
+            if (dir == null) return emptyList<Place>() to "ScummVM keeps its saves in its own memory, where no other app can read them. To have them backed up, make a folder " +
+                "called ScummVMsaves next to the folder of your games, and choose it in ScummVM: Global Options, Paths, Save Path. Saves made before that do not move by themselves."
+            return listOf(Place(stem, "ScummVM", dir)) to null
+        }
         val out = ArrayList<Place>()
         var note: String? = null
         val drastic = usesDrastic(sys)
@@ -472,7 +492,9 @@ class VirtualFs(private val cfg: Config) {
                 }
             }
             "bios" -> s.drop(1).fold(cfg.biosDir) { f, p -> File(f, p) }
-            "saves", "states" -> if (s.size >= 2 && systemOf(s[1]) == N3DS) real3ds(s) else if (s.size >= 2 && systemOf(s[1]) == PSP) realPsp(s) else {
+            "saves", "states" -> if (s.size >= 2 && systemOf(s[1]) == SCUMMVM)
+                (if (s[0] == "saves" && s.size == 3 && isScummvmSave(s[2].removeSuffix(".part"))) scummvmSaves()?.let { File(it, s[2]) } else null)
+            else if (s.size >= 2 && systemOf(s[1]) == N3DS) real3ds(s) else if (s.size >= 2 && systemOf(s[1]) == PSP) realPsp(s) else {
                 val root = raRoot(s[0], if (s.size >= 3) systemOf(s[1]) else null)
                 when {
                     s.size == 1 -> root
@@ -498,8 +520,12 @@ class VirtualFs(private val cfg: Config) {
         if (s.isEmpty()) return listOf("roms", "saves", "states", "bios").map { dir(it, it) }
         if (s[0] in listOf("saves", "states")) {
             val kind = s[0]
-            if (s.size == 1) return (systemsWithRoms() - BY_ID - SCUMMVM + BY_ID.filter { hasApp(it) }).map { dir(it, "$kind/$it") }
-            if (systemOf(s[1]) == SCUMMVM) return null
+            if (s.size == 1) return (systemsWithRoms() - BY_ID - SCUMMVM + BY_ID.filter { hasApp(it) } + listOf(SCUMMVM).filter { kind == "saves" && scummvmSaves() != null }).map { dir(it, "$kind/$it") }
+            if (systemOf(s[1]) == SCUMMVM) {
+                val d = (if (kind == "saves" && s.size == 2) scummvmSaves() else null) ?: return null
+                return (d.listFiles() ?: return emptyList()).filter { it.isFile && isScummvmSave(it.name) }.sortedBy { it.name.lowercase() }
+                    .map { Entry(it.name, "$kind/$SCUMMVM/${it.name}", false, it.length(), it.lastModified() / 1000) }
+            }
             if (systemOf(s[1]) == N3DS) return list3ds(s)
             if (systemOf(s[1]) == PSP) return listPsp(s)
             if (s.size == 2) {
@@ -575,6 +601,7 @@ class VirtualFs(private val cfg: Config) {
                 return d != null && (d.isDirectory || d.mkdirs())
             }
             if (systemOf(s[1]) == N3DS) return if (s[0] == "saves" && s.size == 3) titleData(s[2]) != null else real3ds(s)?.let { it.isDirectory || it.mkdirs() } ?: false
+            if (systemOf(s[1]) == SCUMMVM) return false
             raRoot(s[0], systemOf(s[1])).mkdirs(); return true
         }
         val d = real(path, forWrite = true) ?: return false

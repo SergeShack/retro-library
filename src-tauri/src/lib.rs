@@ -2048,7 +2048,6 @@ async fn backup_game(state: &State<'_, AppState>, s: &hare::Session, device: i64
 #[tauri::command]
 async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, ids: Vec<i64>) -> Res<BackupResult> {
     let (device, s) = session(&state).await?;
-    let mut scummvm = false;
     let games: Vec<db::Game> = {
         let conn = state.db.lock().unwrap();
         let mut seen = std::collections::HashSet::new();
@@ -2056,11 +2055,6 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
             .map_err(err)?
             .into_iter()
             .filter(|g| g.system.is_some() && (ids.is_empty() || ids.contains(&g.id)))
-            // ScummVM keeps its saves where no other app can read them.
-            .filter(|g| {
-                scummvm |= g.system.as_deref() == Some(scummvm::FOLDER);
-                g.system.as_deref() != Some(scummvm::FOLDER)
-            })
             // See TWINS: the same saves once.
             .filter(|g| seen.insert((g.system.clone(), g.title_id.clone().unwrap_or_else(|| g.file_name.clone()))))
             .collect()
@@ -2072,9 +2066,6 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     let started = std::time::Instant::now();
     let mut downloaded = 0;
     let mut res = BackupResult::default();
-    if scummvm && !ids.is_empty() {
-        res.notes.push("Saves of ScummVM games are not backed up: ScummVM keeps them in its own memory, which other apps cannot read.".into());
-    }
     let mut other: Vec<saves::Remote> = Vec::new();
     let total = games.len();
     let mut done = 0;
@@ -2084,7 +2075,19 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     for (system, gs) in &by_system {
         let mut all = saves::console_files(&s, system).await?;
         all.extend(root.iter().filter(|r| !root_used.contains(&r.path)).cloned());
-        let (by_rom, rest) = if saves::by_id(system).is_some() {
+        let (by_rom, rest) = if system == scummvm::FOLDER {
+            if !ids.is_empty() {
+                res.notes.extend(emulator_place(&s, "saves", system, "0").await.err());
+            }
+            // Asked for some games only, the saves of the others must still find their owners.
+            let everyone = {
+                let conn = state.db.lock().unwrap();
+                db::list_games(&conn).map_err(err)?.into_iter().filter(|g| g.system.as_deref() == Some(scummvm::FOLDER)).collect::<Vec<_>>()
+            };
+            let owned = scummvm_ids(&state.data_dir, &everyone).await?;
+            let (by, rest) = scummvm::group(&all, &owned.iter().map(|(n, i)| (n.as_str(), i.clone())).collect::<Vec<_>>());
+            (gs.iter().filter_map(|g| Some((g.file_name.as_str(), by.get(g.file_name.as_str())?.clone()))).collect(), rest)
+        } else if saves::by_id(system).is_some() {
             if !ids.is_empty() {
                 res.notes.extend(emulator_place(&s, "saves", system, "0").await.err());
                 let unknown = gs.iter().filter(|g| g.title_id.is_none());
@@ -2239,6 +2242,23 @@ async fn save_places(s: &hare::Session, kind: &str, system: &str, rom: &str) -> 
     serde_json::from_slice(&b).map_err(err)
 }
 
+/// What ScummVM may call these games, as (file name, ids).
+async fn scummvm_ids(data_dir: &Path, games: &[db::Game]) -> Res<Vec<(String, Vec<String>)>> {
+    let cache = data_dir.join("scrape-cache");
+    let games: Vec<(String, String, PathBuf)> = games.iter().map(|g| (g.file_name.clone(), g.title.clone(), PathBuf::from(&g.path))).collect();
+    let look = move || {
+        games
+            .into_iter()
+            .map(|(name, title, dir)| {
+                let mut ids = scummvm::ids_of(&dir);
+                ids.extend(scrape::scummvm_ids(&cache, &title));
+                (name, ids)
+            })
+            .collect()
+    };
+    tauri::async_runtime::spawn_blocking(look).await.map_err(err)
+}
+
 /// Where the emulator of a `saves::by_id` system on the connected handheld keeps a game's saves or states,
 /// or why that is not known.
 async fn emulator_place(s: &hare::Session, kind: &str, system: &str, id: &str) -> Res<transfer::Place> {
@@ -2277,6 +2297,21 @@ async fn prepare_transfer(state: &State<'_, AppState>, s: &hare::Session, device
     }
     let same_console = from == Some(device);
 
+    if system == scummvm::FOLDER {
+        let place = emulator_place(s, "saves", &system, "0").await?;
+        let all = saves::console_files(s, &system).await?;
+        // The slots the backup writes to, and the game's others: all of that is backed up first.
+        let everyone: Vec<db::Game> = db::list_games(&state.db.lock().unwrap()).map_err(err)?.into_iter().filter(|g| g.system.as_deref() == Some(scummvm::FOLDER)).collect();
+        let owned = scummvm_ids(&state.data_dir, &everyone).await?;
+        let (mut by, _) = scummvm::group(&all, &owned.iter().map(|(n, i)| (n.as_str(), i.clone())).collect::<Vec<_>>());
+        let mut current = by.remove(g.file_name.as_str()).unwrap_or_default();
+        current.extend(all.iter().filter(|r| files.iter().any(|f| f.path == r.path)).cloned());
+        current.sort_by(|a, b| a.path.cmp(&b.path));
+        current.dedup_by(|a, b| a.path == b.path);
+        let paths: Vec<String> = current.iter().map(|f| f.path.clone()).collect();
+        let plan = transfer::plan_folders(&files, &place, None, &paths, with_states);
+        return Ok(Transfer { plan, game: g, same_console, current });
+    }
     if saves::by_id(&system).is_some() {
         let id = files.iter().find_map(|f| saves::title_of(&f.path)).ok_or("This backup has no saves of this system.")?;
         let place = emulator_place(s, "saves", &system, &id).await?;

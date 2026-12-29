@@ -528,6 +528,14 @@ fn parse_scummvm(text: &str) -> HashMap<String, Vec<String>> {
     map
 }
 
+/// ScummVM's ids of the games with this title, from the list of an earlier scrape.
+pub fn scummvm_ids(cache: &Path, title: &str) -> Vec<String> {
+    let text = std::fs::read(cache_path(cache, scummvm::CATALOG, "serials")).unwrap_or_default();
+    let ids: HashMap<String, Vec<String>> = serde_json::from_slice(&text).unwrap_or_default();
+    let title = norm(title);
+    ids.into_iter().filter(|(_, names)| !title.is_empty() && names.iter().any(|n| norm(n) == title)).map(|(id, _)| id).collect()
+}
+
 /// Names by ScummVM's ids, and the info. Both come from one big file, so it is fetched once for the two.
 async fn scummvm_index(c: &reqwest::Client, cache: &Path) -> Result<(HashMap<String, Vec<String>>, HashMap<String, Meta>), String> {
     let text = get_text(c, SCUMMVM_DAT).await?;

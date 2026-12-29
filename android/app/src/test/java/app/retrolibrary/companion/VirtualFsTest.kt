@@ -52,6 +52,29 @@ class VirtualFsTest {
         assertEquals(listOf("TENTACLE.srm"), f.names("saves/SNES"))
     }
 
+    @Test fun scummvmSaves() {
+        put("ROMs/ScummVMgames/DOTT/TENTACLE.000")
+        val none = fs().places("saves", "ScummVM", "0")
+        assertTrue(none.first.isEmpty() && none.second!!.contains("Save Path"))
+        assertNull(fs().real("saves/ScummVM/tentacle.s01", forWrite = true))
+        put("ROMs/ScummVMsaves/tentacle.s01", "old"); put("ROMs/ScummVMsaves/timestamps"); put("ROMs/ScummVMsaves/a.s01.part")
+        val f = fs()
+        assertEquals(listOf("ScummVM"), f.names("saves"))
+        assertEquals(listOf("tentacle.s01"), f.names("saves/ScummVM"))
+        assertEquals("ROMs/ScummVMsaves/tentacle.s01", rel(f.real("saves/ScummVM/tentacle.s01")))
+        assertEquals("ROMs/ScummVMsaves/tentacle.s02.part", rel(f.real("saves/ScummVM/tentacle.s02.part", forWrite = true)))
+        assertEquals("ROMs/ScummVMsaves", rel(f.places("saves", "ScummVM", "0").first.single().file))
+        assertNull(f.names("states/ScummVM"))
+        assertNull(f.real("saves/ScummVM/a/b", forWrite = true))
+        assertTrue(f.describe().last().contains("ScummVMsaves"))
+        // The folder of saves is no folder of games.
+        assertEquals(listOf("ScummVM"), f.names("roms"))
+        assertEquals(listOf("DOTT"), f.names("roms/ScummVM"))
+        // Next to the folder of the ROMs works too.
+        File(tmp.root, "ROMs/ScummVMsaves").renameTo(File(tmp.root, "ScummVM saves"))
+        assertEquals(listOf("tentacle.s01"), fs().names("saves/ScummVM"))
+    }
+
     @Test fun savesOfOneSystemOnly() {
         put("ROMs/snes/Chrono.sfc"); put("ROMs/gb/Tetris.gb")
         put("RA/saves/Snes9x/Chrono.srm"); put("RA/saves/Gambatte/Tetris.srm"); put("RA/saves/Chrono 2.srm"); put("RA/saves/Snes9x/Chrono.srm.part")

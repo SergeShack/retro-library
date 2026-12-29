@@ -72,6 +72,8 @@ pub fn by_id(system: &str) -> Option<(&'static str, &'static str)> {
     match system {
         N3DS => Some(("Azahar", "Nintendo 3DS")),
         PSP => Some(("PPSSPP", "PSP")),
+        // By its own names for the games, see scummvm::group.
+        crate::scummvm::FOLDER => Some(("ScummVM", "ScummVM")),
         _ => None,
     }
 }
