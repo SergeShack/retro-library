@@ -7,6 +7,7 @@
 //! Metadata: libretro-database `metadat/` DAT files (genre, developer,
 //! publisher, year, players; PlayStation also has descriptions).
 
+use crate::scummvm;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ const THUMBS: &str = "https://thumbnails.libretro.com";
 const MIRROR_RAW: &str = "https://raw.githubusercontent.com/libretro-thumbnails";
 const MIRROR_API: &str = "https://api.github.com/repos/libretro-thumbnails";
 const METADAT: &str = "https://raw.githubusercontent.com/libretro/libretro-database/master/metadat";
+const SCUMMVM_DAT: &str = "https://raw.githubusercontent.com/libretro/libretro-database/master/dat/ScummVM.dat";
 const CACHE_TTL_SECS: u64 = 7 * 24 * 3600;
 
 /// TortOS shelf folder -> libretro catalogs, in the order to try (from artscrape.c).
@@ -44,6 +46,7 @@ pub fn catalogs(folder: &str) -> &'static [&'static str] {
         "Neo Geo Pocket" => &["SNK - Neo Geo Pocket"],
         "Neo Geo Pocket Color" => &["SNK - Neo Geo Pocket Color"],
         "Atari 2600" => &["Atari - 2600"],
+        "ScummVM" => &[scummvm::CATALOG],
         _ => &[],
     }
 }
@@ -495,8 +498,55 @@ pub async fn fresh_cover_index(c: &reqwest::Client, cache: &Path, remote: &str) 
     cover_index(c, cache, remote).await
 }
 
+/// ScummVM's name of a game -> what libretro calls it, plain titles first. "scumm:tentacle" is there as "tentacle" too,
+/// if no other engine has a game of that name.
+fn parse_scummvm(text: &str) -> HashMap<String, Vec<String>> {
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    let mut name = "";
+    for l in text.lines().map(str::trim) {
+        if let Some(n) = l.strip_prefix("name \"").and_then(|n| n.strip_suffix('"')) {
+            name = n;
+        } else if let Some(c) = l.strip_prefix("code \"").and_then(|c| c.strip_suffix('"')) {
+            let names = map.entry(c.to_lowercase()).or_default();
+            if !name.is_empty() && !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    let mut short: HashMap<String, Vec<String>> = HashMap::new();
+    for code in map.keys() {
+        if let Some((_, c)) = code.split_once(':') {
+            short.entry(c.to_string()).or_default().push(code.clone());
+        }
+    }
+    for (c, full) in short {
+        if let ([one], false) = (&full[..], map.contains_key(&c)) {
+            map.insert(c, map[one].clone());
+        }
+    }
+    map.values_mut().for_each(|n| n.sort_by_key(|n| (n.contains(" ("), n.len())));
+    map
+}
+
+/// Names by ScummVM's ids, and the info. Both come from one big file, so it is fetched once for the two.
+async fn scummvm_index(c: &reqwest::Client, cache: &Path) -> Result<(HashMap<String, Vec<String>>, HashMap<String, Meta>), String> {
+    let text = get_text(c, SCUMMVM_DAT).await?;
+    let (ids, mut meta) = (parse_scummvm(&text), HashMap::new());
+    parse_dat(&text, &mut meta);
+    meta.retain(|_, m| !m.is_empty());
+    write_cache(&cache_path(cache, scummvm::CATALOG, "serials"), &ids);
+    write_cache(&cache_path(cache, scummvm::CATALOG, "meta"), &meta);
+    Ok((ids, meta))
+}
+
 /// Names by serial, for the systems whose files tell their serial.
 pub async fn serial_index(c: &reqwest::Client, cache: &Path, remote: &str) -> Result<HashMap<String, Vec<String>>, String> {
+    if remote == scummvm::CATALOG {
+        return match read_cache(&cache_path(cache, remote, "serials")) {
+            Some(v) => Ok(v),
+            None => scummvm_index(c, cache).await.map(|i| i.0),
+        };
+    }
     let dats: &[&str] = match remote {
         "Sony - PlayStation Portable" => &["redump/Sony - PlayStation Portable", "no-intro/Sony - PlayStation Portable", "no-intro/Sony - PlayStation Portable (PSN)"],
         "Nintendo - Nintendo 3DS" => &["no-intro/Nintendo - Nintendo 3DS", "no-intro/Nintendo - Nintendo 3DS (Digital)"],
@@ -523,6 +573,9 @@ pub async fn meta_index(c: &reqwest::Client, cache: &Path, remote: &str) -> Hash
     let cp = cache_path(cache, remote, "meta");
     if let Some(v) = read_cache::<HashMap<String, Meta>>(&cp) {
         return v;
+    }
+    if remote == scummvm::CATALOG {
+        return scummvm_index(c, cache).await.map(|i| i.1).unwrap_or_default();
     }
     let mut map = HashMap::new();
     let file = format!("{}.dat", enc_segment(remote));
@@ -611,6 +664,20 @@ fn enc_path(p: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scummvm_ids() {
+        let game = |n: &str, c: &str| format!("game (\n\tname \"{n}\"\n\treleaseyear \"1993\"\n\tcode \"{c}\"\n\trom ( name \"x.scummvm\" size 9 )\n)\n\n");
+        let text = [game("Tentacle (CD)", "tentacle"), game("Tentacle", "tentacle"), game("Lost Tales", "cryomni3d:atlantis"), game("Fate", "atlantis"),
+            game("Alone", "ags:alone"), game("One", "a:both"), game("Two", "b:both")].concat();
+        let m = parse_scummvm(&text);
+        assert_eq!(m["tentacle"], ["Tentacle", "Tentacle (CD)"]);
+        assert_eq!((&m["atlantis"][0][..], &m["cryomni3d:atlantis"][0][..], &m["alone"][0][..]), ("Fate", "Lost Tales", "Alone"));
+        assert!(!m.contains_key("both"));
+        let mut meta = HashMap::new();
+        parse_dat(&text, &mut meta);
+        assert_eq!(meta["Fate"].year.as_deref(), Some("1993"));
+    }
 
     #[test]
     fn normalizes_like_tortos() {

@@ -1,7 +1,7 @@
 //! Games that are only on the console: which ones they are, and where on the PC they go.
 //! Copying them is done in lib.rs.
 
-use crate::{db, hare, playlists, saves, scan, systems};
+use crate::{db, hare, playlists, saves, scan, scummvm, systems};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -81,7 +81,7 @@ impl Library {
     /// Is its file there? Games of a drive that is not connected count as being there.
     fn on_pc(&self, g: &db::Game) -> bool {
         let p = Path::new(&g.path);
-        p.is_file() || (!g.missing && self.roots.iter().any(|r| p.starts_with(r) && !r.is_dir()))
+        p.exists() || (!g.missing && self.roots.iter().any(|r| p.starts_with(r) && !r.is_dir()))
     }
 
     /// The folder where the games of a system are, if it has any.
@@ -140,6 +140,11 @@ fn safe(name: &str) -> bool {
         && !matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         && !numbered("COM")
         && !numbered("LPT")
+}
+
+/// Is it in the console's folder of ScummVM games? Any file is part of a game there.
+fn is_scummvm(path: &str) -> bool {
+    path.split('/').next().and_then(systems::by_dir_name).is_some_and(|s| s.folder == scummvm::FOLDER)
 }
 
 fn base_name(path: &str) -> &str {
@@ -208,7 +213,7 @@ async fn walk(s: &hare::Session, seen: &impl Fn(LookedAt)) -> Res<Card> {
 impl Card {
     /// Sheets and playlists among these files whose text is not known yet.
     fn not_read<'a>(&self, files: &'a [RemoteFile]) -> Vec<&'a RemoteFile> {
-        files.iter().filter(|f| matches!(ext(&f.path).as_str(), "cue" | "gdi" | "m3u") && f.size <= SHEET_MAX && !self.sheets.contains_key(&f.path)).collect()
+        files.iter().filter(|f| !is_scummvm(&f.path) && matches!(ext(&f.path).as_str(), "cue" | "gdi" | "m3u") && f.size <= SHEET_MAX && !self.sheets.contains_key(&f.path)).collect()
     }
 
     pub async fn look(s: &hare::Session, seen: impl Fn(LookedAt)) -> Res<Card> {
@@ -239,6 +244,22 @@ impl Card {
         }
     }
 
+    /// The folders of ScummVM games, and of what is around them, as "Indy" or "LucasArts/Indy", with their files as
+    /// ("ATLANTIS/ATLANTIS.000", size).
+    pub fn scummvm_dirs(&self) -> Res<BTreeMap<String, Vec<(String, u64)>>> {
+        if let Some((_, e)) = self.unread.iter().find(|(d, _)| d.split('/').next() == Some(scummvm::FOLDER)) {
+            return Err(e.clone());
+        }
+        let mut out: BTreeMap<String, Vec<(String, u64)>> = BTreeMap::new();
+        for f in &self.files {
+            let Some(rel) = f.path.strip_prefix(scummvm::FOLDER).and_then(|r| r.strip_prefix('/')) else { continue };
+            for (i, _) in rel.match_indices('/').take(2) {
+                out.entry(rel[..i].to_string()).or_default().push((rel[i + 1..].to_string(), f.size));
+            }
+        }
+        Ok(out)
+    }
+
     /// Files in a system's folder and in the folders inside it, as ("Game/", "Game.cue"). An error if some
     /// could not be read: then nobody knows which games are not there.
     pub fn games_in(&self, folder: &str) -> Res<Vec<(String, String)>> {
@@ -259,9 +280,14 @@ impl Card {
 fn without_known(files: Vec<RemoteFile>, lib: &Library) -> Vec<RemoteFile> {
     // System -> file name of a game or of one of its discs -> names of the files that go with it.
     let mut known: HashMap<&str, HashMap<String, HashSet<String>>> = HashMap::new();
+    let mut folders: HashSet<String> = HashSet::new();
     for g in lib.games.iter().filter(|g| lib.on_pc(g)) {
         let Some(system) = g.system.as_deref() else { continue };
         let main = PathBuf::from(&g.path);
+        if system == scummvm::FOLDER && !main.is_file() {
+            folders.insert(g.file_name.to_lowercase());
+            continue;
+        }
         for file in playlists::discs_of(&main).into_iter().chain([main]) {
             let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
             let parts = crate::companion_files(&file).iter().map(|p| name(p)).collect::<Vec<_>>();
@@ -277,6 +303,10 @@ fn without_known(files: Vec<RemoteFile>, lib: &Library) -> Vec<RemoteFile> {
         }
     }
     let is_known = |f: &RemoteFile| {
+        if is_scummvm(&f.path) {
+            // The game's folder, or the one of a shelf above it ("LucasArts/Indy").
+            return f.path.rsplit_once('/').is_some_and(|(dirs, _)| dirs.split('/').skip(1).take(2).any(|d| folders.contains(&d.to_lowercase())));
+        }
         let name = base_name(&f.path).to_lowercase();
         // Tracks can lie in a folder below their sheet.
         let above = f.path.match_indices('/').map(|(i, _)| &f.path[..=i]);
@@ -312,7 +342,7 @@ fn games_of(files: &[RemoteFile], sheets: &HashMap<String, Vec<u8>>) -> Res<Vec<
     let io = |e: std::io::Error| e.to_string();
     for f in files {
         let e = ext(&f.path);
-        if systems::is_known_ext(&e) || matches!(e.as_str(), "sub" | "mdf") {
+        if is_scummvm(&f.path) || systems::is_known_ext(&e) || matches!(e.as_str(), "sub" | "mdf") {
             let p = root.join(&f.path);
             std::fs::create_dir_all(p.parent().unwrap_or(root)).map_err(io)?;
             std::fs::write(&p, sheets.get(&f.path).map_or(&[][..], |b| b)).map_err(io)?;
@@ -446,7 +476,7 @@ impl Pictures {
 fn cover_places(f: &Found) -> Vec<String> {
     let (dir, file) = f.path.rsplit_once('/').unwrap_or(("", &f.path));
     let system = f.path.split('/').take(f.depth).collect::<Vec<_>>().join("/");
-    let stem = saves::stem(file);
+    let stem = if f.system == scummvm::FOLDER { file } else { saves::stem(file) };
     let mut out = vec![format!("{dir}/.media/{stem}.png")];
     if dir != system {
         // TortOS names the cover after the game's own folder.

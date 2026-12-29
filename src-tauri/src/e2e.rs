@@ -88,6 +88,69 @@ async fn sends_a_game_finds_it_and_deletes_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn scummvm_games_are_folders() {
+    for kind in [Kind::TortOs, Kind::Companion] {
+        let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(kind));
+        for (f, data) in [("TENTACLE.000", "index".repeat(50)), ("MONSTER.SOU", "voices".repeat(90)), ("MANIAC/EN/00.LFL", "inside".into()), ("TENTACLE.PIF", "x".into())] {
+            lib.put(&format!("ScummVM/DOTT/{f}"), data);
+        }
+        lib.put("ScummVM/Game v1.2/GAME.DAT", "x");
+        lib.put("ScummVM/Remastered/setup_dott.exe", "installer");
+        lib.put("ScummVM/DOTT.iso", "disc");
+        let r = scan(&t, &lib).await;
+        assert_eq!((r.found, r.skipped_unknown), (2, 0), "{r:?}");
+        let dott = t.game("DOTT");
+        assert_eq!((dott.system.as_deref(), dott.size, dott.discs), (Some("ScummVM"), 250 + 540 + 6 + 1, 0));
+        assert_eq!(t.game("Game v1.2").title, "Game v1.2");
+        // A second scan finds the same ones.
+        let r = scan(&t, &lib).await;
+        assert_eq!((r.found, r.added, r.removed, r.missing), (2, 0, 0, 0), "{r:?}");
+
+        let dev = connect(&t, &c, "Duo").await;
+        let sent = send_to_console(t.handle(), t.state(), vec![dott.id]).await.unwrap();
+        assert!(sent[0].ok && sent[0].note.as_ref().unwrap().contains("Add Game"), "{:?}", sent[0].error);
+        let there = ["MANIAC/EN/00.LFL", "MONSTER.SOU", "TENTACLE.000", "TENTACLE.PIF"].map(|f| format!("roms/ScummVM/DOTT/{f}"));
+        assert_eq!(c.card.files(), there);
+
+        // Without an extra it still counts as being there, without its data it does not.
+        std::fs::remove_file(c.card.path().join(&there[3])).unwrap();
+        c.put("roms/ScummVM/indy4cd/ATLANTIS/ATLANTIS.000", "atlantis");
+        let r = console_refresh(t.handle(), t.state()).await.unwrap();
+        assert_eq!((r.found, r.incomplete.len(), &r.unknown[..]), (1, 0, &["ScummVM/indy4cd".to_string()][..]));
+        assert_eq!(t.game("DOTT").devices, [dev]);
+        std::fs::remove_file(c.card.path().join(&there[1])).unwrap();
+        let r = console_refresh(t.handle(), t.state()).await.unwrap();
+        assert_eq!((r.found, &r.incomplete[..]), (0, &["DOTT".to_string()][..]));
+
+        // The one that is only there comes over as a folder.
+        let only_there = console_only(t.handle(), t.state()).await.unwrap();
+        assert_eq!(only(&only_there), [("ScummVM", "indy4cd")]);
+        let d = download_from_console(t.handle(), t.state(), vec!["ScummVM/indy4cd".into()], lib.path().to_string_lossy().to_string()).await.unwrap();
+        assert_eq!((d.downloaded, d.ids.len(), d.errors.len()), (1, 1, 0), "{d:?}");
+        assert_eq!(lib.read("ScummVM/indy4cd/ATLANTIS/ATLANTIS.000"), b"atlantis");
+
+        // What the PC does not have stays on the console: it can be a save.
+        assert!(send_to_console(t.handle(), t.state(), vec![dott.id]).await.unwrap()[0].ok);
+        c.put("roms/ScummVM/DOTT/tentacle.s01", "save");
+        let r = remove_from_console(t.state(), vec![dott.id, t.game("indy4cd").id]).await.unwrap();
+        assert_eq!((r.removed, r.errors.len()), (2, 1), "{:?}", r.errors);
+        assert_eq!(c.card.files(), ["roms/ScummVM/DOTT/tentacle.s01"]);
+        assert!(!c.card.path().join("roms/ScummVM/indy4cd").exists() && !c.card.path().join("roms/ScummVM/DOTT/MANIAC").exists());
+        assert_eq!(lib.files().len(), 8, "the PC keeps its files");
+
+        // A game on a shelf is found, and sent back to its place.
+        c.put("roms/ScummVM/Shelf/Game v1.2/GAME.DAT", "x");
+        console_refresh(t.handle(), t.state()).await.unwrap();
+        let g = t.game("Game v1.2");
+        assert_eq!(g.devices, [dev]);
+        assert!(send_to_console(t.handle(), t.state(), vec![g.id]).await.unwrap()[0].ok);
+        assert_eq!(c.card.files(), ["roms/ScummVM/DOTT/tentacle.s01", "roms/ScummVM/Shelf/Game v1.2/GAME.DAT"]);
+        let r = backup_saves(t.handle(), t.state(), vec![g.id]).await.unwrap();
+        assert_eq!((r.saved, r.notes.len()), (0, 1));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sends_every_track_of_unusual_sheets() {
     let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::TortOs));
     // Not UTF-8 (a Latin-1 comment), and a GDI with quoted names that have spaces.

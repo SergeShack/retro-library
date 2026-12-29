@@ -53,6 +53,8 @@ pub const SYSTEMS: &[System] = &[
     sys!("Nintendo 3DS", "3DS", "3DS", "#D4477A", ["3ds", "cci", "cxi", "cia", "zcci", "zcxi", "zcia"], ["n3ds", "nintendo3ds", "new3ds"]),
     // Stella in RetroArch on Android handhelds (companion). Most ROMs are .bin, so only the folder tells them from Genesis.
     sys!("Atari 2600", "Atari 2600", "A2600", "#B5703C", ["a26", "bin", "zip"], ["atari2600", "2600", "atarivcs", "a26"]),
+    // ScummVM on Android handhelds (companion). A game is a folder there, so it has no extensions: see scummvm.rs.
+    sys!("ScummVM", "ScummVM", "SCUMMVM", "#CC6600", [], ["scummvm", "scummvmgames", "scumm"]),
     // Android games installed on a handheld; imported from the companion app, never scanned.
     sys!("Android", "Android", "ANDROID", "#3DDC84", [], []),
 ];

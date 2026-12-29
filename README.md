@@ -145,6 +145,11 @@ titles and folder names stay, so look through it first.
   Covers and info of PSP and 3DS games are found by the serial inside the file, so file names do not matter; the name is the fallback.
 - **Atari 2600:** `.a26`, `.bin` and `.zip` in a folder such as `atari2600`. TortOS has no such system;
   on an Android handheld it needs a companion app newer than 0.5.9.
+- **ScummVM:** a game is a folder here, not a file. Put the folders of the games into one called `ScummVM` (or `ScummVMgames`);
+  each becomes one game in the library and is sent, downloaded and deleted as a whole. A folder with only an installer or a disc image
+  is left out. "Scrape" also gives a game its full name if the title was not changed ("indy4cd" becomes "Indiana Jones and the Fate of Atlantis").
+  It needs an Android handheld with a companion app newer than 0.5.13. ScummVM keeps its list of games and its saves in its own memory:
+  add each new game there once (Add Game), and its saves are not backed up.
 
 ## Where the data lives
 
@@ -220,6 +225,7 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/nearby.rs` — finding the page of a console on the USB cable or Wi-Fi
 - `src-tauri/src/page_window.rs` — the window with the connected console's page
 - `src-tauri/src/titles.rs` — title id and encryption of Nintendo 3DS files
+- `src-tauri/src/scummvm.rs` — ScummVM games: folders instead of files
 - `src-tauri/src/psp.rs` — disc id of PSP images
 - `src-tauri/src/playlists.rs` — finding the discs of one game or combining chosen ones, and the app's own `.m3u` playlists
 - `src-tauri/src/discs.rs` — joining the tracks of disc images

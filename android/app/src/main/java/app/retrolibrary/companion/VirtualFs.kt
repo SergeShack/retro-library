@@ -69,10 +69,13 @@ class VirtualFs(private val cfg: Config) {
             "3DS" to listOf("3ds", "n3ds", "nintendo3ds"),
             "PSP" to listOf("psp", "playstationportable"),
             "Atari 2600" to listOf("atari2600", "2600", "a2600", "atarivcs"),
+            "ScummVM" to listOf("scummvm", "scummvmgames", "scumm"),
         )
 
         private const val N3DS = "3DS"
         private const val PSP = "PSP"
+        /** Games here are folders. ScummVM keeps their saves in its own memory, where no other app gets. */
+        private const val SCUMMVM = "ScummVM"
         /** Their emulators keep saves by the game's id; RetroArch has nothing of theirs. */
         private val BY_ID = setOf(N3DS, PSP)
         private val PSP_SAVE = Regex("[A-Z]{4}\\d{5}.*")
@@ -85,6 +88,8 @@ class VirtualFs(private val cfg: Config) {
 
         /** How deep Retro Library looks inside a system's folder: "Game/discs/Game 1.cue". */
         private const val TREE_DEPTH = 3
+        /** A ScummVM game is all that is in its folder. */
+        private const val SCUMMVM_DEPTH = 12
         /** How long what was found on the card counts, in nanoseconds. Someone can copy games there at any time. */
         private const val KEEP = 5_000_000_000
         /** The names of the games count for longer: a backup asks for those of every system, and reading them all takes a while. */
@@ -285,7 +290,7 @@ class VirtualFs(private val cfg: Config) {
      */
     private fun withoutOthers(kind: String, sys: String, files: List<File>): List<File> {
         if (files.isEmpty() || usesDrastic(sys)) return files
-        val others = systemsWithRoms().filter { it != sys && it !in BY_ID && !usesDrastic(it) }.flatMapTo(HashSet()) { romStems(it) }
+        val others = systemsWithRoms().filter { it != sys && it !in BY_ID && it != SCUMMVM && !usesDrastic(it) }.flatMapTo(HashSet()) { romStems(it) }
         val shared = files.filter { owns(kind, it.name, others) }.toSet()
         if (shared.isEmpty()) return files
         val own = romStems(sys)
@@ -493,7 +498,8 @@ class VirtualFs(private val cfg: Config) {
         if (s.isEmpty()) return listOf("roms", "saves", "states", "bios").map { dir(it, it) }
         if (s[0] in listOf("saves", "states")) {
             val kind = s[0]
-            if (s.size == 1) return (systemsWithRoms() - BY_ID + BY_ID.filter { hasApp(it) }).map { dir(it, "$kind/$it") }
+            if (s.size == 1) return (systemsWithRoms() - BY_ID - SCUMMVM + BY_ID.filter { hasApp(it) }).map { dir(it, "$kind/$it") }
+            if (systemOf(s[1]) == SCUMMVM) return null
             if (systemOf(s[1]) == N3DS) return list3ds(s)
             if (systemOf(s[1]) == PSP) return listPsp(s)
             if (s.size == 2) {
@@ -546,7 +552,7 @@ class VirtualFs(private val cfg: Config) {
                         // One question to the card for all of it: File asks again for the kind, the size and the time.
                         val a = try { java.nio.file.Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes::class.java) } catch (_: java.io.IOException) { continue }
                         if (!a.isDirectory) files += Entry(name, "$rel/$name", false, a.size(), a.lastModifiedTime().toMillis() / 1000)
-                        else if (depth < TREE_DEPTH) walk(p.toFile(), "$rel/$name", depth + 1)
+                        else if (depth < (if (sys == SCUMMVM) SCUMMVM_DEPTH else TREE_DEPTH)) walk(p.toFile(), "$rel/$name", depth + 1)
                     }
                 }
             } catch (e: java.io.IOException) {

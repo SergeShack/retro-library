@@ -1,6 +1,7 @@
 //! Walks the ROM folder on the PC and syncs it into the `games` table.
 
 use crate::playlists;
+use crate::scummvm;
 use crate::systems::{self, System};
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -322,7 +323,7 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
         res.offline = roots.iter().filter(|r| !r.is_dir()).map(|r| r.to_string_lossy().to_string()).collect();
         for root in &online {
         let root: &Path = root.as_path();
-        let walker = WalkDir::new(root).max_depth(8).into_iter().filter_entry(|e| {
+        let mut walker = WalkDir::new(root).max_depth(8).into_iter().filter_entry(|e| {
             if e.depth() == 0 || !e.file_type().is_dir() {
                 return true;
             }
@@ -334,7 +335,19 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
         let mut by_dir: BTreeMap<PathBuf, Vec<Cand>> = BTreeMap::new();
         // Playlists the app made itself are worked out anew: the discs may have changed.
         let mut ours: Vec<PathBuf> = Vec::new();
-        for entry in walker.flatten() {
+        while let Some(entry) = walker.next() {
+            let Ok(entry) = entry else { continue };
+            if entry.file_type().is_dir() && scummvm::holds_games(entry.path()) {
+                walker.skip_current_dir();
+                for path in scummvm::games_in(entry.path(), &|n| SKIP_DIRS.contains(&n)) {
+                    let size = scummvm::files_of(&path).iter().filter_map(|(_, f)| f.metadata().ok()).map(|m| m.len() as i64).sum();
+                    let Some(sys) = systems::by_dir_name(scummvm::FOLDER) else { continue };
+                    cands_seen += 1;
+                    // A folder may be called "Game v1.2": what is after the dot is no extension.
+                    by_dir.entry(path.parent().unwrap().to_path_buf()).or_default().push(Cand { path, ext: String::new(), sys, size });
+                }
+                continue;
+            }
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -392,7 +405,7 @@ pub fn scan_with(conn: &mut Connection, roots: &[PathBuf], progress: &mut dyn Fn
                 let path = &c.path;
                 let p = path.to_string_lossy().to_string();
                 let file_name = path.file_name().unwrap().to_string_lossy().to_string();
-                let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+                let stem = if c.ext.is_empty() { file_name.clone() } else { path.file_stem().unwrap().to_string_lossy().to_string() };
                 if last_tick.elapsed().as_millis() >= 40 || done == total {
                     last_tick = std::time::Instant::now();
                     progress(ScanProgress { phase: "index", done, total, label: clean_title(&stem), found: res.found + 1 });

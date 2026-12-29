@@ -12,6 +12,7 @@ mod pull;
 mod saves;
 mod scan;
 mod scrape;
+mod scummvm;
 mod serials;
 mod stats;
 mod transfer;
@@ -408,6 +409,34 @@ async fn games_in(s: &hare::Session, folder: &str) -> Res<Vec<(String, String)>>
     Ok(out)
 }
 
+/// Which ScummVM games are there: folders, not files. Extras may be missing (a .PIF, a readme): a game counts as
+/// incomplete only without a real part of its data.
+fn scummvm_there(dirs: &BTreeMap<String, Vec<(String, u64)>>, games: &[db::Game], there: &mut Vec<i64>, r: &mut OnConsole) {
+    let mut known: Vec<&String> = Vec::new();
+    for g in games {
+        // At the top before one on a shelf.
+        let same = |d: &&String| d.rsplit('/').next().is_some_and(|n| n.eq_ignore_ascii_case(&g.file_name));
+        let Some(dir) = dirs.keys().filter(same).min_by_key(|d| d.contains('/')) else { continue };
+        known.push(dir);
+        let on: HashMap<String, u64> = dirs[dir].iter().map(|(f, size)| (f.to_lowercase(), *size)).collect();
+        let (mut all, mut lacks) = (0, 0);
+        for (rel, p) in scummvm::files_of(Path::new(&g.path)) {
+            let size = p.metadata().map_or(0, |m| m.len());
+            all += size;
+            if on.get(&rel.to_lowercase()) != Some(&size) {
+                lacks += size;
+            }
+        }
+        if lacks * 100 > all {
+            r.incomplete.push(g.title.clone());
+        } else {
+            there.push(g.id);
+        }
+    }
+    let top = dirs.keys().filter(|d| !d.contains('/'));
+    r.unknown.extend(top.filter(|d| !known.iter().any(|k| k == d || k.starts_with(&format!("{d}/")))).map(|d| format!("{}/{d}", scummvm::FOLDER)));
+}
+
 /// Syncs which library games are on the connected console's card.
 #[tauri::command]
 async fn console_refresh<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> Res<OnConsole> {
@@ -429,6 +458,9 @@ async fn console_refresh<R: Runtime>(app: AppHandle<R>, state: State<'_, AppStat
     log!("looked at the console's card in {:.1} s", started.elapsed().as_secs_f32());
     if let Some(old) = saved_card(&state, device) {
         card.keep_sheets(old.card);
+    }
+    if let Some(games) = games.remove(scummvm::FOLDER) {
+        scummvm_there(&card.scummvm_dirs()?, &games, &mut there, &mut r);
     }
     for (folder, games) in &games {
         let mut files = card.games_in(folder)?;
@@ -566,6 +598,34 @@ async fn import_console_apps(state: State<'_, AppState>, packages: Vec<String>) 
     Ok(added)
 }
 
+/// The game's name in the names of its cover: that of its file without the extension, or that of its folder.
+fn cover_stem(g: &db::Game) -> &str {
+    if g.system.as_deref() == Some(scummvm::FOLDER) { &g.file_name } else { saves::stem(&g.file_name) }
+}
+
+/// Where the folder of a ScummVM game is on the console: at the top ("") or on a shelf ("LucasArts/"). None if it is not there.
+async fn shelf_of(s: &hare::Session, g: &db::Game) -> Res<Option<String>> {
+    let top = format!("roms/{}", scummvm::FOLDER);
+    let list = |dir: String| async move {
+        match s.list(&dir).await {
+            Ok(l) => Ok(l.into_iter().filter(|e| e.dir && !e.name.starts_with('.')).map(|e| e.name).collect::<Vec<_>>()),
+            Err(e) if e.contains("not found") => Ok(vec![]),
+            Err(e) => Err(e),
+        }
+    };
+    let is_it = |n: &String| n.eq_ignore_ascii_case(&g.file_name);
+    let dirs = list(top.clone()).await?;
+    if dirs.iter().any(is_it) {
+        return Ok(Some(String::new()));
+    }
+    for d in dirs {
+        if list(format!("{top}/{d}")).await?.iter().any(is_it) {
+            return Ok(Some(format!("{d}/")));
+        }
+    }
+    Ok(None)
+}
+
 /// Files that must travel with a ROM: tracks of a .cue/.gdi, the disc of a .ccd/.mds, discs of an
 /// .m3u and their tracks. Only those that are there.
 fn companion_files(main: &Path) -> Vec<PathBuf> {
@@ -577,6 +637,9 @@ fn companion_files(main: &Path) -> Vec<PathBuf> {
 /// The same, with those that are missing.
 fn needed_files(main: &Path) -> Vec<PathBuf> {
     let Some(dir) = main.parent() else { return vec![] };
+    if main.is_dir() {
+        return scummvm::files_of(main).into_iter().map(|(_, p)| p).collect();
+    }
     let mut out = Vec::new();
     for name in scan::referenced(main) {
         let p = dir.join(name);
@@ -665,6 +728,9 @@ const CONVERT_FIRST: &str = "Not sent: the console does not read .ccd images of 
 
 /// Azahar lists cartridge images by itself, but a .cia has to be installed.
 fn send_note(g: &db::Game) -> Option<String> {
+    if g.system.as_deref() == Some(scummvm::FOLDER) {
+        return Some("If ScummVM on the handheld does not list this game yet, add it there once: Add Game, then choose its folder.".into());
+    }
     if g.system.as_deref() != Some(saves::N3DS) {
         return None;
     }
@@ -700,15 +766,21 @@ async fn place_for(s: &hare::Session, folder: &str, g: &db::Game, files: usize, 
 async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Game, index: usize, count: usize) -> Res<Option<String>> {
     let folder = g.system.clone().ok_or("No system set: pick one in the game panel")?;
     let main = PathBuf::from(&g.path);
-    if !main.is_file() {
+    if !main.exists() {
         return Err(format!("File not found: {}", main.display()));
     }
+    let is_folder = main.is_dir();
     let base_dir = main.parent().unwrap().to_path_buf();
     let mut files = needed_files(&main);
     if let Some(f) = files.iter().find(|f| !f.is_file()) {
         return Err(format!("Not sent, a file of this game is missing: {}", f.display()));
     }
-    files.push(main.clone()); // the playlist/cue goes last so the shelf never sees it half-uploaded
+    if is_folder && files.is_empty() {
+        return Err(format!("There are no files in {}", main.display()));
+    }
+    if !is_folder {
+        files.push(main.clone()); // the playlist/cue goes last so the shelf never sees it half-uploaded
+    }
     let bytes: u64 = files.iter().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
     log!("sending \"{}\" to {}: {} files, {} MB, from {}", g.title, s.base, files.len(), bytes >> 20, main.display());
     s.mkdir(&format!("roms/{folder}")).await?;
@@ -717,7 +789,13 @@ async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Gam
         Err(e) if e.contains("not found") => vec![],
         Err(e) => return Err(e),
     };
-    let at = place_for(s, &folder, g, files.len(), &top).await?;
+    let at = if !is_folder {
+        place_for(s, &folder, g, files.len(), &top).await?
+    } else if g.devices.is_empty() {
+        String::new()
+    } else {
+        shelf_of(s, g).await?.unwrap_or_default()
+    };
     let mut made = std::collections::HashSet::new();
     for f in &files {
         let rel = f.strip_prefix(&base_dir).unwrap_or(f).to_string_lossy().replace('\\', "/");
@@ -738,7 +816,7 @@ async fn send_one<R: Runtime>(app: &AppHandle<R>, s: &hare::Session, g: &db::Gam
         .await?;
     }
     // The game is there and playable: without its cover it still counts as sent.
-    let cover = send_cover(s, g, &folder, at.trim_end_matches('/')).await;
+    let cover = send_cover(s, g, &folder, if is_folder { "" } else { at.trim_end_matches('/') }).await;
     if let Err(e) = &cover {
         log!("cover of \"{}\" NOT sent: {e}", g.title);
     }
@@ -752,7 +830,7 @@ async fn send_cover(s: &hare::Session, g: &db::Game, folder: &str, own: &str) ->
     let Some(cover) = g.cover.as_ref().map(PathBuf::from).filter(|c| c.is_file()) else { return Ok(()) };
     let png = cover_png(&cover)?;
     s.mkdir(&format!("roms/{folder}/.media")).await?;
-    let name = if own.is_empty() { saves::stem(&g.file_name) } else { own };
+    let name = if own.is_empty() { cover_stem(g) } else { own };
     s.put_bytes(&format!("roms/{folder}/.media/{name}.png"), png).await
 }
 
@@ -990,7 +1068,7 @@ async fn download_from_console<R: Runtime>(app: AppHandle<R>, state: State<'_, A
         // A playlist the scan made has no file among the downloaded ones, but its discs are.
         let at = |g: &&db::Game| {
             let p = Path::new(&g.path);
-            to.iter().any(|t| t == p) || playlists::discs_of(p).iter().any(|d| to.contains(d))
+            to.iter().any(|t| t.starts_with(p)) || playlists::discs_of(p).iter().any(|d| to.contains(d))
         };
         let Some(g) = all.iter().find(at) else {
             res.errors.push(format!("{}: downloaded, but the scan did not take it for a game: {}", f.title, to.last().map(|p| p.display().to_string()).unwrap_or_default()));
@@ -1136,17 +1214,35 @@ async fn remove_from_console(state: State<'_, AppState>, ids: Vec<i64>) -> Res<R
             }
         };
         // At the top, or in a folder of its own.
-        let at = files.iter().filter(|(_, f)| *f == g.file_name).map(|(d, _)| d.as_str()).min().unwrap_or("").to_string();
-        let mut rels = vec![g.file_name.clone()];
+        let is_folder = folder == scummvm::FOLDER && !main.is_file();
+        if is_folder && !main.is_dir() {
+            res.errors.push(format!("{}: its folder is not on the PC, so it is not known which files on the console are its own", g.title));
+            continue;
+        }
+        let at = if is_folder {
+            match shelf_of(&s, &g).await {
+                Ok(at) => at.unwrap_or_default(),
+                Err(e) => {
+                    res.errors.push(format!("{}: {e}", g.title));
+                    continue;
+                }
+            }
+        } else {
+            files.iter().filter(|(_, f)| *f == g.file_name).map(|(d, _)| d.as_str()).min().unwrap_or("").to_string()
+        };
+        let mut rels = if is_folder { vec![] } else { vec![g.file_name.clone()] };
         let mut subdirs = std::collections::BTreeSet::new();
         for f in companion_files(&main) {
             let rel = f.strip_prefix(&base_dir).unwrap_or(&f).to_string_lossy().replace('\\', "/");
             if let Some((parent, _)) = rel.rsplit_once('/') {
                 subdirs.insert(parent.to_string());
+                if is_folder {
+                    subdirs.extend(parent.match_indices('/').map(|(i, _)| parent[..i].to_string()));
+                }
             }
             rels.push(rel);
         }
-        let stem = saves::stem(&g.file_name).to_string();
+        let stem = cover_stem(&g).to_string();
         let mut gone = 0;
         let mut failed = false;
         for rel in &rels {
@@ -1180,7 +1276,7 @@ async fn remove_from_console(state: State<'_, AppState>, ids: Vec<i64>) -> Res<R
         if failed {
             continue;
         }
-        if !at.is_empty() {
+        if !at.is_empty() && !is_folder {
             let _ = s.delete(&format!("roms/{folder}/.media/{}.png", at.trim_end_matches('/'))).await;
         }
         let _ = s.delete(&format!("roms/{folder}/{at}.media/{stem}.png")).await;
@@ -1192,6 +1288,10 @@ async fn remove_from_console(state: State<'_, AppState>, ids: Vec<i64>) -> Res<R
         if !at.is_empty() {
             let _ = s.delete(&format!("roms/{folder}/{at}.media")).await;
             let _ = s.delete(format!("roms/{folder}/{at}").trim_end_matches('/')).await;
+        }
+        if is_folder && shelf_of(&s, &g).await.is_ok_and(|d| d.is_some()) {
+            // Saves, say, if ScummVM was told to keep them there.
+            res.errors.push(format!("{}: deleted, but its folder has files the PC does not have, and those were left there", g.title));
         }
         state
             .db
@@ -1256,7 +1356,8 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
 
     for (done, g) in games.iter().enumerate() {
         let _ = app.emit("scrape-progress", ScrapeProgress { done, total: res.total, title: g.title.clone(), game_id: None, cover: false, meta: false });
-        let stem = Path::new(&g.file_name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        let is_scummvm = g.system.as_deref() == Some(scummvm::FOLDER);
+        let stem = cover_stem(g).to_string();
         let base = scan::strip_suffixes(&stem).to_string();
         let remotes = scrape::catalogs(g.system.as_deref().unwrap_or(""));
         let serial = match g.system.as_deref() {
@@ -1269,8 +1370,16 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
             None => None,
         }
         .map(|s| scrape::serial_key(&s));
+        // ScummVM's own names for the game serve as its serial.
+        let serial: Vec<String> = if is_scummvm {
+            let dir = PathBuf::from(&g.path);
+            tokio::task::spawn_blocking(move || scummvm::ids_of(&dir)).await.unwrap_or_default()
+        } else {
+            serial.into_iter().collect()
+        };
+        let mut official: Option<String> = None;
         // Hacks keep the code of the game they were made from, so on these systems a good file name comes first.
-        let name_first = !matches!(g.system.as_deref(), Some(saves::PSP | saves::N3DS));
+        let name_first = !matches!(g.system.as_deref(), Some(saves::PSP | saves::N3DS | scummvm::FOLDER));
         let want_cover = force || g.cover.is_none();
         let mut cover: Option<String> = None;
         let mut meta = scrape::Meta::default();
@@ -1291,7 +1400,7 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
                 && (!need_cover || scrape::by_name(&base, &indexes[remote]).is_some())
                 && (!meta.is_empty() || metas[remote].is_empty() || scrape::by_name(&base, metas[remote].keys()).is_some());
             let mut known: &[String] = &[];
-            if let Some(s) = serial.as_ref().filter(|_| !named) {
+            if !serial.is_empty() && !named {
                 if !serials.contains_key(remote) {
                     let m = scrape::serial_index(&client, &cache, remote).await;
                     serials.insert(remote, m.unwrap_or_else(|e| {
@@ -1299,7 +1408,8 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
                         HashMap::new()
                     }));
                 }
-                known = serials[remote].get(s).map_or(&[], |v| v);
+                known = serial.iter().find_map(|s| serials[remote].get(s)).map_or(&[], |v| v);
+                official = known.first().filter(|_| is_scummvm).cloned();
             }
             if need_cover {
                 match libretro_cover(&client, &cache, remote, known, &base, name_first, &mut indexes, &mut fresh).await {
@@ -1341,13 +1451,15 @@ async fn scrape_games<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
         if cover.is_none() && meta.is_empty() && (want_cover || g.genre.is_none()) {
             res.not_found.push(g.title.clone());
         }
+        // "indy4cd" says little on a card. A title the user has changed stays.
+        let title = official.filter(|_| g.title == scan::clean_title(&g.file_name));
         let conn = state.db.lock().unwrap();
         conn.execute(
-            "UPDATE games SET cover=COALESCE(?2, cover),
+            "UPDATE games SET cover=COALESCE(?2, cover), title=COALESCE(?10, title),
                genre=COALESCE(?3, genre), developer=COALESCE(?4, developer), publisher=COALESCE(?5, publisher),
                year=COALESCE(?6, year), players=COALESCE(?7, players), description=COALESCE(?8, description),
                scraped_at=?9 WHERE id=?1",
-            rusqlite::params![g.id, cover, meta.genre, meta.developer, meta.publisher, meta.year, meta.players, meta.description, db::now()],
+            rusqlite::params![g.id, cover, meta.genre, meta.developer, meta.publisher, meta.year, meta.players, meta.description, db::now(), title],
         )
         .map_err(err)?;
         drop(conn);
@@ -1414,6 +1526,9 @@ impl RomLookup {
 
 async fn rom_lookup(g: &db::Game) -> RomLookup {
     let rom = Path::new(&g.path);
+    if g.system.as_deref() == Some(scummvm::FOLDER) {
+        return RomLookup { file_name: format!("{}.scummvm", g.title), size: 0, crc: None, system: manuals::system_id(scummvm::FOLDER) };
+    }
     // ScreenScraper knows discs, not playlists.
     let disc = playlists::discs_of(rom).into_iter().find(|d| d.is_file());
     let looked = disc.as_deref().unwrap_or(rom).to_path_buf();
@@ -1933,6 +2048,7 @@ async fn backup_game(state: &State<'_, AppState>, s: &hare::Session, device: i64
 #[tauri::command]
 async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, ids: Vec<i64>) -> Res<BackupResult> {
     let (device, s) = session(&state).await?;
+    let mut scummvm = false;
     let games: Vec<db::Game> = {
         let conn = state.db.lock().unwrap();
         let mut seen = std::collections::HashSet::new();
@@ -1940,6 +2056,11 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
             .map_err(err)?
             .into_iter()
             .filter(|g| g.system.is_some() && (ids.is_empty() || ids.contains(&g.id)))
+            // ScummVM keeps its saves where no other app can read them.
+            .filter(|g| {
+                scummvm |= g.system.as_deref() == Some(scummvm::FOLDER);
+                g.system.as_deref() != Some(scummvm::FOLDER)
+            })
             // See TWINS: the same saves once.
             .filter(|g| seen.insert((g.system.clone(), g.title_id.clone().unwrap_or_else(|| g.file_name.clone()))))
             .collect()
@@ -1951,6 +2072,9 @@ async fn backup_saves<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>,
     let started = std::time::Instant::now();
     let mut downloaded = 0;
     let mut res = BackupResult::default();
+    if scummvm && !ids.is_empty() {
+        res.notes.push("Saves of ScummVM games are not backed up: ScummVM keeps them in its own memory, which other apps cannot read.".into());
+    }
     let mut other: Vec<saves::Remote> = Vec::new();
     let total = games.len();
     let mut done = 0;

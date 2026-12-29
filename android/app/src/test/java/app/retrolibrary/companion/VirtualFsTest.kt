@@ -39,6 +39,19 @@ class VirtualFsTest {
         assertEquals(listOf("Adventure.state"), f.names("states/Atari 2600"))
     }
 
+    @Test fun scummvm() {
+        put("ROMs/ScummVMgames/DOTT/TENTACLE.000"); put("ROMs/ScummVMgames/DOTT/a/b/c/d/e.dat"); put("ROMs/snes/TENTACLE.sfc"); put("RA/saves/Snes9x/TENTACLE.srm")
+        val f = fs()
+        assertEquals(listOf("SNES", "ScummVM"), f.names("roms"))
+        assertEquals(listOf("DOTT"), f.names("roms/ScummVM"))
+        assertEquals(listOf("ScummVM/DOTT/TENTACLE.000", "ScummVM/DOTT/a/b/c/d/e.dat"), f.tree("roms/ScummVM")!!.files.map { it.path }.sorted())
+        assertEquals("ROMs/ScummVMgames/Loom/000.LFL", rel(f.real("roms/ScummVM/Loom/000.LFL", forWrite = true)))
+        // A game's files are named like anything: they have no say in whose saves these are.
+        assertEquals(listOf("SNES"), f.names("saves"))
+        assertNull(f.names("saves/ScummVM"))
+        assertEquals(listOf("TENTACLE.srm"), f.names("saves/SNES"))
+    }
+
     @Test fun savesOfOneSystemOnly() {
         put("ROMs/snes/Chrono.sfc"); put("ROMs/gb/Tetris.gb")
         put("RA/saves/Snes9x/Chrono.srm"); put("RA/saves/Gambatte/Tetris.srm"); put("RA/saves/Chrono 2.srm"); put("RA/saves/Snes9x/Chrono.srm.part")
