@@ -1,9 +1,11 @@
 import { renderDetails } from "./details";
+import { openConsole } from "./console";
 import { $, el } from "./dom";
 import { doorsSwap } from "./doors";
 import { STATUS_ICONS, STATUS_LABELS } from "./format";
 import { renderGrid } from "./grid";
 import { openSettings } from "./settings";
+import { drawStorage, gauge } from "./space";
 import { devColor, state, type Filter } from "./state";
 import type { Game } from "./types";
 
@@ -32,12 +34,15 @@ export function renderSidebar(): void {
   if (missing) main.push(navItem("Missing from disk", missing, { kind: "missing", value: null }));
   $("#nav-main").replaceChildren(...main);
 
-  const devs = state.devices.map((d) =>
+  const devs = state.devices.flatMap((d) => [
     navItem(d.name + (state.console?.device.id === d.id ? " · online" : ""), count((g) => g.devices.includes(d.id)),
-      { kind: "device", value: d.id }, devColor(d)));
+      { kind: "device", value: d.id }, devColor(d)),
+    gauge(d, openConsole)].filter((x) => x !== null));
   if (state.devices.length) devs.push(navItem("Not installed anywhere", count((g) => !g.devices.length), { kind: "nowhere", value: null }));
   else devs.push(el("a", { class: "hint", onclick: openSettings, text: "＋ Add a console" }));
   $("#nav-devices").replaceChildren(...devs);
+
+  drawStorage();
 
   $("#nav-status").replaceChildren(...state.info.statuses.map((s) =>
     navItem(`${STATUS_ICONS[s]}  ${STATUS_LABELS[s]}`, count((g) => g.status === s), { kind: "status", value: s })));

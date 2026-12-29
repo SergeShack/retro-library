@@ -222,6 +222,10 @@ fn answer(method: &str, api: &str, p: &str, body: Vec<u8>, kind: Kind, card: &Te
             .collect();
         return json(serde_json::json!({"files": files, "unread": []}));
     }
+    // Told only by the consoles a test gives an answer for.
+    if let "/api/space" | "/api/update" = api {
+        return std::fs::read(card.path().join(format!("{}.json", &api[5..]))).map_or((404, vec![]), |b| (200, b));
+    }
     if p.split('/').any(|x| x == "..") || !["roms", "saves", "states", "bios"].contains(&p.split('/').next().unwrap_or("")) {
         return (400, vec![]);
     }

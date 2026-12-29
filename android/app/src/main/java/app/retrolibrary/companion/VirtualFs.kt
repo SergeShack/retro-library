@@ -34,7 +34,11 @@ class VirtualFs(private val cfg: Config) {
         val moreRoms: List<File> = emptyList(),
     )
 
-    data class Entry(val name: String, val path: String, val dir: Boolean, val size: Long, val mtime: Long = 0)
+    data class Entry(val name: String, val path: String, val dir: Boolean, val size: Long, val mtime: Long = 0,
+                     /** Where it is, counted as in [volumes]. Only [tree] tells. */ val volume: Int = 0)
+
+    /** The memory inside or a card, in bytes. */
+    class Volume(val name: String, val free: Long, val total: Long)
 
     /** A file an emulator here reads its save from. */
     data class Place(val name: String, val app: String, val file: File)
@@ -165,6 +169,13 @@ class VirtualFs(private val cfg: Config) {
 
         private fun isSystem(folder: String) = ALIASES.any { (name, aliases) -> (aliases + name).any { it.equals(folder, ignoreCase = true) } }
 
+        private val VOLUME = Regex("^.*?/storage/(emulated/\\d+|self/primary|[^/]+)")
+
+        /** The top of the storage a folder is on, "/storage/1234-ABCD". Any other place counts as internal storage. */
+        private fun volumeOf(f: File): String? = VOLUME.find(f.absolutePath)?.value
+
+        private fun isCard(top: String?) = top != null && !top.contains("/storage/emulated/") && !top.endsWith("/storage/self/primary")
+
         fun stem(name: String): String = name.substringBeforeLast('.', name)
 
         fun segments(path: String): List<String> {
@@ -203,6 +214,16 @@ class VirtualFs(private val cfg: Config) {
         // Launchers make a folder for every name (genesis and megadrive): an empty one must not hide the games.
         return own.firstOrNull { entries(it).isNotEmpty() } ?: own.firstOrNull()
     }
+
+    /** A folder on each storage that has games or saves. The first is where new games go. */
+    private val volumeDirs: List<File> = (romRoots + cfg.savesDir).distinctBy { volumeOf(it).takeIf(::isCard) }
+
+    fun volumes(): List<Volume> = volumeDirs.map { d ->
+        val there = generateSequence(d) { it.parentFile }.first { it.exists() || it.parentFile == null }
+        Volume(if (isCard(volumeOf(d))) "SD card" else "Internal storage", there.usableSpace, there.totalSpace)
+    }
+
+    private fun volumeIndex(f: File): Int = volumeDirs.indexOfFirst { volumeOf(it).takeIf(::isCard) == volumeOf(f).takeIf(::isCard) }.coerceAtLeast(0)
 
     /** What was found in each ROM folder, for the log: without it an empty list on the PC says nothing. */
     fun describe(): List<String> = romRoots.map { root ->
@@ -568,7 +589,7 @@ class VirtualFs(private val cfg: Config) {
         val files = ArrayList<Entry>()
         val unread = ArrayList<Pair<String, String>>()
         val top = HashSet<String>()
-        fun walk(dir: File, rel: String, depth: Int) {
+        fun walk(dir: File, rel: String, depth: Int, volume: Int) {
             try {
                 java.nio.file.Files.newDirectoryStream(dir.toPath()).use { all ->
                     for (p in all) {
@@ -577,8 +598,8 @@ class VirtualFs(private val cfg: Config) {
                         if (name.startsWith(".") || name.endsWith(".part") || (depth == 0 && !top.add(name))) continue
                         // One question to the card for all of it: File asks again for the kind, the size and the time.
                         val a = try { java.nio.file.Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes::class.java) } catch (_: java.io.IOException) { continue }
-                        if (!a.isDirectory) files += Entry(name, "$rel/$name", false, a.size(), a.lastModifiedTime().toMillis() / 1000)
-                        else if (depth < (if (sys == SCUMMVM) SCUMMVM_DEPTH else TREE_DEPTH)) walk(p.toFile(), "$rel/$name", depth + 1)
+                        if (!a.isDirectory) files += Entry(name, "$rel/$name", false, a.size(), a.lastModifiedTime().toMillis() / 1000, volume)
+                        else if (depth < (if (sys == SCUMMVM) SCUMMVM_DEPTH else TREE_DEPTH)) walk(p.toFile(), "$rel/$name", depth + 1, volume)
                     }
                 }
             } catch (e: java.io.IOException) {
@@ -587,7 +608,7 @@ class VirtualFs(private val cfg: Config) {
                 unread += rel to "cannot be read (${e.cause?.javaClass?.simpleName})"
             }
         }
-        for (d in romDirs(sys)) walk(d, s[1], 0)
+        for (d in romDirs(sys)) walk(d, s[1], 0, volumeIndex(d))
         return Tree(files, unread)
     }
 

@@ -42,7 +42,7 @@ class HareServer(
     @Volatile var port: Int = 0; private set
 
     companion object {
-        const val VERSION = "0.5.15"
+        const val VERSION = "0.5.16"
         fun newPin(): String = (SecureRandom().nextInt(9000) + 1000).toString()
     }
 
@@ -214,9 +214,14 @@ class HareServer(
                 "/api/tree" -> {
                     drain(r)
                     val t = fs.tree(p) ?: return text(out, 404, "not found")
-                    val files = t.files.joinToString(",") { "{\"path\":${q(it.path)},\"size\":${it.size},\"mtime\":${it.mtime}}" }
+                    val files = t.files.joinToString(",") { "{\"path\":${q(it.path)},\"size\":${it.size},\"mtime\":${it.mtime}${if (it.volume > 0) ",\"volume\":${it.volume}" else ""}}" }
                     val unread = t.unread.joinToString(",") { "{\"path\":${q(it.first)},\"why\":${q(it.second)}}" }
                     json(out, "{\"files\":[$files],\"unread\":[$unread]}")
+                }
+                "/api/space" -> {
+                    drain(r)
+                    val volumes = fs.volumes().joinToString(",") { "{\"name\":${q(it.name)},\"free\":${it.free},\"total\":${it.total}}" }
+                    json(out, "{\"volumes\":[$volumes]}")
                 }
                 "/api/file" -> when (r.method) {
                     "GET" -> { drain(r); getFile(p, out) }

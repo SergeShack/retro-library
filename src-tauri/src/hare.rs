@@ -3,6 +3,7 @@
 //! The server does not accept chunked bodies, so uploads always send Content-Length.
 
 use crate::applog::log;
+use crate::space::Volume;
 use futures_util::StreamExt;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::header::{CONTENT_LENGTH, COOKIE, SET_COOKIE};
@@ -54,6 +55,9 @@ pub struct TreeFile {
     pub path: String,
     pub size: u64,
     pub mtime: u64,
+    /// Left out for the first storage.
+    #[serde(default)]
+    pub volume: usize,
 }
 
 /// A folder that is there but did not open.
@@ -256,6 +260,33 @@ impl Session {
     pub async fn tree(&self, system: &str) -> Option<Tree> {
         let b = self.get_api("tree", &format!("roms/{system}")).await.ok()??;
         serde_json::from_slice(&b).ok()
+    }
+
+    /// How much room there is, the storage for new games first. None if the console does not tell: TortOS says
+    /// only what is free, and that only over the USB cable, where it needs to know if an update fits.
+    pub async fn space(&self) -> Option<Vec<Volume>> {
+        #[derive(Deserialize)]
+        struct Volumes {
+            volumes: Vec<Volume>,
+        }
+        #[derive(Deserialize)]
+        struct Room {
+            room: i64,
+        }
+        if let Some(v) = self.ask::<Volumes>("space").await {
+            return Some(v.volumes).filter(|v| !v.is_empty());
+        }
+        let free = u64::try_from(self.ask::<Room>("update").await?.room).ok()?;
+        Some(vec![Volume { name: "Card".into(), free, total: 0 }])
+    }
+
+    /// A short question that not every console knows.
+    async fn ask<T: serde::de::DeserializeOwned>(&self, api: &str) -> Option<T> {
+        let r = self.client.get(self.url(api, "")).header(COOKIE, &self.cookie).timeout(Duration::from_secs(8)).send().await.ok()?;
+        if !r.status().is_success() {
+            return None;
+        }
+        r.json().await.ok()
     }
 
     /// Creates a folder; "already exists" errors are ignored.

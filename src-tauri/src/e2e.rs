@@ -1400,7 +1400,7 @@ async fn a_whole_system_is_asked_for_at_once_where_it_can_be() {
         connect(&t, &c, "Brick").await;
         let before = c.log.lock().unwrap().len();
         assert_eq!(console_refresh(t.handle(), t.state()).await.unwrap().found, 1);
-        let asked = c.log.lock().unwrap()[before..].to_vec();
+        let asked: Vec<String> = c.log.lock().unwrap()[before..].iter().filter(|l| l.contains(" roms")).cloned().collect();
         assert_eq!(asked.len(), requests, "{asked:?}");
         let r = console_only(t.handle(), t.state()).await.unwrap();
         seen.push(r.games.iter().map(|g| (g.path.clone(), g.size)).collect::<Vec<_>>());
@@ -1550,4 +1550,47 @@ async fn marks_of_two_systems_on_one_handheld_stay_apart() {
     console_refresh(t.handle(), t.state()).await.unwrap();
     assert_eq!(t.game("Quest (USA).gba").devices, [duo.id]);
     assert_eq!(t.game("Quest (USA).gba").id, id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn knows_how_much_room_there_is() {
+    let space = |t: &TestApp, id: i64| db::get_device(&t.state().db.lock().unwrap(), id).unwrap().space;
+    let used = |folder: &str, volume: usize, bytes: u64| space::Used { volume, folder: folder.into(), bytes };
+    let (t, lib, c) = (TestApp::new(), TempDir::new(), Console::start(Kind::Companion));
+    lib.put("snes/Chrono.sfc", [1; 300]);
+    lib.put("psx/Epic.cue", "FILE \"Epic.bin\" BINARY\n");
+    lib.put("psx/Epic.bin", [2; 1000]);
+    scan(&t, &lib).await;
+    let ids = vec![t.game("Chrono.sfc").id, t.game("Epic.cue").id];
+    let tell = |sd: u64| c.put("space.json", format!(r#"{{"volumes":[{{"name":"SD card","free":{sd},"total":9000}},{{"name":"Internal storage","free":70,"total":100}}]}}"#));
+    tell(5000);
+    c.put("roms/SNES/Zelda.sfc", [3; 40]);
+    let dev = connect(&t, &c, "Duo").await;
+    assert_eq!(space(&t, dev).unwrap().volumes[0], space::Volume { name: "SD card".into(), free: 5000, total: 9000 });
+    console_refresh(t.handle(), t.state()).await.unwrap();
+    assert_eq!(space(&t, dev).unwrap().used, [used("SNES", 0, 40)]);
+
+    // The tracks count, not only the sheet. What is there already takes nothing.
+    assert_eq!(send_size(t.state(), ids.clone()).await.unwrap(), 300 + 1000 + 23);
+    assert!(send_to_console(t.handle(), t.state(), vec![ids[0]]).await.unwrap()[0].ok);
+    assert_eq!(send_size(t.state(), ids).await.unwrap(), 1023);
+    tell(4000);
+    // Connecting again keeps what the games take up; what was typed in Setup does not touch it.
+    connect(&t, &c, "Duo").await;
+    let mut d = db::get_device(&t.state().db.lock().unwrap(), dev).unwrap();
+    d.space = None;
+    let d = save_device(t.state(), d).unwrap();
+    let s = d.space.unwrap();
+    assert_eq!((s.volumes[0].free, s.used), (4000, vec![used("SNES", 0, 40)]));
+
+    // TortOS says only what is free, and only over the cable.
+    let brick = Console::start(Kind::TortOs);
+    let id = connect(&t, &brick, "Brick").await;
+    assert_eq!(space(&t, id), None);
+    brick.put("update.json", r#"{"name":"TortOS","room":12345}"#);
+    connect(&t, &brick, "Brick").await;
+    assert_eq!(space(&t, id).unwrap().volumes, [space::Volume { name: "Card".into(), free: 12345, total: 0 }]);
+    brick.put("update.json", r#"{"name":"TortOS","room":-1}"#);
+    connect(&t, &brick, "Brick").await;
+    assert_eq!(space(&t, id).unwrap().volumes[0].free, 12345, "the card could not say: what was known stays");
 }

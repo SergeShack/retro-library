@@ -80,6 +80,9 @@ titles and folder names stay, so look through it first.
     shows as one game; if the game is on the console already, it stays where it is;
   - the cover goes to `Roms/<system>/.media/<name>.png` (jpg/webp are converted to png);
   - "Refresh the list of games on this console" (checks the marks against what is really on the card);
+  - room: a strip under each console in the sidebar shows how much is free, also from the last connection; selecting several games
+    tells what will be left; the console window shows what each system takes up. The Android companion (0.5.16 and newer) tells
+    all of it. TortOS tells only what is free, and only over the USB cable;
   - "Games only on this console…" lists the games there that this PC does not have, and downloads the chosen ones into the library:
     to the folder where the games of that system are, or to a new one in any folder you choose, with all discs and tracks and the cover. A game that looks like
     one in the library (another region or version) is not ticked. A game deleted from the PC comes back to its old place with its
@@ -224,6 +227,7 @@ and connect to `127.0.0.1:8099` in the app.
 - `src-tauri/src/saves.rs`, `transfer.rs` — save backups and moving them between consoles
 - `src-tauri/src/instance.rs` — data folder and the one-app-per-library lock
 - `src-tauri/src/hare.rs` — Over The Hare client (`/api/auth`, `list`, `file`, `mkdir`)
+- `src-tauri/src/space.rs` — room on the consoles and what takes it up
 - `src-tauri/src/pull.rs` — games that are only on the console, and where they go on the PC
 - `src-tauri/src/nearby.rs` — finding the page of a console on the USB cable or Wi-Fi
 - `src-tauri/src/page_window.rs` — the window with the connected console's page

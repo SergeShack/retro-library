@@ -29,7 +29,7 @@ export interface Commands {
   remove_root: [{ path: string }, string[]];
 
   list_devices: [void, Device[]];
-  save_device: [{ device: Device }, Device];
+  save_device: [{ device: Omit<Device, "space"> }, Device];
   delete_device: [{ id: number }, null];
   set_on_device: [{ ids: number[]; device: number; on: boolean }, null];
 
@@ -50,6 +50,8 @@ export interface Commands {
   console_apps: [void, ConsoleApp[]];
   console_app_icon: [{ package: string }, number[] | null];
   import_console_apps: [{ packages: string[] }, number];
+  /** Bytes the games would take there, without those that are there already. */
+  send_size: [{ ids: number[] }, number];
   send_to_console: [{ ids: number[] }, SendResult[]];
   /** Games there that this PC does not have. */
   /** From the last look at the console, unless something changed there. */

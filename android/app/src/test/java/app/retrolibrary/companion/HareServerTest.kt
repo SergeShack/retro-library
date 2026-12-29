@@ -65,6 +65,13 @@ class HareServerTest {
         assertTrue(ask("GET", "info").text.contains("\"kind\":\"retrolibrary-companion\""))
     }
 
+    @Test fun tellsHowMuchRoomThereIs() {
+        login()
+        val r = ask("GET", "space")
+        assertEquals(200, r.code)
+        assertTrue(r.text, Regex("""\{"volumes":\[\{"name":"Internal storage","free":\d+,"total":\d+}]}""").matches(r.text))
+    }
+
     @Test fun aFileThatCannotBeWrittenSaysWhy() {
         login()
         // Something is in the way of the .part file. Its content must survive.

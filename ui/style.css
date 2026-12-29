@@ -234,6 +234,33 @@ body:has(#progress:not([hidden])) .grid { padding-bottom: 150px; }
 .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
 .col { display: flex; flex-direction: column; gap: 8px; }
 
+/* ---------- room on the consoles ---------- */
+.tube { position: relative; display: flex; height: 7px; border-radius: 2px; overflow: hidden; background: #050607; box-shadow: inset 0 1px 3px #000, 0 1px 0 #ffffff1c; }
+.tube i { display: block; height: 100%; flex: none; }
+.tube .u { background: linear-gradient(#ffe08a, var(--accent) 60%, #c67f00); }
+.tube .p { min-width: 3px; background: repeating-linear-gradient(-45deg, var(--ok) 0 3px, #1f5a35 3px 6px); }
+.gauge { padding: 0 8px 7px 39px; margin-top: -1px; cursor: pointer; }
+.gauge.old { opacity: .62; }
+.gauge.low .tube .u { background: linear-gradient(#ffa08a, var(--err) 60%, #b32c12); }
+.gauge-text { display: flex; justify-content: space-between; gap: 6px; font-size: 11px; line-height: 1.5; color: #aab1ba; white-space: nowrap; }
+.gauge-text b { font-weight: 600; color: #d8dbdf; }
+.gauge.low b, .fore.bad b { color: #ff8a70; }
+.fore { display: flex; align-items: center; gap: 10px; font: 500 13px "Chakra Petch", sans-serif; letter-spacing: .2px; color: #c9ced4; white-space: nowrap; }
+.fore .tube { width: 150px; height: 10px; }
+.fore b { color: var(--ok); }
+.fore.bad .p { background: repeating-linear-gradient(-45deg, var(--err) 0 3px, #5a1a0e 3px 6px); }
+@media (max-width: 1100px) { .fore .tube { display: none; } }
+.store { margin: 12px 0; }
+.store-head { display: flex; justify-content: space-between; margin-bottom: 5px; font-size: 13px; }
+.store-head b { color: #f4e7c4; }
+.store-head span { color: var(--ok); font-weight: 600; }
+.store.low .store-head span { color: #ff8a70; }
+.store .tube { height: 18px; border-radius: 3px; }
+.store .tube i { box-shadow: inset -1px 0 0 #050607, inset 0 1px 0 #ffffff40, inset 0 -3px 0 #0003; }
+.legend { display: flex; flex-wrap: wrap; gap: 3px 14px; margin-top: 7px; font-size: 12px; color: #b9bfc6; }
+.legend span { display: inline-flex; align-items: center; gap: 5px; }
+.legend em { width: 9px; height: 9px; border-radius: 2px; }
+
 /* ---------- progress + toasts ---------- */
 .progress { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); width: 480px; border: 1px solid #000; border-radius: 4px; padding: 10px 14px; z-index: 20; }
 .progress-text { font-size: 13px; margin-bottom: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -1,5 +1,6 @@
 //! SQLite storage: games, tags, settings and play sessions imported from TortOS.
 
+use crate::space::Space;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -175,6 +176,10 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         // The user's own walkthrough of the game (a PDF or text file on disk).
         conn.execute_batch("ALTER TABLE games ADD COLUMN walkthrough TEXT; PRAGMA user_version = 12;")?;
     }
+    if v < 13 {
+        // Room on the console when it was last connected, as JSON (space.rs).
+        conn.execute_batch("ALTER TABLE devices ADD COLUMN space TEXT NOT NULL DEFAULT ''; PRAGMA user_version = 13;")?;
+    }
     Ok(())
 }
 
@@ -237,6 +242,9 @@ pub struct Device {
     /// What answers there: "tortos", "android" (the companion app) or "" until the first connection.
     #[serde(default)]
     pub os: String,
+    /// Room on it when it was last connected. `save_device` leaves this alone.
+    #[serde(default)]
+    pub space: Option<Space>,
 }
 
 /// The entry to connect as, now that `os` has answered at `host`. A handheld with both systems has two
@@ -265,15 +273,24 @@ pub fn entry_for(devices: &[Device], chosen: &Device, host: &str, os: &str) -> R
     }
 }
 
+fn space(r: &rusqlite::Row) -> rusqlite::Result<Option<Space>> {
+    Ok(serde_json::from_str(&r.get::<_, String>("space")?).ok())
+}
+
+pub fn set_space(conn: &Connection, device: i64, space: &Space) -> rusqlite::Result<()> {
+    conn.execute("UPDATE devices SET space=?1 WHERE id=?2", params![serde_json::to_string(space).unwrap_or_default(), device])?;
+    Ok(())
+}
+
 pub fn list_devices(conn: &Connection) -> rusqlite::Result<Vec<Device>> {
-    let mut st = conn.prepare("SELECT id, name, kind, host, usb_host, os FROM devices ORDER BY id")?;
-    let rows = st.query_map([], |r| Ok(Device { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, host: r.get(3)?, usb_host: r.get(4)?, os: r.get(5)? }))?;
+    let mut st = conn.prepare("SELECT id, name, kind, host, usb_host, os, space FROM devices ORDER BY id")?;
+    let rows = st.query_map([], |r| Ok(Device { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, host: r.get(3)?, usb_host: r.get(4)?, os: r.get(5)?, space: space(r)? }))?;
     rows.collect()
 }
 
 pub fn get_device(conn: &Connection, id: i64) -> rusqlite::Result<Device> {
-    conn.query_row("SELECT id, name, kind, host, usb_host, os FROM devices WHERE id=?1", [id], |r| {
-        Ok(Device { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, host: r.get(3)?, usb_host: r.get(4)?, os: r.get(5)? })
+    conn.query_row("SELECT id, name, kind, host, usb_host, os, space FROM devices WHERE id=?1", [id], |r| {
+        Ok(Device { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, host: r.get(3)?, usb_host: r.get(4)?, os: r.get(5)?, space: space(r)? })
     })
 }
 
@@ -566,7 +583,7 @@ mod tests {
         assert_eq!(list_tags(&c).unwrap().len(), 1);
         assert!(update_game(&c, 1, &GamePatch { status: Some("x".into()), ..Default::default() }).is_err());
 
-        let d = save_device(&c, &Device { id: 0, name: "Miyoo".into(), kind: "other".into(), host: String::new(), usb_host: String::new(), os: String::new() }).unwrap();
+        let d = save_device(&c, &Device { id: 0, name: "Miyoo".into(), kind: "other".into(), host: String::new(), usb_host: String::new(), os: String::new(), space: None }).unwrap();
         set_on_device(&mut c, &[1], d, true).unwrap();
         set_on_device(&mut c, &[1], d, true).unwrap();
         assert_eq!(get_game(&c, 1).unwrap().devices, vec![d]);
@@ -576,7 +593,7 @@ mod tests {
 
     #[test]
     fn one_handheld_with_two_systems() {
-        let d = |id: i64, host: &str, os: &str| Device { id, name: format!("C{id}"), kind: "tortos".into(), host: host.into(), usb_host: String::new(), os: os.into() };
+        let d = |id: i64, host: &str, os: &str| Device { id, name: format!("C{id}"), kind: "tortos".into(), host: host.into(), usb_host: String::new(), os: os.into(), space: None };
         let go = |all: &[Device], os: &str| entry_for(all, &all[0], &all[0].host, os);
         assert_eq!(go(&[d(1, "a", "tortos"), d(2, "a", "android")], "tortos"), Ok(1));
         assert_eq!(go(&[d(1, "a", "tortos"), d(2, "a", "android")], "android"), Ok(2));
@@ -607,7 +624,7 @@ mod tests {
         let c = open(&p).unwrap();
         c.execute("INSERT INTO games(path,file_name,title,system,added_at) VALUES('m','RR (USA)_mixed.cue','RR mixed','Saturn',0)", []).unwrap();
         // Back to what version 2 looked like.
-        c.execute_batch("ALTER TABLE games DROP COLUMN title_id; ALTER TABLE games DROP COLUMN encrypted; ALTER TABLE save_backups DROP COLUMN hashes; ALTER TABLE games DROP COLUMN manual; ALTER TABLE games DROP COLUMN walkthrough; ALTER TABLE games DROP COLUMN discs; DROP TABLE playlists; ALTER TABLE devices DROP COLUMN usb_host; ALTER TABLE devices DROP COLUMN os; INSERT INTO devices(name, kind, host) VALUES('Cable', 'tortos', '10.42.0.1'); PRAGMA user_version = 2;").unwrap();
+        c.execute_batch("ALTER TABLE games DROP COLUMN title_id; ALTER TABLE games DROP COLUMN encrypted; ALTER TABLE save_backups DROP COLUMN hashes; ALTER TABLE games DROP COLUMN manual; ALTER TABLE games DROP COLUMN walkthrough; ALTER TABLE games DROP COLUMN discs; DROP TABLE playlists; ALTER TABLE devices DROP COLUMN usb_host; ALTER TABLE devices DROP COLUMN os; ALTER TABLE devices DROP COLUMN space; INSERT INTO devices(name, kind, host) VALUES('Cable', 'tortos', '10.42.0.1'); PRAGMA user_version = 2;").unwrap();
         drop(c);
         let c = open(&p).unwrap();
         assert_eq!(c.query_row("SELECT title FROM games WHERE path='m'", [], |r| r.get::<_, String>(0)).unwrap(), "RR");

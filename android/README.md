@@ -9,6 +9,7 @@ API as TortOS "Over The Hare", so Retro Library connects to it like to a TortOS 
 - `saves/3DS/<title id>/...` and `states/3DS/<title id>.<slot>.cst` show the saves and states of Azahar
   (any build, also Citra and its forks), found by the folder that has `sdmc` inside.
 - `saves/PSP/<disc id>.../...` and `states/PSP/<disc id>_<version>_<slot>.ppst|jpg` show those of PPSSPP.
+- `/api/space` tells how much room there is on the SD card and inside, the storage for new games first.
 - `/api/apps` lists installed Android games for import into the library.
 
 Build: `gradle assembleRelease` (needs the Android SDK; `ANDROID_HOME` or `local.properties`).

@@ -21,6 +21,9 @@ pub struct RemoteFile {
     /// Unix seconds; 0 if the console does not say.
     #[serde(default)]
     pub mtime: u64,
+    /// Which storage of the console it is on, counted as in its `space::Space`.
+    #[serde(default)]
+    pub volume: usize,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -201,7 +204,7 @@ async fn walk(s: &hare::Session, seen: &impl Fn(LookedAt)) -> Res<Card> {
             if !safe(&e.name) {
                 card.problems.push(format!("{path}: this name cannot be used on the PC"));
             } else if !e.dir {
-                card.files.push(RemoteFile { path, size: e.size, mtime: e.mtime });
+                card.files.push(RemoteFile { path, size: e.size, mtime: e.mtime, volume: 0 });
             } else if depth < DEPTH {
                 dirs.push_back((path, depth + 1));
             }
@@ -229,7 +232,7 @@ impl Card {
             if !f.path.split('/').all(safe) {
                 self.problems.push(format!("{}: this name cannot be used on the PC", f.path));
             } else if !f.path.split('/').any(|n| n.starts_with('.')) {
-                self.files.push(RemoteFile { path: f.path, size: f.size, mtime: f.mtime });
+                self.files.push(RemoteFile { path: f.path, size: f.size, mtime: f.mtime, volume: f.volume });
             }
         }
     }
@@ -388,7 +391,7 @@ fn plain(file_name: &str) -> String {
 /// What was on the console's card at the last look.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Card {
-    files: Vec<RemoteFile>,
+    pub files: Vec<RemoteFile>,
     /// What could not be read.
     pub problems: Vec<String>,
     /// Folders that are there but did not open, and why.

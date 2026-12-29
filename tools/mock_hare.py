@@ -9,7 +9,7 @@ With --companion it answers like the Android app: /api/info and /api/saveplace
 Mirrors the bits the app uses: /api/auth, list, file (GET/PUT, Content-Length
 only, no chunked), mkdir. roms/ -> <dir>/Roms, states/ -> <dir>/.userdata/shared/.tortos
 """
-import json, os, secrets, sys, urllib.parse
+import json, os, secrets, shutil, sys, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
@@ -106,7 +106,10 @@ class H(BaseHTTPRequestHandler):
                 if system == "Game Boy Advance":
                     places.append(place(stem + ".sav", "GBA DS", "Games/gba"))
             return self.reply(200, json.dumps({"places": places, "note": None}).encode(), "application/json")
-        if path in ("/api/info", "/api/saveplace"):
+        if path == "/api/space" and SAVEPLACE:
+            u = shutil.disk_usage(ROOT)
+            return self.reply(200, json.dumps({"volumes": [{"name": "SD card", "free": u.free, "total": u.total}]}).encode(), "application/json")
+        if path in ("/api/info", "/api/saveplace", "/api/space"):
             return self.reply(404)
         d = resolve(p)
         if d is None:

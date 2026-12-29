@@ -178,4 +178,17 @@ class SdCardTest {
         File(internal, "Games").delete()
         assertTrue(VirtualFs.findRoms(storages()).isEmpty())
     }
+
+    @Test fun roomOnTheCardAndInside() {
+        put(internal, "ROMs/snes/Inside.sfc")
+        put(sd, "ROMs/snes/Card.sfc"); put(sd, "ROMs/psx/Card.chd")
+        val f = fs()
+        // New games go to the first one.
+        assertEquals(listOf("SD card", "Internal storage"), f.volumes().map { it.name })
+        assertTrue(f.volumes().all { it.total > 0 && it.free in 1..it.total })
+        assertEquals(mapOf("Card.sfc" to 0, "Inside.sfc" to 1), f.tree("roms/SNES")!!.files.associate { it.name to it.volume })
+        // Without a card there is one, also while the folder for saves is not made yet.
+        val inside = File(internal, "ROMs")
+        assertEquals(listOf("Internal storage"), VirtualFs(VirtualFs.Config(inside, File(internal, "no/saves"), inside, inside)).volumes().map { it.name })
+    }
 }

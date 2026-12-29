@@ -54,6 +54,26 @@ export interface Device {
   usb_host: string;
   /** What answers there; empty until the first connection. */
   os: "tortos" | "android" | "";
+  /** Room on it when it was last connected. Null if it never told. */
+  space: Space | null;
+}
+
+/** space.rs: Volume. In bytes. */
+export interface Volume {
+  name: string;
+  free: number;
+  /** 0 if the console does not tell. */
+  total: number;
+}
+
+/** space.rs: Space */
+export interface Space {
+  /** Unix seconds. */
+  at: number;
+  /** New games go to the first one. */
+  volumes: Volume[];
+  /** Empty until the card was looked at. `volume` is an index of `volumes`. */
+  used: { volume: number; folder: string; bytes: number }[];
 }
 
 export type DeviceKind = "tortos" | "other";

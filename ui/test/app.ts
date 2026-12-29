@@ -19,8 +19,8 @@ export function game(id: number, title: string, more: Partial<Game> = {}): Game 
   };
 }
 
-export const BRICK: Device = { id: 1, name: "Brick", kind: "tortos", host: "10.0.0.5", usb_host: "", os: "tortos" };
-export const DUO: Device = { id: 2, name: "Duo", kind: "tortos", host: "10.0.0.6", usb_host: "10.42.0.1", os: "android" };
+export const BRICK: Device = { id: 1, name: "Brick", kind: "tortos", host: "10.0.0.5", usb_host: "", os: "tortos", space: null };
+export const DUO: Device = { id: 2, name: "Duo", kind: "tortos", host: "10.0.0.6", usb_host: "10.42.0.1", os: "android", space: null };
 
 /** What the page asked the backend and the dialogs for. */
 export interface Call { cmd: string; args: Record<string, unknown> }

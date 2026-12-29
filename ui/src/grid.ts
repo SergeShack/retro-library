@@ -4,7 +4,8 @@ import { $, el, present } from "./dom";
 import { STATUS_ICONS, STATUS_LABELS } from "./format";
 import { ic } from "./icons";
 import { openGameMenu } from "./menu";
-import { devById, devColor, state, sysByFolder } from "./state";
+import { forecast } from "./space";
+import { devById, devColor, gameById, isApp, state, sysByFolder } from "./state";
 import type { Game, SortKey } from "./types";
 
 function matchesFilter(g: Game): boolean {
@@ -90,6 +91,7 @@ function showCount(): void {
   const nsel = state.selected.size;
   $("#sel-info").textContent = nsel > 1 ? `${nsel} selected` : "";
   $("#btn-send-selected").hidden = nsel < 2;
+  forecast(nsel < 2 ? [] : [...state.selected].filter((id) => { const g = gameById(id); return !(g && isApp(g)); }));
 }
 
 /** Marks the selected cards without building the grid again: `list` is what it shows. */

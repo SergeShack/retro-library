@@ -1,6 +1,6 @@
 // The page itself: what is drawn and which commands the buttons send.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { OnlyThere, OnlyThereGame, SaveBackup, TransferPlan } from "../src/types";
+import type { Device, OnlyThere, OnlyThereGame, SaveBackup, TransferPlan } from "../src/types";
 import type { Backend } from "./app";
 import { $, BRICK, cardOf, click, connect, DUO, emit, game, settle, startApp, texts, titles, type } from "./app";
 
@@ -352,6 +352,49 @@ describe("context menu", () => {
   });
 });
 
+describe("room on the consoles", () => {
+  const GB = 1 << 30;
+  const duo = (free: number, more = {}): Device => ({ ...DUO, space: { at: Date.now() / 1000, volumes: [{ name: "SD card", free: free * GB, total: 400 * GB }, { name: "Internal storage", free: 40 * GB, total: 100 * GB }],
+    used: [{ volume: 0, folder: "SNES", bytes: 60 * GB }, { volume: 0, folder: "Game Boy Advance", bytes: 90 * GB }], ...more } });
+  const later = () => new Promise((r) => setTimeout(r, 200));
+
+  it("shows it under each console, also from the last time", async () => {
+    const brick = { ...BRICK, space: { at: Date.now() / 1000 - 2 * 86400, volumes: [{ name: "Card", free: 187 * GB, total: 0 }], used: [] } };
+    await startApp(library(), { list_devices: () => [brick, duo(5), { ...BRICK, id: 3, name: "Old" }] });
+    expect(texts(".gauge-text")).toEqual(["187 GB free2 days ago", "5.0 GB freetoday"]);
+    // No strip without the size of the card. Red when it is nearly full.
+    expect([...document.querySelectorAll(".gauge")].map((g) => [g.className, !!g.querySelector(".tube")])).toEqual([["gauge old", false], ["gauge low old", true]]);
+  });
+
+  it("shows what takes it up, and foretells what is left", async () => {
+    const app = await startApp(library(), {
+      list_devices: () => [duo(200)], console_connect: () => ({ device: duo(200), base: "http://10.0.0.6", rom_folders: ["SNES"] }), send_size: () => 3 * GB,
+      send_to_console: ({ ids }) => ids.map((id) => ({ id, title: "", ok: true, error: null, note: null })),
+    });
+    await connect();
+    expect(texts(".gauge-text")).toEqual(["200 GB freeof 400 GB"]);
+    expect(texts(".store-head")).toEqual(["SD card200 GB free of 400 GB", "Internal storage40 GB free of 100 GB"]);
+    expect(texts(".legend span")).toEqual(["Game Boy Advance 90 GB", "SNES 60 GB", "Everything else 50 GB", "Everything else 60 GB"]);
+    const [a, b] = document.querySelectorAll<HTMLElement>(".card");
+    a!.click();
+    b!.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true }));
+    await later();
+    expect(app.sent("send_size")).toHaveLength(1);
+    expect($("#sel-space").textContent).toBe("3.0 GB, 197 GB left");
+    await click("#btn-send-selected");
+    expect(app.sent("send_to_console")).toHaveLength(1);
+  });
+
+  it("asks before it sends more than fits", async () => {
+    const app = await startApp(library(), {
+      list_devices: () => [duo(1)], console_connect: () => ({ device: duo(1), base: "http://10.0.0.6", rom_folders: [] }), send_size: () => 3 * GB });
+    await connect();
+    await click(cardOf("Zelda"));
+    await click("#details button.primary");
+    expect(app.sent("send_to_console")).toEqual([]);
+  });
+});
+
 describe("console", () => {
   it("connects, sends with progress, and deletes only after a yes", async () => {
     let finish = () => {};
@@ -625,7 +668,7 @@ describe("save transfer", () => {
 
 describe("setup", () => {
   it("adds a console and turns off cover enhancement", async () => {
-    const app = await startApp(library(), { save_device: ({ device }) => ({ ...device, id: 3 }) });
+    const app = await startApp(library(), { save_device: ({ device }) => ({ space: null, ...device, id: 3 }) });
     await click("#btn-settings");
     await type("#d-name", "  Miyoo ");
     await click("#d-add");

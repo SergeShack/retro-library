@@ -5,10 +5,12 @@ import { call, coverSrc, on } from "./api";
 import { consoleTrouble, openConsole } from "./console";
 import { renderDetails } from "./details";
 import { $, present } from "./dom";
+import { fmtRoom } from "./format";
 import { hud } from "./hud";
 import { setLabel } from "./icons";
 import { reload, render } from "./render";
 import { renderSettings } from "./settings";
+import { roomThere } from "./space";
 import { gameById, isApp, replaceGame, state } from "./state";
 import { toast } from "./toast";
 import type { Game, GamePatch } from "./types";
@@ -170,6 +172,11 @@ export async function sendGames(selected: number[]): Promise<void> {
   const ids = selected.filter((id) => { const g = gameById(id); return !(g && isApp(g)); });
   if (!ids.length) { toast("Android games are installed on the handheld itself", true); return; }
   if (!state.console) { openConsole(); toast("Connect to a console first", true); return; }
+  const room = roomThere();
+  const need = room ? await call("send_size", { ids }) : 0;
+  if (room && need > room.free && !await ask(
+    `This needs ${fmtRoom(need)}, but "${state.console.device.name}" has only ${fmtRoom(room.free)} free.\n\nGames that do not fit will not be sent.`,
+    { title: "Not enough room", kind: "warning", okLabel: "Send what fits", cancelLabel: "Cancel" })) return;
   state.sending = true; renderDetails();
   hud.show("Uploading", { text: "Preparing…" });
   try {

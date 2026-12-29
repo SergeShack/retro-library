@@ -14,6 +14,7 @@ mod scan;
 mod scrape;
 mod scummvm;
 mod serials;
+mod space;
 mod stats;
 mod transfer;
 mod psp;
@@ -30,6 +31,7 @@ mod testing;
 
 use serde::Serialize;
 use applog::log;
+use space::Space;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -294,11 +296,12 @@ async fn console_connect(
     let s = hare::Session::connect_either(usb, &host, &pin).await?;
     let os = if s.is_companion().await? { "android" } else { "tortos" };
     let rom_folders = s.list("roms").await?.into_iter().filter(|e| e.dir).map(|e| e.name).collect();
+    let volumes = s.space().await;
     let device = {
         let conn = state.db.lock().unwrap();
         let mut d = if device_id == 0 {
             let name = if !name.trim().is_empty() { name } else if os == "android" { "Android".into() } else { "TortOS".into() };
-            db::Device { id: 0, name, kind: "tortos".into(), host: String::new(), usb_host: String::new(), os: os.into() }
+            db::Device { id: 0, name, kind: "tortos".into(), host: String::new(), usb_host: String::new(), os: os.into(), space: None }
         } else {
             let chosen = db::get_device(&conn, device_id).map_err(err)?;
             let right = db::entry_for(&db::list_devices(&conn).map_err(err)?, &chosen, &host, os).inspect_err(|e| log!("not connected to {}: {e}", s.base))?;
@@ -312,6 +315,10 @@ async fn console_connect(
         d.kind = "tortos".into();
         d.os = os.into();
         let id = db::save_device(&conn, &d)?;
+        if let Some(volumes) = volumes {
+            let used = d.space.map(|s| s.used).unwrap_or_default();
+            db::set_space(&conn, id, &Space { at: db::now(), volumes, used }).map_err(err)?;
+        }
         db::get_device(&conn, id).map_err(err)?
     };
     let base = s.base.clone();
@@ -512,7 +519,11 @@ async fn console_refresh<R: Runtime>(app: AppHandle<R>, state: State<'_, AppStat
             }
         }
     }
+    let volumes = s.space().await;
     let mut conn = state.db.lock().unwrap();
+    if let Some(volumes) = volumes {
+        db::set_space(&conn, device, &Space { at: db::now(), volumes, used: space::used(&card) }).map_err(err)?;
+    }
     let tx = conn.transaction().map_err(err)?;
     tx.execute(
         "DELETE FROM game_devices WHERE device_id=?1 AND game_id NOT IN (SELECT id FROM games WHERE system='Android')",
@@ -689,6 +700,8 @@ struct SendResult {
 async fn send_to_console<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>, ids: Vec<i64>) -> Res<Vec<SendResult>> {
     let (device, s) = session(&state).await?;
     let _changes = CardChanges::begin(&state);
+    let room = s.space().await;
+    let mut sent = BTreeMap::new();
     let mut results = Vec::new();
     let mut gone = None;
     let count = ids.len();
@@ -727,6 +740,7 @@ async fn send_to_console<R: Runtime>(app: AppHandle<R>, state: State<'_, AppStat
             };
         }
         if r.is_ok() {
+            *sent.entry(game.system.clone().unwrap_or_default()).or_default() += size;
             let conn = state.db.lock().unwrap();
             conn.execute("UPDATE games SET last_sent_at=?1 WHERE id=?2", rusqlite::params![db::now(), id]).map_err(err)?;
             conn.execute("INSERT OR IGNORE INTO game_devices(game_id, device_id) VALUES(?1,?2)", [id, device])
@@ -735,7 +749,29 @@ async fn send_to_console<R: Runtime>(app: AppHandle<R>, state: State<'_, AppStat
         let note = r.as_ref().ok().and_then(|cover| cover.clone().or_else(|| send_note(&game)));
         results.push(SendResult { id, title: game.title.clone(), ok: r.is_ok(), error: r.err(), note });
     }
+    update_space(&state, device, &s, room, &sent).await?;
     Ok(results)
+}
+
+/// Notes how much room is left after `games` (bytes by system) were sent or deleted. `before` is from just before that.
+async fn update_space(state: &State<'_, AppState>, device: i64, s: &hare::Session, before: Option<Vec<space::Volume>>, games: &BTreeMap<String, u64>) -> Res<()> {
+    let (Some(before), Some(volumes)) = (before, s.space().await) else { return Ok(()) };
+    let conn = state.db.lock().unwrap();
+    let known = db::get_device(&conn, device).map_err(err)?.space.map(|s| s.used).unwrap_or_default();
+    let used = space::after(known, &before, &volumes, games);
+    db::set_space(&conn, device, &Space { at: db::now(), volumes, used }).map_err(err)
+}
+
+/// How many bytes these games would take on the connected console. Those that are there already, or cannot be sent, take none.
+#[tauri::command]
+async fn send_size(state: State<'_, AppState>, ids: Vec<i64>) -> Res<u64> {
+    let (device, _) = session(&state).await?;
+    let games = {
+        let conn = state.db.lock().unwrap();
+        ids.into_iter().map(|id| db::get_game(&conn, id)).collect::<rusqlite::Result<Vec<_>>>().map_err(err)?
+    };
+    let sizes = move || games.iter().filter(|g| !g.devices.contains(&device)).filter_map(|g| files_to_send(g).ok()).flatten().map(|(_, size)| size).sum();
+    tauri::async_runtime::spawn_blocking(sizes).await.map_err(err)
 }
 
 const CONVERT_FIRST: &str = "Not sent: the console does not read .ccd images of PlayStation. Convert it first: right-click the game, \"Convert disc to _mixed (.bin + .cue)…\", then send it again.";
@@ -1223,6 +1259,8 @@ struct RemoveResult {
 async fn remove_from_console(state: State<'_, AppState>, ids: Vec<i64>) -> Res<RemoveResult> {
     let (device, s) = session(&state).await?;
     let _changes = CardChanges::begin(&state);
+    let room = s.space().await;
+    let mut deleted = BTreeMap::new();
     let mut res = RemoveResult::default();
     for id in ids {
         let g = db::get_game(&state.db.lock().unwrap(), id).map_err(err)?;
@@ -1326,9 +1364,12 @@ async fn remove_from_console(state: State<'_, AppState>, ids: Vec<i64>) -> Res<R
             .unwrap()
             .execute("DELETE FROM game_devices WHERE game_id=?1 AND device_id=?2", [id, device])
             .map_err(err)?;
+        // Never 0, or a game without files here would free nothing.
+        *deleted.entry(folder).or_default() += 1 + files_to_send(&g).map_or(0, |f| f.iter().map(|(_, size)| size).sum::<u64>());
         res.files += gone;
         res.removed += 1;
     }
+    update_space(&state, device, &s, room, &deleted).await?;
     Ok(res)
 }
 
@@ -2762,6 +2803,7 @@ pub fn run() {
             console_app_icon,
             import_console_apps,
             send_to_console,
+            send_size,
             console_only,
             console_only_saved,
             folder_info,
